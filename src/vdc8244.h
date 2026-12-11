@@ -11,10 +11,15 @@ enum {
     ODDYTWO_VDC_DOTS_PER_LINE = 455,
     ODDYTWO_VDC_LINES_PER_FRAME = 263,
     ODDYTWO_VDC_SHAPE_BYTES = 32,
-    ODDYTWO_VDC_SPRITES = 4
+    ODDYTWO_VDC_SPRITES = 4,
+    ODDYTWO_VDC_REGULAR_CHARACTERS = 12,
+    ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS = 4
 };
 
 typedef struct oddytwo_vdc {
+    const uint8_t *character_table;
+    uint8_t regular_character[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                             [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS];
     uint8_t sprite_y[ODDYTWO_VDC_SPRITES];
     uint8_t sprite_x[ODDYTWO_VDC_SPRITES];
     uint8_t sprite_attribute[ODDYTWO_VDC_SPRITES];
@@ -49,7 +54,7 @@ typedef struct oddytwo_vdc {
     uint64_t audio_sequence;
 } oddytwo_vdc;
 
-void oddytwo_vdc_init(oddytwo_vdc *vdc);
+void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table);
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address);
 void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value);
 int oddytwo_vdc_would_block_next_tick(const oddytwo_vdc *vdc);

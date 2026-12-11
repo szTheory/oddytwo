@@ -56,6 +56,8 @@ static int expect_true(const char *case_name, int condition, const char *message
     return 0;
 }
 
+static int api_av_character_media_and_render(const char *case_name);
+
 #define EXPECT_CLEAN(case_name, condition, message) \
     do { \
         if (!expect_true((case_name), (condition), (message))) { \
@@ -3577,6 +3579,10 @@ static int case_api_av_lifecycle(void)
                      states_equal(&other_before, &other_after),
                  "replacement and resumed output on instance A must leave B isolated");
 
+    EXPECT_CLEAN(case_name,
+                 api_av_character_media_and_render(case_name),
+                 "character route admission, rendering, and lifecycle checks failed");
+
 cleanup:
     oddytwo_machine_destroy(machine);
     oddytwo_machine_destroy(other);
@@ -3633,6 +3639,408 @@ static void api_av_write_vdc(api_av_guest_program *program,
     api_av_emit_immediate(program, 0x23u, value); /* MOV A,#value */
     api_av_emit_immediate(program, 0xB8u, address); /* MOV R0,#address */
     api_av_emit_one(program, 0x90u); /* MOVX @R0,A */
+}
+
+static int api_av_build_character_cartridge(
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    api_av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    api_av_emit_immediate(&program, 0x23u, 0xB7u);
+    api_av_emit_one(&program, 0x39u); /* Select the VDC through P1. */
+    api_av_write_vdc(&program, 0x24u, 0x29u); /* Y bit zero is discarded. */
+    api_av_write_vdc(&program, 0x25u, 0x08u);
+    api_av_write_vdc(&program, 0x26u, 0x2Bu);
+    api_av_write_vdc(&program, 0x27u, 0xF4u); /* Upper color bits are discarded. */
+    api_av_write_vdc(&program, 0x3Cu, 0x29u);
+    api_av_write_vdc(&program, 0x3Du, 0x0Bu);
+    api_av_write_vdc(&program, 0x3Eu, 0x4Bu);
+    api_av_write_vdc(&program, 0x3Fu, 0xF5u);
+    api_av_write_vdc(&program, 0xA0u, 0x20u); /* Foreground enable. */
+    api_av_write_vdc(&program, 0x24u, 0x70u); /* Must be ignored while enabled. */
+
+    size_t loop_address = 7u + program.count;
+    if (program.overflow != 0 || loop_address > UINT8_MAX ||
+        program.count + 2u > sizeof(program.bytes)) return 0;
+
+    memcpy(cartridge, cartridge_image, ODDYTWO_CARTRIDGE_BYTES);
+    cartridge[6u] = 0x07u;
+    memcpy(&cartridge[7u], program.bytes, program.count);
+    cartridge[7u + program.count] = 0x04u; /* JMP within cartridge page. */
+    cartridge[8u + program.count] = (uint8_t)loop_address;
+    return 1;
+}
+
+static int api_av_copy_character_identity(
+    const oddytwo_machine *machine,
+    oddytwo_character_identity *identity)
+{
+    size_t capacity = sizeof(*identity);
+    memset(identity, 0, sizeof(*identity));
+    return oddytwo_machine_copy_character_identity(machine, identity, &capacity) ==
+               ODDYTWO_STATUS_OK && capacity == sizeof(*identity);
+}
+
+static int api_av_character_create_refusal(
+    const char *case_name,
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters,
+    oddytwo_status expected,
+    const char *message)
+{
+    oddytwo_machine *created = NULL;
+    oddytwo_status status = oddytwo_machine_create_with_characters(
+        config, characters, &created);
+    if (created != NULL) oddytwo_machine_destroy(created);
+    return expect_true(case_name, status == expected && created == NULL, message);
+}
+
+static int api_av_character_audio_equal(const oddytwo_audio_sample *left,
+                                         const oddytwo_audio_sample *right)
+{
+    return left->sequence == right->sequence &&
+           left->guest_tick == right->guest_tick && left->value == right->value;
+}
+
+static int api_av_character_media_and_render(const char *case_name)
+{
+    int failed = 0;
+    oddytwo_machine *machine = NULL;
+    oddytwo_machine *control = NULL;
+    oddytwo_machine *legacy = NULL;
+    oddytwo_machine *rejected = NULL;
+    oddytwo_machine_config config;
+    oddytwo_character_descriptor characters;
+    oddytwo_character_descriptor invalid;
+    oddytwo_character_identity identity_before;
+    oddytwo_character_identity identity_after;
+    oddytwo_character_identity short_identity;
+    oddytwo_machine_test_state state_before;
+    oddytwo_machine_test_state state_after;
+    oddytwo_run_result machine_run;
+    oddytwo_run_result control_run;
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t character_source[ODDYTWO_CHARACTER_BYTES] = {0};
+    uint8_t oversized_table[ODDYTWO_CHARACTER_BYTES + 1u] = {0};
+    uint8_t replacement_source[ODDYTWO_CHARACTER_BYTES] = {0};
+    uint8_t character_label[ODDYTWO_ID_LABEL_MAX_BYTES];
+    uint8_t oversized_label[ODDYTWO_ID_LABEL_CAPACITY] = {0};
+    uint8_t first_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t control_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t replacement_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t legacy_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_audio_sample machine_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    oddytwo_audio_sample control_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t machine_audio_count = 0u;
+    size_t control_audio_count = 0u;
+
+    EXPECT_CLEAN(case_name,
+                 api_av_build_character_cartridge(cartridge),
+                 "literal character guest program did not fit its bounded cartridge");
+    make_config(&config, shim_image, sizeof(shim_image), cartridge, sizeof(cartridge),
+                (const uint8_t *)"character shim", 14u,
+                (const uint8_t *)"character guest", 15u);
+    character_source[0x03Fu] = 0xA0u;
+    character_source[0x040u] = 0xC0u;
+    character_source[0x15Fu] = 0xA0u;
+    character_source[0x160u] = 0xC0u;
+    replacement_source[0x15Fu] = 0x40u;
+    for (size_t index = 0u; index < sizeof(character_label); ++index) {
+        character_label[index] = (uint8_t)(0x20u + index);
+    }
+    character_label[7u] = 0u;
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = character_source;
+    characters.table.size = sizeof(character_source);
+    characters.label = character_label;
+    characters.label_size = sizeof(character_label);
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&config, &legacy) == ODDYTWO_STATUS_OK &&
+                     legacy != NULL,
+                 "legacy creation must remain valid without character media");
+    rejected = legacy;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&config, NULL, &rejected) ==
+                         ODDYTWO_STATUS_INVALID_ARGUMENT && rejected == NULL,
+                 "character-aware creation must reject a null descriptor and clear its output handle");
+
+    invalid = characters;
+    invalid.route_id = UINT32_MAX;
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_UNSUPPORTED,
+                     "unsupported character route must have a distinct refusal status"),
+                 "unsupported character route check failed");
+    invalid = characters;
+    invalid.table.size = ODDYTWO_CHARACTER_BYTES - 1u;
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "511-byte character table must be rejected"),
+                 "short table extent check failed");
+    invalid.table.size = ODDYTWO_CHARACTER_BYTES + 1u;
+    invalid.table.data = oversized_table;
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "513-byte character table must be rejected"),
+                 "long table extent check failed");
+    invalid = characters;
+    invalid.table.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "null character table data must be rejected"),
+                 "null table data check failed");
+    invalid = characters;
+    invalid.label = NULL;
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "positive opaque label length requires readable storage"),
+                 "null positive label check failed");
+    invalid = characters;
+    invalid.label = oversized_label;
+    invalid.label_size = sizeof(oversized_label);
+    EXPECT_CLEAN(case_name,
+                 api_av_character_create_refusal(case_name, &config, &invalid,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "64-byte opaque labels exceed the fixed identity capacity"),
+                 "oversized opaque label check failed");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&config, &characters,
+                                                        &machine) == ODDYTWO_STATUS_OK &&
+                     machine != NULL,
+                 "character-aware creation with exact media extents failed");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&config, &characters,
+                                                        &control) == ODDYTWO_STATUS_OK &&
+                     control != NULL,
+                 "paired character route creation failed");
+    memset(character_source, 0xCC, sizeof(character_source));
+    memset(character_label, 0xDD, sizeof(character_label));
+
+    size_t identity_capacity = 0u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(machine, NULL,
+                                                         &identity_capacity) ==
+                         ODDYTWO_STATUS_OK &&
+                     identity_capacity == sizeof(oddytwo_character_identity),
+                 "null identity output must discover the required capacity");
+    memset(&short_identity, 0xA5, sizeof(short_identity));
+    identity_capacity = sizeof(short_identity) - 1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(machine, &short_identity,
+                                                         &identity_capacity) ==
+                         ODDYTWO_STATUS_BUFFER_TOO_SMALL &&
+                     identity_capacity == sizeof(short_identity),
+                 "undersized identity output must report the required capacity");
+    for (size_t index = 0u; index < sizeof(short_identity); ++index) {
+        EXPECT_CLEAN(case_name,
+                     ((const uint8_t *)&short_identity)[index] == 0xA5u,
+                     "undersized identity output must remain untouched");
+    }
+    EXPECT_CLEAN(case_name,
+                 api_av_copy_character_identity(machine, &identity_before) &&
+                     identity_before.route_id == ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE &&
+                     identity_before.label_size == ODDYTWO_ID_LABEL_MAX_BYTES &&
+                     identity_before.label[0] == 0x20u && identity_before.label[7] == 0u &&
+                     identity_before.label[62] == 0x5Eu,
+                 "copied identity must retain the exact route and opaque embedded-zero label bytes");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 5984u, 5984u, &machine_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     machine_run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     machine_run.guest_ticks == 5984u &&
+                     oddytwo_machine_run_until(control, 5984u, 5984u, &control_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     control_run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     control_run.guest_ticks == 5984u,
+                 "paired character guests must reach the first published frame");
+    copy_test_state(machine, &state_before);
+    EXPECT_CLEAN(case_name,
+                 state_before.vdc.character_table != NULL &&
+                     state_before.vdc.regular_character[5][0] == 0x28u &&
+                     state_before.vdc.display_control == 0x20u,
+                 "guest must program the regular object and enable foreground output");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_reset(machine) == ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_reset(control) == ODDYTWO_STATUS_OK,
+                 "warm reset on both paired routes must succeed");
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 state_before.guest_ticks == state_after.guest_ticks &&
+                     memcmp(&state_before.vdc, &state_after.vdc,
+                            sizeof(state_before.vdc)) == 0,
+                 "warm reset must preserve character view, VDC registers, raster and pending output");
+
+    invalid = characters;
+    invalid.table.size = ODDYTWO_CHARACTER_BYTES - 1u;
+    copy_test_state(machine, &state_before);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(machine, &config,
+                                                                &invalid) ==
+                         ODDYTWO_STATUS_INVALID_MEDIA,
+                 "malformed character replacement must be refused");
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 states_equal(&state_before, &state_after) &&
+                     api_av_copy_character_identity(machine, &identity_after) &&
+                     memcmp(&identity_before, &identity_after,
+                            sizeof(identity_before)) == 0,
+                 "malformed replacement must preserve media identity and pending continuation");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(machine, &config,
+                                                                NULL) ==
+                         ODDYTWO_STATUS_INVALID_ARGUMENT,
+                 "character-aware replacement must reject a null descriptor");
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 states_equal(&state_before, &state_after),
+                 "null descriptor refusal must preserve pending guest and output state");
+    invalid = characters;
+    invalid.route_id = UINT32_MAX;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(machine, &config,
+                                                                &invalid) ==
+                         ODDYTWO_STATUS_UNSUPPORTED,
+                 "unsupported character replacement must be refused separately");
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 states_equal(&state_before, &state_after) &&
+                     api_av_copy_character_identity(machine, &identity_after) &&
+                     memcmp(&identity_before, &identity_after,
+                            sizeof(identity_before)) == 0,
+                 "unsupported replacement must preserve media identity and pending continuation");
+
+    EXPECT_CLEAN(case_name,
+                 consume_api_av_frame(case_name, machine, 1u, 5984u, first_pixels) &&
+                     consume_api_av_frame(case_name, control, 1u, 5984u, control_pixels) &&
+                     memcmp(first_pixels, control_pixels, sizeof(first_pixels)) == 0,
+                 "paired output must agree after refused replacements and warm reset");
+    EXPECT_CLEAN(case_name,
+                 first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 10u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 27u] == 10u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 28u] == 0u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 30u] == 10u &&
+                     first_pixels[41u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 10u &&
+                     first_pixels[42u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 10u &&
+                     first_pixels[42u * ODDYTWO_VIDEO_STRIDE_BYTES + 28u] == 10u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 32u] == 10u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 34u] == 0u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 36u] == 10u &&
+                     first_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 34u] == 0u,
+                 "owned bytes must render position, source rows, MSB order, color, transparency, and the second character");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 11967u, 5983u, &machine_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_run_until(control, 11967u, 5983u, &control_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     machine_run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     control_run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     machine_run.guest_ticks == control_run.guest_ticks &&
+                     machine_run.work_units == control_run.work_units &&
+                     consume_api_av_frame(case_name, machine, 2u, 11967u, first_pixels) &&
+                     consume_api_av_frame(case_name, control, 2u, 11967u,
+                                          control_pixels) &&
+                     memcmp(first_pixels, control_pixels, sizeof(first_pixels)) == 0,
+                 "paired bounded continuation and second frame must remain equal after refusal");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_read_audio(machine, machine_audio,
+                                            ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                            &machine_audio_count) == ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_read_audio(control, control_audio,
+                                                ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                                &control_audio_count) == ODDYTWO_STATUS_OK &&
+                     machine_audio_count == control_audio_count &&
+                     machine_audio_count > 0u,
+                 "paired route audio must remain readable after refused replacement");
+    for (size_t index = 0u; index < machine_audio_count; ++index) {
+        EXPECT_CLEAN(case_name,
+                     api_av_character_audio_equal(&machine_audio[index],
+                                                  &control_audio[index]),
+                     "paired route audio must continue with identical records");
+    }
+
+    replacement_source[0x040u] = 0x00u;
+    invalid.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    invalid.table.data = replacement_source;
+    invalid.table.size = sizeof(replacement_source);
+    invalid.label = NULL;
+    invalid.label_size = 0u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(machine, &config,
+                                                                &invalid) == ODDYTWO_STATUS_OK,
+                 "valid zero-label character replacement must start a cold epoch");
+    memset(replacement_source, 0xEE, sizeof(replacement_source));
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 state_after.guest_ticks == 0u && state_after.vdc.raster_line == 0u &&
+                     state_after.vdc.raster_dot == 0u &&
+                     state_after.vdc.display_control == 0u &&
+                     state_after.vdc.regular_character[0][0] == 0u &&
+                     state_after.vdc.character_table != NULL &&
+                     api_av_copy_character_identity(machine, &identity_after) &&
+                     identity_after.route_id == ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE &&
+                     identity_after.label_size == 0u,
+                 "successful replacement must copy the new bytes, clear VDC state, and keep zero label size");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 5984u, 5984u, &machine_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     consume_api_av_frame(case_name, machine, 1u, 5984u,
+                                          replacement_pixels) &&
+                     replacement_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 0u &&
+                     replacement_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 32u] == 0u &&
+                     replacement_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 34u] == 10u &&
+                     replacement_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 35u] == 10u &&
+                     replacement_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 36u] == 0u,
+                 "replacement bytes must preserve the high pointer bit and render the changed horizontal bit");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes(machine, &config) == ODDYTWO_STATUS_OK,
+                 "legacy route replacement must remain available after character media");
+    copy_test_state(machine, &state_after);
+    EXPECT_CLEAN(case_name,
+                 state_after.guest_ticks == 0u && state_after.vdc.character_table == NULL &&
+                     api_av_copy_character_identity(machine, &identity_after) &&
+                     identity_after.route_id == 0u && identity_after.label_size == 0u,
+                 "legacy replacement must start a cold epoch with absent character identity");
+    for (size_t index = 0u; index < sizeof(identity_after.label); ++index) {
+        EXPECT_CLEAN(case_name, identity_after.label[index] == 0u,
+                     "absent character identity must have zeroed label storage");
+    }
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 5984u, 5984u, &machine_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     consume_api_av_frame(case_name, machine, 1u, 5984u, legacy_pixels) &&
+                     legacy_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 0u &&
+                     legacy_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 28u] == 0u,
+                 "legacy replacement must continue without selecting a character table");
+
+    identity_capacity = sizeof(identity_after);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(legacy, &identity_after,
+                                                         &identity_capacity) ==
+                         ODDYTWO_STATUS_OK && identity_after.route_id == 0u &&
+                     identity_after.label_size == 0u,
+                 "legacy creation must report absent character identity");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(legacy, 5984u, 5984u, &machine_run) ==
+                         ODDYTWO_STATUS_OK &&
+                     consume_api_av_frame(case_name, legacy, 1u, 5984u,
+                                          legacy_pixels) &&
+                     legacy_pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] == 0u,
+                 "legacy creation must run with a null character view");
+
+cleanup:
+    oddytwo_machine_destroy(machine);
+    oddytwo_machine_destroy(control);
+    oddytwo_machine_destroy(legacy);
+    return failed == 0;
 }
 
 static int create_api_av_partition_guest(oddytwo_machine **out_machine)

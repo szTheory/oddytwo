@@ -65,10 +65,11 @@ static void replace_tone_byte(oddytwo_vdc *vdc, unsigned shift, uint8_t value)
     vdc->sound_service_count = 0u;
 }
 
-void oddytwo_vdc_init(oddytwo_vdc *vdc)
+void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table)
 {
     if (vdc == NULL) return;
     memset(vdc, 0, sizeof(*vdc));
+    vdc->character_table = character_table;
 }
 
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
@@ -116,6 +117,16 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
         case 1u: vdc->sprite_x[sprite] = value; break;
         case 2u: vdc->sprite_attribute[sprite] = value; break;
         default: break;
+        }
+    } else if (address >= 0x10u && address <= 0x3Fu) {
+        if (vdc->character_table != NULL &&
+            (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
+            size_t offset = (size_t)(address - 0x10u);
+            size_t character = offset / ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS;
+            size_t register_index = offset % ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS;
+            if (register_index == 0u) value &= 0xFEu;
+            if (register_index == 3u) value &= 0x0Fu;
+            vdc->regular_character[character][register_index] = value;
         }
     } else if (address >= VDC_SPRITE_SHAPE_BASE &&
                address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
@@ -240,6 +251,41 @@ static uint8_t grid_classes_at(const oddytwo_vdc *vdc, uint16_t line,
     return classes;
 }
 
+static uint8_t regular_character_color_at(const oddytwo_vdc *vdc,
+                                          uint16_t line,
+                                          uint16_t dot)
+{
+    if (vdc->character_table == NULL ||
+        (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) return 0u;
+
+    for (size_t character = 0u;
+         character < ODDYTWO_VDC_REGULAR_CHARACTERS; ++character) {
+        const uint8_t *registers = vdc->regular_character[character];
+        uint16_t y = registers[0];
+        uint16_t x_start = (uint16_t)(2u * ((uint16_t)registers[1] + 5u));
+        uint8_t pointer_byte = registers[2];
+        uint8_t color = registers[3];
+        uint16_t row_count = (uint16_t)(
+            7u - (((y >> 1u) + pointer_byte) & 0x07u));
+        if (row_count == 0u) row_count = 8u;
+        if (y < 0x0Eu || line < y ||
+            line >= (uint16_t)(y + row_count * 2u) ||
+            dot < x_start || dot >= (uint16_t)(x_start + 16u)) continue;
+
+        uint16_t relative_row = (uint16_t)((line - y) / 2u);
+        uint16_t table_base = (uint16_t)pointer_byte |
+                              (uint16_t)((uint16_t)(color & 0x01u) << 8u);
+        uint16_t table_offset = (uint16_t)(
+            (table_base + (y >> 1u) + relative_row) & 0x01FFu);
+        uint16_t column = (uint16_t)((dot - x_start) / 2u);
+        uint8_t row_bits = vdc->character_table[table_offset];
+        if ((row_bits & (uint8_t)(0x80u >> column)) != 0u) {
+            return (uint8_t)(8u + ((color >> 1u) & 0x07u));
+        }
+    }
+    return 0u;
+}
+
 static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
 {
     if (classes == 0u) return;
@@ -256,22 +302,21 @@ static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
     }
 }
 
-static uint8_t vdc_pixel(const oddytwo_vdc *vdc, uint16_t line, uint16_t dot,
-                         uint8_t sprites, uint8_t grid)
+static uint8_t vdc_pixel(const oddytwo_vdc *vdc, uint8_t sprites, uint8_t grid,
+                         uint8_t regular_character)
 {
     uint8_t pixel = color_bgr_to_rgb((uint8_t)((vdc->color_latch >> 3u) & 0x07u), 0);
     if (grid != 0u) {
         pixel = color_bgr_to_rgb((uint8_t)(vdc->color_latch & 0x07u),
                                  (vdc->color_latch & 0x40u) != 0u);
     }
+    if (regular_character != 0u) pixel = regular_character;
     for (size_t sprite = 0u; sprite < ODDYTWO_VDC_SPRITES; ++sprite) {
         if ((sprites & (uint8_t)(1u << sprite)) != 0u) {
             pixel = (uint8_t)(((vdc->sprite_attribute[sprite] >> 3u) & 0x07u) | 0x08u);
             break;
         }
     }
-    (void)line;
-    (void)dot;
     return pixel;
 }
 
@@ -349,8 +394,10 @@ void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
             size_t pixel_index = (size_t)line * ODDYTWO_VIDEO_STRIDE_BYTES + dot;
             uint8_t sprites = sprite_classes_at(vdc, line, dot);
             uint8_t grid = grid_classes_at(vdc, line, dot);
+            uint8_t character_color = regular_character_color_at(vdc, line, dot);
             collect_collisions(vdc, (uint8_t)(sprites | grid));
-            vdc->working[pixel_index] = vdc_pixel(vdc, line, dot, sprites, grid);
+            vdc->working[pixel_index] = vdc_pixel(
+                vdc, sprites, grid, character_color);
         }
 
         ++vdc->raster_dot;

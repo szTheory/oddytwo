@@ -10,6 +10,7 @@ extern "C" {
 
 #define ODDYTWO_SHIM_BYTES 1024u
 #define ODDYTWO_CARTRIDGE_BYTES 2048u
+#define ODDYTWO_CHARACTER_BYTES 512u
 #define ODDYTWO_RAM_BYTES 64u
 #define ODDYTWO_ID_LABEL_CAPACITY 64u
 #define ODDYTWO_ID_LABEL_MAX_BYTES (ODDYTWO_ID_LABEL_CAPACITY - 1u)
@@ -45,7 +46,8 @@ typedef enum oddytwo_board_id {
 
 typedef enum oddytwo_asset_route_id {
     ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM = 1,
-    ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE = 2
+    ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE = 2,
+    ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE = 3
 } oddytwo_asset_route_id;
 
 typedef struct oddytwo_span {
@@ -76,6 +78,26 @@ typedef struct oddytwo_identity {
     size_t cartridge_label_size;
     uint8_t cartridge_label[ODDYTWO_ID_LABEL_CAPACITY];
 } oddytwo_identity;
+
+/*
+ * Character media is accepted only by the explicit character-aware entry
+ * points. The route currently requires one exact 512-byte readable table.
+ * Labels are opaque bytes, use the same maximum as route labels, and may be
+ * empty. Positive label lengths require readable storage.
+ */
+typedef struct oddytwo_character_descriptor {
+    uint32_t route_id;
+    oddytwo_span table;
+    const uint8_t *label;
+    size_t label_size;
+} oddytwo_character_descriptor;
+
+/* Route ID zero and a zeroed label denote an absent character table. */
+typedef struct oddytwo_character_identity {
+    uint32_t route_id;
+    size_t label_size;
+    uint8_t label[ODDYTWO_ID_LABEL_CAPACITY];
+} oddytwo_character_identity;
 
 /* Stable electrical port IDs; these values do not assign game players. */
 typedef enum oddytwo_joystick_port_id {
@@ -174,6 +196,11 @@ typedef struct oddytwo_run_result {
 oddytwo_status oddytwo_machine_create(
     const oddytwo_machine_config *config,
     oddytwo_machine **out_machine);
+/* Character-aware creation copies config and the complete character descriptor. */
+oddytwo_status oddytwo_machine_create_with_characters(
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters,
+    oddytwo_machine **out_machine);
 void oddytwo_machine_destroy(oddytwo_machine *machine);
 
 /*
@@ -194,6 +221,11 @@ oddytwo_status oddytwo_machine_reset(oddytwo_machine *machine);
 oddytwo_status oddytwo_machine_replace_routes(
     oddytwo_machine *machine,
     const oddytwo_machine_config *config);
+/* Character-aware replacement validates and copies all media before commit. */
+oddytwo_status oddytwo_machine_replace_routes_with_characters(
+    oddytwo_machine *machine,
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters);
 
 /*
  * Enqueue complete electrical-state snapshots by guest tick. Each snapshot is
@@ -289,6 +321,11 @@ oddytwo_status oddytwo_machine_read_ram(
  * untouched, reports sizeof(oddytwo_identity), and returns BUFFER_TOO_SMALL.
  */
 oddytwo_status oddytwo_machine_copy_identity(
+    const oddytwo_machine *machine,
+    void *out_identity,
+    size_t *inout_capacity);
+/* Uses the same capacity-query and no-partial-copy rules as copy_identity. */
+oddytwo_status oddytwo_machine_copy_character_identity(
     const oddytwo_machine *machine,
     void *out_identity,
     size_t *inout_capacity);

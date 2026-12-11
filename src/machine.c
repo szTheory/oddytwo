@@ -20,7 +20,9 @@ enum {
 typedef struct oddytwo_owned_routes {
     uint8_t shim[ODDYTWO_SHIM_BYTES];
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t character_table[ODDYTWO_CHARACTER_BYTES];
     oddytwo_identity identity;
+    oddytwo_character_identity character_identity;
 } oddytwo_owned_routes;
 
 struct oddytwo_machine {
@@ -151,6 +153,7 @@ static const oddytwo_cpu_bus machine_cpu_bus = {
 
 static oddytwo_status prepare_routes(
     const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters,
     oddytwo_owned_routes *routes)
 {
     if (config == NULL || routes == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
@@ -158,6 +161,10 @@ static oddytwo_status prepare_routes(
         config->board_id != ODDYTWO_BOARD_UNBANKED_2K ||
         config->shim_route_id != ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM ||
         config->cartridge_route_id != ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE) {
+        return ODDYTWO_STATUS_UNSUPPORTED;
+    }
+    if (characters != NULL &&
+        characters->route_id != ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE) {
         return ODDYTWO_STATUS_UNSUPPORTED;
     }
     if (config->shim.data == NULL || config->shim.size != ODDYTWO_SHIM_BYTES ||
@@ -168,6 +175,13 @@ static oddytwo_status prepare_routes(
         config->cartridge_label_size > ODDYTWO_ID_LABEL_MAX_BYTES ||
         (config->shim_label_size > 0u && config->shim_label == NULL) ||
         (config->cartridge_label_size > 0u && config->cartridge_label == NULL)) {
+        return ODDYTWO_STATUS_INVALID_MEDIA;
+    }
+    if (characters != NULL &&
+        (characters->table.data == NULL ||
+         characters->table.size != ODDYTWO_CHARACTER_BYTES ||
+         characters->label_size > ODDYTWO_ID_LABEL_MAX_BYTES ||
+         (characters->label_size > 0u && characters->label == NULL))) {
         return ODDYTWO_STATUS_INVALID_MEDIA;
     }
 
@@ -189,6 +203,16 @@ static oddytwo_status prepare_routes(
                config->cartridge_label,
                config->cartridge_label_size);
     }
+    if (characters != NULL) {
+        routes->character_identity.route_id = characters->route_id;
+        routes->character_identity.label_size = characters->label_size;
+        memcpy(routes->character_table, characters->table.data,
+               ODDYTWO_CHARACTER_BYTES);
+        if (characters->label_size > 0u) {
+            memcpy(routes->character_identity.label, characters->label,
+                   characters->label_size);
+        }
+    }
     return ODDYTWO_STATUS_OK;
 }
 
@@ -196,7 +220,12 @@ static void power_on(oddytwo_machine *machine)
 {
     machine->guest_ticks = 0u;
     memset(machine->external_ram, 0, sizeof(machine->external_ram));
-    oddytwo_vdc_init(&machine->vdc);
+    oddytwo_vdc_init(
+        &machine->vdc,
+        machine->routes.character_identity.route_id ==
+                ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE
+            ? machine->routes.character_table
+            : NULL);
     memset(&machine->held_input, 0, sizeof(machine->held_input));
     memset(machine->input_queue, 0, sizeof(machine->input_queue));
     machine->input_head = 0u;
@@ -248,8 +277,9 @@ static void fill_trap_result(const oddytwo_cpu *cpu, oddytwo_run_result *result)
     result->trap_opcode = cpu->trap_opcode;
 }
 
-oddytwo_status oddytwo_machine_create(
+static oddytwo_status machine_create(
     const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters,
     oddytwo_machine **out_machine)
 {
     if (out_machine == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
@@ -257,7 +287,7 @@ oddytwo_status oddytwo_machine_create(
     if (config == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
 
     oddytwo_owned_routes routes;
-    oddytwo_status status = prepare_routes(config, &routes);
+    oddytwo_status status = prepare_routes(config, characters, &routes);
     if (status != ODDYTWO_STATUS_OK) return status;
 
     oddytwo_machine *machine = malloc(sizeof(*machine));
@@ -267,6 +297,24 @@ oddytwo_status oddytwo_machine_create(
     power_on(machine);
     *out_machine = machine;
     return ODDYTWO_STATUS_OK;
+}
+
+oddytwo_status oddytwo_machine_create(
+    const oddytwo_machine_config *config,
+    oddytwo_machine **out_machine)
+{
+    return machine_create(config, NULL, out_machine);
+}
+
+oddytwo_status oddytwo_machine_create_with_characters(
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters,
+    oddytwo_machine **out_machine)
+{
+    if (out_machine == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
+    *out_machine = NULL;
+    if (characters == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
+    return machine_create(config, characters, out_machine);
 }
 
 void oddytwo_machine_destroy(oddytwo_machine *machine)
@@ -281,19 +329,38 @@ oddytwo_status oddytwo_machine_reset(oddytwo_machine *machine)
     return ODDYTWO_STATUS_OK;
 }
 
-oddytwo_status oddytwo_machine_replace_routes(
+static oddytwo_status machine_replace_routes(
     oddytwo_machine *machine,
-    const oddytwo_machine_config *config)
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters)
 {
     if (machine == NULL || config == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
 
     oddytwo_owned_routes replacement;
-    oddytwo_status status = prepare_routes(config, &replacement);
+    oddytwo_status status = prepare_routes(config, characters, &replacement);
     if (status != ODDYTWO_STATUS_OK) return status;
 
     machine->routes = replacement;
     power_on(machine);
     return ODDYTWO_STATUS_OK;
+}
+
+oddytwo_status oddytwo_machine_replace_routes(
+    oddytwo_machine *machine,
+    const oddytwo_machine_config *config)
+{
+    return machine_replace_routes(machine, config, NULL);
+}
+
+oddytwo_status oddytwo_machine_replace_routes_with_characters(
+    oddytwo_machine *machine,
+    const oddytwo_machine_config *config,
+    const oddytwo_character_descriptor *characters)
+{
+    if (machine == NULL || config == NULL || characters == NULL) {
+        return ODDYTWO_STATUS_INVALID_ARGUMENT;
+    }
+    return machine_replace_routes(machine, config, characters);
 }
 
 oddytwo_status oddytwo_machine_enqueue_input(
@@ -421,6 +488,23 @@ oddytwo_status oddytwo_machine_copy_identity(
     if (out_identity == NULL) return ODDYTWO_STATUS_OK;
     if (capacity < sizeof(machine->routes.identity)) return ODDYTWO_STATUS_BUFFER_TOO_SMALL;
     memcpy(out_identity, &machine->routes.identity, sizeof(machine->routes.identity));
+    return ODDYTWO_STATUS_OK;
+}
+
+oddytwo_status oddytwo_machine_copy_character_identity(
+    const oddytwo_machine *machine,
+    void *out_identity,
+    size_t *inout_capacity)
+{
+    if (machine == NULL || inout_capacity == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
+    size_t capacity = *inout_capacity;
+    *inout_capacity = sizeof(machine->routes.character_identity);
+    if (out_identity == NULL) return ODDYTWO_STATUS_OK;
+    if (capacity < sizeof(machine->routes.character_identity)) {
+        return ODDYTWO_STATUS_BUFFER_TOO_SMALL;
+    }
+    memcpy(out_identity, &machine->routes.character_identity,
+           sizeof(machine->routes.character_identity));
     return ODDYTWO_STATUS_OK;
 }
 
