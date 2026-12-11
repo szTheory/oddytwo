@@ -43,11 +43,12 @@ runs the same gate on macOS. Linux runs the portable CTest cases. The macOS
 installed-consumer test uses a Darwin source-read denial backend and is covered
 by the full gate. Neither job checks out private planning.
 
-Push a new version tag such as `v0.1.0-alpha.1` from tested public source to
-publish an early GitHub prerelease. The release job waits for both runners and
-ships the tested Linux x86-64 native library, public headers, CMake package
+Run the full local gate on the release commit before pushing a new version tag
+such as `v0.1.0-alpha.1`. The release job waits for the Linux tests and ships
+the tested Linux x86-64 native library, public headers, CMake package
 metadata, license and a checksum. The Linux job extracts the archive and runs
-the installed consumer against it before publishing. GitHub Release version tags are independent
+the installed consumer against it before publishing. Hosted macOS qualification
+runs independently so its runner queue does not block the Linux release. GitHub Release version tags are independent
 of OpenGSD milestone labels. Generated diagnostic images and qualification logs
 stay out of shipped archives. The native development kit cannot be loaded
 as a RetroArch core. A future core package needs a Linux x86-64 libretro shared

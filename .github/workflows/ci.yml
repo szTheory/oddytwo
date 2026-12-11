@@ -54,7 +54,7 @@ jobs:
   release:
     name: Publish native prerelease
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, macos]
+    needs: linux
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
