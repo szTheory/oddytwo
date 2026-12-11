@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<systemList>
+  <system>
+    <name>odyssey2_oddytwo_preview</name>
+    <fullname>Magnavox Odyssey² (OddyTwo Preview)</fullname>
+    <path>%ROMPATH%/oddytwo</path>
+    <extension>.od2p</extension>
+    <command>flatpak run org.libretro.RetroArch --appendconfig "$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores/oddytwo-preview.cfg" -L "$HOME/.var/app/org.libretro.RetroArch/config/retroarch/cores/oddytwo_libretro.so" %ROM%</command>
+    <platform>odyssey2</platform>
+    <theme>odyssey2</theme>
+  </system>
+</systemList>

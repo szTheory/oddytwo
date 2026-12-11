@@ -44,12 +44,16 @@ installed-consumer test uses a Darwin source-read denial backend and is covered
 by the full gate. Neither job checks out private planning.
 
 Run the full local gate on the release commit before pushing a new version tag
-such as `v0.1.0-alpha.1`. The release job waits for the Linux tests and ships
-the tested Linux x86-64 native library, public headers, CMake package
-metadata, license and a checksum. The Linux job extracts the archive and runs
-the installed consumer against it before publishing. Hosted macOS qualification
-runs independently so its runner queue does not block the Linux release. GitHub Release version tags are independent
-of OpenGSD milestone labels. Generated diagnostic images and qualification logs
-stay out of shipped archives. The native development kit cannot be loaded
-as a RetroArch core. A future core package needs a Linux x86-64 libretro shared
-library and core info file, plus an ES-DE launch configuration.
+such as `v0.1.0-alpha.1`. GitHub Release version tags are independent of OpenGSD milestone labels.
+The Linux job builds the native target and libretro preview together. It tests
+the relocated native development kit and the exact libretro archive before
+upload. The archive check runs the extracted core and original guest generator
+under pinned Linux RetroArch and inspects decoded gameplay and audio.
+
+The release job verifies the uploaded checksums before publishing both kits.
+The libretro kit includes the core, metadata, launcher files and local guest
+generator. Generated images and qualification logs stay outside both
+archives. Hosted macOS qualification runs independently of publication.
+
+See the [Steam Deck preview setup](steam-deck.md) for the package contents
+and launch routes.
