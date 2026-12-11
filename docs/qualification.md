@@ -37,12 +37,16 @@ new route qualification.
 ## What a passing report means
 
 The ordinary and supported instrumented configurations each compare the
-independently authored 49-case requirement against the C registries, CTest
+independently authored case inventory against the C registries, CTest
 discovery, and parsed JUnit execution records. Every required case must execute
 once; missing, duplicate, disabled, skipped, or failed records are rejected.
 CTest's JUnit output is available at the declared CMake 3.21 minimum. The
 checker does not depend on the later `--no-tests=error` option; it keeps its
 own exact discovery and execution checks. See the [CTest 3.21 manual](https://cmake.org/cmake/help/v3.21/manual/ctest.1.html).
+
+The current inventory includes the [Docking Beacon](docking-beacon.md) native
+playback test. Its gameplay observations are independent of the installed
+diagnostic fixture and its benchmark.
 
 Each lane also retains the eight inherited behavior controls, seven separate
 installed-package outcomes, and seven installed-consumer proof markers. Added
@@ -75,8 +79,8 @@ Parent candidate validation and its four path-mutation controls, final JSON augm
 
 ## Observed local run
 
-An observed review-correction run used AppleClang 21.0.0.21000101, CMake4.4.3,
-Unix Makefiles, Release, Darwin25.6.0 and arm64. ASan/UBSan support and semantic
+An observed 49-case diagnostic run used AppleClang 21.0.0.21000101, CMake 4.4.3,
+Unix Makefiles, Release, Darwin 25.6.0 and arm64. ASan/UBSan support and semantic
 execution were confirmed. The declared CMake3.21 minimum, GCC and other host
 backends remain unexecuted. These measurements use reused local build trees and
 uncontrolled shared-host load; they are descriptive, not a speed threshold.

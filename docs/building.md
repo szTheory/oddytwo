@@ -35,8 +35,8 @@ qualifier or publish its aggregate report.
 
 ## What the checker proves
 
-The checker independently authors the required 49 case names, compares them
-with the CPU, API, A/V, and CTest registries, and parses JUnit results to prove
+The checker independently authors the required 50 case names, compares them
+with the case registries and CTest discovery, and parses JUnit results to prove
 each required case executed once. Discovery alone is not treated as execution
 evidence. It rejects missing, duplicate, disabled, skipped, failed, or
 otherwise unexecuted records. CTest's JUnit output is documented in the
@@ -49,7 +49,7 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and seven consumer markers. These are distinct from the 49-case inventory and
+and seven consumer markers. These are distinct from the required case inventory and
 from disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 
@@ -67,6 +67,10 @@ rights. A local input hash establishes which files were checked; it does not
 establish fixture correctness, hardware equivalence, rights, or a hermetic
 build. See the [diagnostic fixture record](diagnostic-fixture.md) for its
 independent listing and boundaries.
+
+The [Docking Beacon recipe](docking-beacon.md) documents a separate original
+playable guest on the same native profile. The qualification runs its scripted
+steering, docking, audio and restart check through the public API.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed

@@ -86,6 +86,32 @@ if(BUILD_TESTING)
   add_custom_target(oddytwo_fixture_images ALL
     DEPENDS ${ODDYTWO_FIXTURE_FILES} ${ODDYTWO_FIXTURE_REBUILT_FILES})
 
+  set(ODDYTWO_DOCKING_BEACON_DIR "${CMAKE_CURRENT_BINARY_DIR}/docking-beacon")
+  set(ODDYTWO_DOCKING_BEACON_SHIM "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon-shim.bin")
+  set(ODDYTWO_DOCKING_BEACON_CART "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon.bin")
+  add_executable(oddytwo_emit_docking_beacon tools/emit_docking_beacon.c)
+  add_executable(oddytwo_docking_beacon_tests tests/docking_beacon.c)
+  set_target_properties(oddytwo_emit_docking_beacon oddytwo_docking_beacon_tests PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  target_link_libraries(oddytwo_docking_beacon_tests PRIVATE OddyTwo::oddytwo)
+  add_custom_command(
+    OUTPUT "${ODDYTWO_DOCKING_BEACON_SHIM}" "${ODDYTWO_DOCKING_BEACON_CART}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_DOCKING_BEACON_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f "${ODDYTWO_DOCKING_BEACON_SHIM}" "${ODDYTWO_DOCKING_BEACON_CART}"
+    COMMAND $<TARGET_FILE:oddytwo_emit_docking_beacon> "${ODDYTWO_DOCKING_BEACON_DIR}"
+    DEPENDS oddytwo_emit_docking_beacon tools/emit_docking_beacon.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_docking_beacon_images
+    DEPENDS "${ODDYTWO_DOCKING_BEACON_SHIM}" "${ODDYTWO_DOCKING_BEACON_CART}")
+  add_dependencies(oddytwo_docking_beacon_tests oddytwo_docking_beacon_images)
+  add_test(NAME guest_docking_beacon COMMAND oddytwo_docking_beacon_tests
+    "${ODDYTWO_DOCKING_BEACON_SHIM}" "${ODDYTWO_DOCKING_BEACON_CART}")
+  set_tests_properties(guest_docking_beacon PROPERTIES TIMEOUT 10)
+
   add_executable(oddytwo_tracer tests/tracer.c)
   target_link_libraries(oddytwo_tracer PRIVATE OddyTwo::oddytwo)
   set_target_properties(oddytwo_tracer PROPERTIES
@@ -129,6 +155,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_av_tests PRIVATE /W4 /WX)
     target_compile_options(oddytwo_cpu_tests PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_docking_beacon PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_docking_beacon_tests PRIVATE /W4 /WX)
   else()
     target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_tracer PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -136,6 +164,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_av_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_cpu_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_docking_beacon PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_docking_beacon_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
 
   add_executable(oddytwo_fixture tests/fixture.c)
@@ -251,6 +281,8 @@ if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
   foreach(target IN ITEMS
       oddytwo
       oddytwo_emit_diagnostic
+      oddytwo_emit_docking_beacon
+      oddytwo_docking_beacon_tests
       oddytwo_tracer
       oddytwo_api_tests
       oddytwo_av_tests
