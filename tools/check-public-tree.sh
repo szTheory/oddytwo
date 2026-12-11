@@ -25,6 +25,7 @@ esac
 
 blocked=$(check_paths .planning .local .gsd \
     ':(icase,glob)**/*.rom' ':(icase,glob)**/*.bin' \
+    ':(icase,glob)**/*.od2p' \
     ':(icase,glob)**/*.sav' ':(icase,glob)**/*.srm' ':(icase,glob)**/*.log')
 if [ -n "$blocked" ]; then
     printf '%s\n' 'Public Git contains a reserved private path or file type.' >&2

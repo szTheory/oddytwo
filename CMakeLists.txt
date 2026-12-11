@@ -5,6 +5,7 @@ include(CTest)
 include(CMakePackageConfigHelpers)
 
 option(ODDYTWO_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+option(ODDYTWO_LIBRETRO "Build the Linux libretro preview core" OFF)
 set(ODDYTWO_SANITIZER_STATUS "disabled")
 set(ODDYTWO_SANITIZER_REASON "sanitizers were not requested")
 if(ODDYTWO_SANITIZERS)
@@ -46,6 +47,23 @@ set_target_properties(oddytwo PROPERTIES
   C_EXTENSIONS OFF
   POSITION_INDEPENDENT_CODE ON
 )
+
+if(ODDYTWO_LIBRETRO)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The OddyTwo libretro preview build targets Linux")
+  endif()
+  add_library(oddytwo_libretro MODULE src/libretro/core.c src/libretro/media.c)
+  target_link_libraries(oddytwo_libretro PRIVATE OddyTwo::oddytwo)
+  target_compile_options(oddytwo_libretro PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  target_link_options(oddytwo_libretro PRIVATE "LINKER:--exclude-libs,ALL")
+  set_target_properties(oddytwo_libretro PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+    C_VISIBILITY_PRESET hidden
+    PREFIX ""
+  )
+endif()
 
 file(WRITE "${CMAKE_BINARY_DIR}/compiler-identity.txt"
   "Compiler ID: ${CMAKE_C_COMPILER_ID}\nCompiler version: ${CMAKE_C_COMPILER_VERSION}\nCMake version: ${CMAKE_VERSION}\nSystem: ${CMAKE_SYSTEM_NAME}\nSystem version: ${CMAKE_SYSTEM_VERSION}\nArchitecture: ${CMAKE_SYSTEM_PROCESSOR}\nGenerator: ${CMAKE_GENERATOR}\nBuild type: ${CMAKE_BUILD_TYPE}\nCompiler path: ${CMAKE_C_COMPILER}\n")
@@ -111,6 +129,22 @@ if(BUILD_TESTING)
   add_test(NAME guest_docking_beacon COMMAND oddytwo_docking_beacon_tests
     "${ODDYTWO_DOCKING_BEACON_SHIM}" "${ODDYTWO_DOCKING_BEACON_CART}")
   set_tests_properties(guest_docking_beacon PROPERTIES TIMEOUT 10)
+
+  if(ODDYTWO_LIBRETRO)
+    add_executable(oddytwo_libretro_test tests/libretro.c)
+    target_include_directories(oddytwo_libretro_test PRIVATE src/libretro)
+    target_compile_options(oddytwo_libretro_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oddytwo_libretro_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(oddytwo_libretro_test PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+    )
+    add_dependencies(oddytwo_libretro_test oddytwo_libretro oddytwo_docking_beacon_images)
+    add_test(NAME libretro_preview COMMAND oddytwo_libretro_test
+      $<TARGET_FILE:oddytwo_libretro> "${ODDYTWO_DOCKING_BEACON_CART}")
+    set_tests_properties(libretro_preview PROPERTIES TIMEOUT 15)
+  endif()
 
   add_executable(oddytwo_tracer tests/tracer.c)
   target_link_libraries(oddytwo_tracer PRIVATE OddyTwo::oddytwo)
@@ -283,6 +317,8 @@ if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
       oddytwo_emit_diagnostic
       oddytwo_emit_docking_beacon
       oddytwo_docking_beacon_tests
+      oddytwo_libretro
+      oddytwo_libretro_test
       oddytwo_tracer
       oddytwo_api_tests
       oddytwo_av_tests

@@ -1,0 +1,11 @@
+display_name = "OddyTwo"
+corename = "OddyTwo"
+systemname = "Magnavox Odyssey²"
+systemid = "odyssey2"
+manufacturer = "Magnavox"
+categories = "Emulator"
+supported_extensions = "od2p"
+firmware_count = 0
+need_fullpath = false
+supports_no_game = false
+notes = "Local preview core for the original Docking Beacon guest. No firmware required."

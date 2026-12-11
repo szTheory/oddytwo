@@ -6,6 +6,7 @@
 *.log
 *.rom
 *.bin
+*.[Oo][Dd]2[Pp]
 *.sav
 *.srm
 .DS_Store
