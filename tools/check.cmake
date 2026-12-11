@@ -71,6 +71,7 @@ set(_oddytwo_required_consumer_markers
   "consumer_refusal_media: PASS"
   "consumer_refusal_profile: PASS"
   "consumer_refusal_continuation: PASS"
+  "consumer_character_route: PASS"
 )
 set(_oddytwo_required_package_markers
   "package_source_denied: PASS"
@@ -1022,13 +1023,15 @@ function(write_lane_report lane_status)
 
   if(NOT EXISTS "${BUILD_DIR}/fixture/manifest.json" OR
      NOT EXISTS "${BUILD_DIR}/benchmark-report.json" OR
+     NOT EXISTS "${BUILD_DIR}/character-route-report.json" OR
      NOT EXISTS "${BUILD_DIR}/installed-consumer-report.txt")
-    message(FATAL_ERROR "completed lane lacks fixture, benchmark, or installed-consumer evidence")
+    message(FATAL_ERROR "completed lane lacks fixture, benchmark, character, or installed-consumer evidence")
   endif()
   file(READ "${BUILD_DIR}/fixture/manifest.json" manifest_json)
   file(READ "${BUILD_DIR}/benchmark-report.json" benchmark_json)
   string(STRIP "${benchmark_json}" benchmark_json)
   file(READ "${BUILD_DIR}/installed-consumer-report.txt" consumer_report)
+  file(READ "${BUILD_DIR}/character-route-report.json" character_report)
   string(JSON manifest_schema ERROR_VARIABLE manifest_error GET "${manifest_json}" schema)
   if(NOT manifest_error STREQUAL "NOTFOUND" OR
      NOT manifest_schema STREQUAL "oddytwo-diagnostic-fixture-v2")
@@ -1087,6 +1090,7 @@ function(write_lane_report lane_status)
   string(JSON fixtures_object SET "${fixtures_object}" cartridge "${asset_cartridge}")
   string(JSON fixtures_object SET "${fixtures_object}" recipe "${reproduction}")
   string(JSON report SET "${report}" fixtures "${fixtures_object}")
+  string(JSON report SET "${report}" character_fixture "${character_report}")
 
   list(LENGTH _oddytwo_required_cases required_case_count)
   list(LENGTH discovered_cases discovered_case_count)
@@ -1335,6 +1339,14 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
 
   set(stage_dir "${BUILD_DIR}/stage")
   run_timed("install" "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config Release --prefix "${stage_dir}")
+  file(GLOB_RECURSE installed_character_fixtures LIST_DIRECTORIES FALSE
+    "${stage_dir}/character-cartridge.bin"
+    "${stage_dir}/character-table.bin"
+    "${stage_dir}/oddytwo_emit_character_cartridge"
+    "${stage_dir}/oddytwo_emit_character_cartridge.exe")
+  if(installed_character_fixtures)
+    message(FATAL_ERROR "native package staging contains character test inputs or their emitter")
+  endif()
   if(NOT EXISTS "${stage_dir}/include/oddytwo/machine.h")
     message(FATAL_ERROR "installed native header is missing")
   endif()

@@ -69,6 +69,18 @@ if(NOT DEFINED ODDYTWO_SHIM_PATH OR ODDYTWO_SHIM_PATH STREQUAL "" OR
    NOT DEFINED ODDYTWO_CARTRIDGE_PATH OR ODDYTWO_CARTRIDGE_PATH STREQUAL "")
   message(FATAL_ERROR "installed consumer needs generated shim and cartridge paths")
 endif()
+if(DEFINED ODDYTWO_CHARACTER_CARTRIDGE_PATH OR DEFINED ODDYTWO_CHARACTER_TABLE_PATH)
+  if(NOT DEFINED ODDYTWO_CHARACTER_CARTRIDGE_PATH OR
+     ODDYTWO_CHARACTER_CARTRIDGE_PATH STREQUAL "" OR
+     NOT DEFINED ODDYTWO_CHARACTER_TABLE_PATH OR
+     ODDYTWO_CHARACTER_TABLE_PATH STREQUAL "")
+    message(FATAL_ERROR
+      "installed consumer character mode requires both character cartridge and table paths")
+  endif()
+  set(ODDYTWO_CHARACTER_INPUTS_CONFIGURED TRUE)
+else()
+  set(ODDYTWO_CHARACTER_INPUTS_CONFIGURED FALSE)
+endif()
 
 add_executable(oddytwo_installed_consumer main.c)
 target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
@@ -104,4 +116,13 @@ if(BUILD_TESTING)
       "${ODDYTWO_SHIM_PATH}" "${ODDYTWO_CARTRIDGE_PATH}"
       "--benchmark=${ODDYTWO_CONSUMER_BENCHMARK}")
   set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 10)
+  if(ODDYTWO_CHARACTER_INPUTS_CONFIGURED)
+    add_test(NAME installed_consumer_character
+      COMMAND oddytwo_installed_consumer
+        --character
+        "${ODDYTWO_SHIM_PATH}"
+        "${ODDYTWO_CHARACTER_CARTRIDGE_PATH}"
+        "${ODDYTWO_CHARACTER_TABLE_PATH}")
+    set_tests_properties(installed_consumer_character PROPERTIES TIMEOUT 10)
+  endif()
 endif()

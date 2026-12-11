@@ -54,7 +54,7 @@ function(qualify_project_node output json path)
       set(allowed file sha256)
     elseif(path STREQUAL "root")
       set(allowed schema run_id result mode source_base_revision source_snapshot
-        toolchain sanitizers installed_library source_denial route fixtures inventory
+        toolchain sanitizers installed_library source_denial route fixtures character_fixture inventory
         controls control_causes qualification_markers consumer_markers package_markers
         benchmark benchmark_controls nested_stage_timings)
       if(candidate_lane)
@@ -81,6 +81,14 @@ function(qualify_project_node output json path)
       set(allowed id file extent_bytes sha256 source_rights generated_bytes_rights)
     elseif(path STREQUAL "root.fixtures.recipe")
       set(allowed command emitter_sha256 listing_sha256)
+    elseif(path STREQUAL "root.character_fixture")
+      set(allowed route_id installed_library_sha256 assets controls)
+    elseif(path STREQUAL "root.character_fixture.assets")
+      set(allowed cartridge table)
+    elseif(path MATCHES "^root[.]character_fixture[.]assets[.](cartridge|table)$")
+      set(allowed extent_bytes sha256)
+    elseif(path STREQUAL "root.character_fixture.controls")
+      set(allowed wrong-row reversed-bits missing-output)
     elseif(path STREQUAL "root.inventory")
       set(allowed discovered_cases discovered_count executed_cases executed_count
         required_cases required_count skipped_count)

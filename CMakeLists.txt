@@ -104,6 +104,50 @@ if(BUILD_TESTING)
   add_custom_target(oddytwo_fixture_images ALL
     DEPENDS ${ODDYTWO_FIXTURE_FILES} ${ODDYTWO_FIXTURE_REBUILT_FILES})
 
+  set(ODDYTWO_CHARACTER_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/character-fixture")
+  set(ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/character-fixture-rebuilt")
+  set(ODDYTWO_CHARACTER_FIXTURE_FILES
+    "${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-cartridge.bin"
+    "${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin")
+  set(ODDYTWO_CHARACTER_FIXTURE_REBUILT_FILES
+    "${ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR}/character-cartridge.bin"
+    "${ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR}/character-table.bin")
+  add_executable(oddytwo_emit_character_cartridge tools/emit_character_cartridge.c)
+  set_target_properties(oddytwo_emit_character_cartridge PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_CHARACTER_FIXTURE_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_CHARACTER_FIXTURE_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_CHARACTER_FIXTURE_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_character_cartridge> "${ODDYTWO_CHARACTER_FIXTURE_DIR}"
+    DEPENDS oddytwo_emit_character_cartridge tools/emit_character_cartridge.c
+    VERBATIM
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_CHARACTER_FIXTURE_REBUILT_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_CHARACTER_FIXTURE_REBUILT_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_character_cartridge> "${ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR}"
+    DEPENDS oddytwo_emit_character_cartridge tools/emit_character_cartridge.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_character_fixture ALL
+    COMMAND "${CMAKE_COMMAND}"
+      "-DCHARACTER_DIR=${ODDYTWO_CHARACTER_FIXTURE_DIR}"
+      "-DREBUILT_DIR=${ODDYTWO_CHARACTER_FIXTURE_REBUILT_DIR}"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-character-fixture.cmake"
+    DEPENDS
+      ${ODDYTWO_CHARACTER_FIXTURE_FILES}
+      ${ODDYTWO_CHARACTER_FIXTURE_REBUILT_FILES}
+      "${ODDYTWO_FIXTURE_DIR}/shim.bin"
+      tools/check-character-fixture.cmake
+    VERBATIM
+  )
+  add_dependencies(oddytwo_character_fixture oddytwo_fixture_images)
+
   set(ODDYTWO_DOCKING_BEACON_DIR "${CMAKE_CURRENT_BINARY_DIR}/docking-beacon")
   set(ODDYTWO_DOCKING_BEACON_SHIM "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon-shim.bin")
   set(ODDYTWO_DOCKING_BEACON_CART "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon.bin")
@@ -190,6 +234,7 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_cpu_tests PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_docking_beacon PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_character_cartridge PRIVATE /W4 /WX)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE /W4 /WX)
   else()
     target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -199,6 +244,7 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_cpu_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_docking_beacon PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_character_cartridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
 

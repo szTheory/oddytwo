@@ -1197,8 +1197,291 @@ static int run_installed_benchmark(const uint8_t *shim,
     return 0;
 }
 
+typedef enum character_control {
+    CHARACTER_CONTROL_NONE,
+    CHARACTER_CONTROL_WRONG_ROW,
+    CHARACTER_CONTROL_REVERSED_BITS,
+    CHARACTER_CONTROL_MISSING_OUTPUT
+} character_control;
+
+typedef enum character_observation {
+    CHARACTER_OBSERVATION_OK,
+    CHARACTER_OBSERVATION_ROW_SELECTION,
+    CHARACTER_OBSERVATION_HORIZONTAL_BIT_ORDER,
+    CHARACTER_OBSERVATION_MISSING_FRAME,
+    CHARACTER_OBSERVATION_INVALID
+} character_observation;
+
+#define CHARACTER_TARGET_TICKS 11967u
+#define CHARACTER_SAMPLE_COUNT (CHARACTER_TARGET_TICKS / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS)
+
+static int character_failure(const char *message)
+{
+    fprintf(stderr, "installed_consumer_character: %s\n", message);
+    return 1;
+}
+
+static int character_pixel_is(const uint8_t *pixels, size_t x, size_t y,
+                              uint8_t expected)
+{
+    return pixels != NULL && x < ODDYTWO_VIDEO_WIDTH && y < ODDYTWO_VIDEO_HEIGHT &&
+        pixels[y * ODDYTWO_VIDEO_STRIDE_BYTES + x] == expected;
+}
+
+static int character_span_is(const uint8_t *pixels, size_t y, size_t first,
+                             size_t last, uint8_t expected)
+{
+    for (size_t x = first; x <= last; ++x) {
+        if (!character_pixel_is(pixels, x, y, expected)) return 0;
+    }
+    return 1;
+}
+
+static int check_initial_character_frame(const uint8_t *pixels)
+{
+    /* The first assertion is the transparent x=28 gap used by the row control. */
+    if (!character_pixel_is(pixels, 28u, 40u, 0u)) return 0;
+    for (size_t y = 40u; y <= 41u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 27u, 0x0Au) ||
+            !character_span_is(pixels, y, 28u, 29u, 0u) ||
+            !character_span_is(pixels, y, 30u, 31u, 0x0Au) ||
+            !character_span_is(pixels, y, 32u, 34u, 0u)) return 0;
+    }
+    for (size_t y = 42u; y <= 43u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 29u, 0x0Au) ||
+            !character_span_is(pixels, y, 30u, 31u, 0u)) return 0;
+    }
+    return 1;
+}
+
+static int check_wrong_row_character_frame(const uint8_t *pixels)
+{
+    if (!character_pixel_is(pixels, 28u, 40u, 0x0Au)) return 0;
+    for (size_t y = 40u; y <= 41u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 29u, 0x0Au) ||
+            !character_span_is(pixels, y, 30u, 31u, 0u)) return 0;
+    }
+    for (size_t y = 42u; y <= 43u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 27u, 0x0Au) ||
+            !character_span_is(pixels, y, 28u, 29u, 0u) ||
+            !character_span_is(pixels, y, 30u, 31u, 0x0Au)) return 0;
+    }
+    return character_pixel_is(pixels, 34u, 40u, 0u);
+}
+
+static int check_reversed_bits_character_frame(const uint8_t *pixels)
+{
+    /* 05h lights bit positions x=36 and x=40 when read MSB first. */
+    if (!character_pixel_is(pixels, 28u, 40u, 0u)) return 0;
+    for (size_t y = 40u; y <= 41u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 35u, 0u) ||
+            !character_span_is(pixels, y, 36u, 37u, 0x0Au) ||
+            !character_span_is(pixels, y, 38u, 39u, 0u) ||
+            !character_span_is(pixels, y, 40u, 41u, 0x0Au)) return 0;
+    }
+    for (size_t y = 42u; y <= 43u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 29u, 0x0Au)) return 0;
+    }
+    return 1;
+}
+
+static int check_updated_character_frame(const uint8_t *pixels)
+{
+    for (size_t y = 40u; y <= 41u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 31u, 0u) ||
+            !character_span_is(pixels, y, 32u, 33u, 0x0Au) ||
+            !character_span_is(pixels, y, 34u, 35u, 0u) ||
+            !character_span_is(pixels, y, 36u, 37u, 0x0Au)) return 0;
+    }
+    for (size_t y = 42u; y <= 43u; ++y) {
+        if (!character_span_is(pixels, y, 26u, 29u, 0u)) return 0;
+    }
+    return 1;
+}
+
+static int check_positive_character_frames(const uint8_t *initial,
+                                           const uint8_t *updated)
+{
+    return check_initial_character_frame(initial) &&
+        check_updated_character_frame(updated);
+}
+
+static character_observation observe_character_capture(
+    const av_capture *capture, character_control control)
+{
+    if (capture == NULL || capture->frame_count < 2u) {
+        return CHARACTER_OBSERVATION_MISSING_FRAME;
+    }
+    if (capture->frame_count != 2u) return CHARACTER_OBSERVATION_INVALID;
+    const uint8_t *initial = capture->frames[0];
+    const uint8_t *updated = capture->frames[1];
+    if (control == CHARACTER_CONTROL_WRONG_ROW) {
+        if (check_positive_character_frames(initial, updated) ||
+            !check_updated_character_frame(updated)) {
+            return CHARACTER_OBSERVATION_INVALID;
+        }
+        if (!character_pixel_is(initial, 28u, 40u, 0x0Au)) {
+            return CHARACTER_OBSERVATION_INVALID;
+        }
+        return check_wrong_row_character_frame(initial) &&
+                check_updated_character_frame(updated) ?
+            CHARACTER_OBSERVATION_ROW_SELECTION : CHARACTER_OBSERVATION_INVALID;
+    }
+    if (control == CHARACTER_CONTROL_REVERSED_BITS) {
+        if (check_positive_character_frames(initial, updated) ||
+            !check_updated_character_frame(updated)) {
+            return CHARACTER_OBSERVATION_INVALID;
+        }
+        if (!character_pixel_is(initial, 28u, 40u, 0u)) {
+            return CHARACTER_OBSERVATION_INVALID;
+        }
+        return check_reversed_bits_character_frame(initial) &&
+                check_updated_character_frame(updated) ?
+            CHARACTER_OBSERVATION_HORIZONTAL_BIT_ORDER : CHARACTER_OBSERVATION_INVALID;
+    }
+    return check_positive_character_frames(initial, updated) ?
+        CHARACTER_OBSERVATION_OK : CHARACTER_OBSERVATION_INVALID;
+}
+
+static int check_character_capture_schedule(const av_capture *capture)
+{
+    if (capture == NULL || capture->guest_ticks != CHARACTER_TARGET_TICKS ||
+        capture->work_units != CHARACTER_TARGET_TICKS || capture->instructions == 0u ||
+        capture->frame_count != 2u || capture->sample_count != CHARACTER_SAMPLE_COUNT) {
+        return 0;
+    }
+    static const uint64_t frame_ticks[2] = {5984u, 11967u};
+    for (size_t frame = 0u; frame < 2u; ++frame) {
+        if (capture->frame_info[frame].sequence != frame + 1u ||
+            capture->frame_info[frame].completion_guest_tick != frame_ticks[frame]) {
+            return 0;
+        }
+    }
+    for (size_t sample = 0u; sample < capture->sample_count; ++sample) {
+        if (capture->samples[sample].sequence != sample + 1u ||
+            capture->samples[sample].guest_tick != (uint64_t)(sample + 1u) * 91u ||
+            capture->samples[sample].value != 0) return 0;
+    }
+    return 1;
+}
+
+static uint8_t reverse_character_byte(uint8_t value)
+{
+    uint8_t reversed = 0u;
+    for (unsigned bit = 0u; bit < 8u; ++bit) {
+        reversed = (uint8_t)((uint8_t)(reversed << 1u) | (value & 1u));
+        value = (uint8_t)(value >> 1u);
+    }
+    return reversed;
+}
+
+static int run_installed_character(int argc, char **argv)
+{
+    if (argc != 5 && argc != 6) {
+        return character_failure("expected --character shim, cartridge, table, and optional control");
+    }
+    character_control control = CHARACTER_CONTROL_NONE;
+    if (argc == 6) {
+        if (strcmp(argv[5], "--character-control=wrong-row") == 0) {
+            control = CHARACTER_CONTROL_WRONG_ROW;
+        } else if (strcmp(argv[5], "--character-control=reversed-bits") == 0) {
+            control = CHARACTER_CONTROL_REVERSED_BITS;
+        } else if (strcmp(argv[5], "--character-control=missing-output") == 0) {
+            control = CHARACTER_CONTROL_MISSING_OUTPUT;
+        } else {
+            return character_failure("unknown character control");
+        }
+    }
+
+    uint8_t shim[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t table[ODDYTWO_CHARACTER_BYTES];
+    if (!read_exact_file(argv[2], shim, sizeof(shim))) {
+        return character_failure("shim input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[3], cartridge, sizeof(cartridge))) {
+        return character_failure("character cartridge input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[4], table, sizeof(table))) {
+        return character_failure("character table input is missing, truncated, or oversized");
+    }
+    if (control == CHARACTER_CONTROL_WRONG_ROW) {
+        uint8_t first_row = table[0x03Fu];
+        table[0x03Fu] = table[0x040u];
+        table[0x040u] = first_row;
+    } else if (control == CHARACTER_CONTROL_REVERSED_BITS) {
+        table[0x03Fu] = reverse_character_byte(table[0x03Fu]);
+    }
+
+    oddytwo_machine_config config;
+    make_config(&config, shim, cartridge,
+                "installed character shim", "installed character cartridge");
+    static const uint8_t character_label[] = "installed character table";
+    oddytwo_character_descriptor characters;
+    memset(&characters, 0, sizeof(characters));
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = table;
+    characters.table.size = sizeof(table);
+    characters.label = character_label;
+    characters.label_size = sizeof(character_label) - 1u;
+
+    oddytwo_machine *machine = NULL;
+    oddytwo_status status = oddytwo_machine_create_with_characters(
+        &config, &characters, &machine);
+    if (status != ODDYTWO_STATUS_OK || machine == NULL) {
+        if (machine != NULL) oddytwo_machine_destroy(machine);
+        return character_failure("public character-aware machine creation failed");
+    }
+
+    static av_capture capture;
+    int completed = run_av_capture(machine, 0u, CHARACTER_TARGET_TICKS, 1, &capture);
+    oddytwo_machine_destroy(machine);
+    if (completed == 0) return character_failure("bounded character guest execution failed");
+    if (!check_character_capture_schedule(&capture)) {
+        return character_failure("frame, audio, or guest-time ledger did not match the fixed schedule");
+    }
+
+    character_observation observation = observe_character_capture(
+        &capture, control == CHARACTER_CONTROL_MISSING_OUTPUT ?
+            CHARACTER_CONTROL_NONE : control);
+    if (control == CHARACTER_CONTROL_MISSING_OUTPUT &&
+        observation == CHARACTER_OBSERVATION_OK) {
+        /* Drop one actually collected frame after real execution and the positive oracle. */
+        capture.frame_count = 1u;
+        observation = observe_character_capture(&capture, CHARACTER_CONTROL_NONE);
+    }
+    if (control != CHARACTER_CONTROL_NONE) {
+        const char *cause = NULL;
+        if (control == CHARACTER_CONTROL_WRONG_ROW &&
+            observation == CHARACTER_OBSERVATION_ROW_SELECTION) {
+            cause = "row-selection";
+        } else if (control == CHARACTER_CONTROL_REVERSED_BITS &&
+                   observation == CHARACTER_OBSERVATION_HORIZONTAL_BIT_ORDER) {
+            cause = "horizontal-bit-order";
+        } else if (control == CHARACTER_CONTROL_MISSING_OUTPUT &&
+                   observation == CHARACTER_OBSERVATION_MISSING_FRAME) {
+            cause = "missing-frame";
+        }
+        if (cause == NULL) {
+            return character_failure("requested control did not reach its exact observation cause");
+        }
+        const char *name = control == CHARACTER_CONTROL_WRONG_ROW ? "wrong-row" :
+            control == CHARACTER_CONTROL_REVERSED_BITS ? "reversed-bits" : "missing-output";
+        fprintf(stderr, "consumer_character_control_rejected: %s; cause=%s\n", name, cause);
+        return 1;
+    }
+    if (observation != CHARACTER_OBSERVATION_OK) {
+        return character_failure("literal character pixels differ from the independent oracle");
+    }
+    puts("consumer_character_route: PASS");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--character") == 0) {
+        return run_installed_character(argc, argv);
+    }
     if (argc != 3 && argc != 4) {
         return fail("expected installed shim and cartridge paths with an optional benchmark mode");
     }

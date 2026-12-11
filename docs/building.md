@@ -49,7 +49,7 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and seven consumer markers. These are distinct from the required case inventory and
+and eight consumer markers. These are distinct from the required case inventory and
 from disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 
@@ -71,6 +71,8 @@ independent listing and boundaries.
 The [Docking Beacon recipe](docking-beacon.md) documents a separate original
 playable guest on the same native profile. The qualification runs its scripted
 steering, docking, audio and restart check through the public API.
+It also runs the [original character cartridge](qualification.md#original-character-cartridge)
+through the relocated installed package.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed

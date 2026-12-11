@@ -174,6 +174,8 @@ function(oddytwo_configure_consumer build_dir prefix consumer_source)
     "-DODDYTWO_INSTALL_PREFIX:PATH=${prefix}"
     "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
     "-DODDYTWO_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_cartridge}"
+    "-DODDYTWO_CHARACTER_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_character_cartridge}"
+    "-DODDYTWO_CHARACTER_TABLE_PATH:FILEPATH=${_oddytwo_detached_character_table}"
     "-DODDYTWO_CONSUMER_BENCHMARK:STRING=${_oddytwo_consumer_benchmark}"
     -DOddyTwo_DIR:PATH=
     -DOddyTwo_ROOT:PATH=
@@ -224,7 +226,7 @@ function(oddytwo_extract_benchmark_json output json_variable count_variable)
   set(${count_variable} "${count}" PARENT_SCOPE)
 endfunction()
 
-function(oddytwo_classify_benchmark_control result output error expected_record accepted_variable reason_variable)
+function(oddytwo_classify_control result output error expected_record accepted_variable reason_variable)
   set(accepted FALSE)
   set(reason "child exit was not exactly 1")
   if("${result}" STREQUAL "1")
@@ -243,8 +245,7 @@ function(oddytwo_classify_benchmark_control result output error expected_record 
         set(unexpected_line TRUE)
       endif()
     endforeach()
-    if(record_count EQUAL 1 AND NOT unexpected_line AND
-       NOT "${output}${error}" MATCHES "consumer_benchmark_json:|consumer_benchmark_measurement: PASS|consumer_benchmark_semantics: PASS")
+    if(record_count EQUAL 1 AND NOT unexpected_line)
       set(accepted TRUE)
       set(reason "exact cause record observed")
     elseif(record_count GREATER 1)
@@ -270,10 +271,41 @@ endfunction()
 function(oddytwo_test_consumer build_dir output_variable error_variable)
   oddytwo_run_sandbox("${_oddytwo_policy}" "test_${build_dir}" output error result
     "${_oddytwo_ctest_command}" --test-dir "${build_dir}"
-      --output-on-failure --verbose)
+      --output-on-failure --verbose --output-junit "${build_dir}/ctest-results.xml")
   oddytwo_require_child_success("test ${build_dir}" "${result}" "${output}" "${error}")
   set(${output_variable} "${output}" PARENT_SCOPE)
   set(${error_variable} "${error}" PARENT_SCOPE)
+endfunction()
+
+function(oddytwo_assert_character_test junit_path)
+  if(NOT EXISTS "${junit_path}")
+    oddytwo_fail("the installed consumer JUnit record is missing")
+  endif()
+  file(READ "${junit_path}" junit)
+  string(REGEX MATCHALL "<testcase[^>]*[ \t\r\n]name=\"installed_consumer_character\"[^>]*>"
+    character_records "${junit}")
+  list(LENGTH character_records record_count)
+  if(NOT record_count EQUAL 1 OR NOT character_records MATCHES "[ \t\r\n]status=\"run\"")
+    oddytwo_fail("expected exactly one executed installed character test")
+  endif()
+  string(FIND "${junit}" "${character_records}" record_start)
+  string(SUBSTRING "${junit}" ${record_start} -1 remaining)
+  string(FIND "${remaining}" "</testcase>" record_length)
+  if(record_length LESS 0)
+    oddytwo_fail("the installed character testcase record is incomplete")
+  endif()
+  string(SUBSTRING "${remaining}" 0 ${record_length} record)
+  if(record MATCHES "<(skipped|failure|error)([ />])")
+    oddytwo_fail("the installed character testcase did not pass")
+  endif()
+  string(REGEX MATCH "<system-out>([^<]*)</system-out>" output_record "${record}")
+  if(NOT output_record)
+    oddytwo_fail("the installed character testcase produced no output record")
+  endif()
+  oddytwo_count_proof_marker("${CMAKE_MATCH_1}" "consumer_character_route: PASS" "ctest" marker_count)
+  if(NOT marker_count EQUAL 1)
+    oddytwo_fail("the installed character testcase did not emit exactly one proof record")
+  endif()
 endfunction()
 
 function(oddytwo_require_missing_reason label result output error required_name required_phrase)
@@ -333,6 +365,8 @@ function(oddytwo_run_installed_consumer)
   endif()
 
   set(_oddytwo_local_report "${BUILD_DIR}/installed-consumer-report.txt")
+  set(character_report "${BUILD_DIR}/character-route-report.json")
+  file(REMOVE "${character_report}")
   file(WRITE "${_oddytwo_local_report}"
     "schema=oddytwo-installed-consumer-v1\nbackend=Darwin sandbox-exec\nresult=running\n")
   set(_oddytwo_workspace "")
@@ -491,6 +525,27 @@ function(oddytwo_run_installed_consumer)
   file(COPY_FILE "${CMAKE_CURRENT_LIST_FILE}" "${_oddytwo_workspace}/check-installed-consumer.cmake")
   set(_oddytwo_detached_shim "${_oddytwo_fixture_dir}/shim.bin")
   set(_oddytwo_detached_cartridge "${_oddytwo_fixture_dir}/cartridge.bin")
+  set(character_assets "{}")
+  foreach(asset IN ITEMS cartridge table)
+    set(asset_name "character-${asset}.bin")
+    set(provider_asset "${BUILD_DIR}/character-fixture/${asset_name}")
+    set(detached_asset "${_oddytwo_fixture_dir}/${asset_name}")
+    if(NOT EXISTS "${provider_asset}")
+      oddytwo_fail("character fixture input is missing: ${asset_name}")
+    endif()
+    file(COPY_FILE "${provider_asset}" "${detached_asset}")
+    file(SIZE "${detached_asset}" extent)
+    file(SHA256 "${provider_asset}" provider_digest)
+    file(SHA256 "${detached_asset}" detached_digest)
+    if((asset STREQUAL "cartridge" AND NOT extent EQUAL 2048) OR
+       (asset STREQUAL "table" AND NOT extent EQUAL 512) OR
+       NOT detached_digest STREQUAL provider_digest)
+      oddytwo_fail("detached character fixture input differs from provider: ${asset_name}")
+    endif()
+    set(_oddytwo_detached_character_${asset} "${detached_asset}")
+    string(JSON character_assets SET "${character_assets}" "${asset}"
+      "{\"extent_bytes\":${extent},\"sha256\":\"${detached_digest}\"}")
+  endforeach()
   file(STRINGS "${BUILD_DIR}/CMakeCache.txt" compiler_lines REGEX "^CMAKE_C_COMPILER:[^=]+=.+$")
   if(NOT compiler_lines)
     oddytwo_fail("canonical build cache does not identify its C compiler")
@@ -514,22 +569,22 @@ function(oddytwo_run_installed_consumer)
     set(_oddytwo_consumer_benchmark timed)
   endif()
   set(_oddytwo_benchmark_control_probe "consumer_benchmark_control_rejected: noop; cause=no-progress")
-  oddytwo_classify_benchmark_control(0 "100% tests passed" "" "${_oddytwo_benchmark_control_probe}"
+  oddytwo_classify_control(0 "100% tests passed" "" "${_oddytwo_benchmark_control_probe}"
     bogus_control_accepted bogus_control_reason)
   if(bogus_control_accepted)
     oddytwo_fail("benchmark control classifier accepted an always-successful no-op child")
   endif()
-  oddytwo_classify_benchmark_control(1 "unrelated child error" "" "${_oddytwo_benchmark_control_probe}"
+  oddytwo_classify_control(1 "unrelated child error" "" "${_oddytwo_benchmark_control_probe}"
     unrelated_control_accepted unrelated_control_reason)
   if(unrelated_control_accepted)
     oddytwo_fail("benchmark control classifier accepted an unrelated child error")
   endif()
-  oddytwo_classify_benchmark_control(1 "${_oddytwo_benchmark_control_probe}\n${_oddytwo_benchmark_control_probe}" ""
+  oddytwo_classify_control(1 "${_oddytwo_benchmark_control_probe}\n${_oddytwo_benchmark_control_probe}" ""
     "${_oddytwo_benchmark_control_probe}" duplicate_control_accepted duplicate_control_reason)
   if(duplicate_control_accepted)
     oddytwo_fail("benchmark control classifier accepted duplicate cause records")
   endif()
-  oddytwo_classify_benchmark_control(1 "${_oddytwo_benchmark_control_probe}\nconsumer_benchmark_measurement: PASS" ""
+  oddytwo_classify_control(1 "${_oddytwo_benchmark_control_probe}\nconsumer_benchmark_measurement: PASS" ""
     "${_oddytwo_benchmark_control_probe}" numeric_control_accepted numeric_control_reason)
   if(numeric_control_accepted)
     oddytwo_fail("benchmark control classifier accepted numeric measurement success")
@@ -543,7 +598,8 @@ function(oddytwo_run_installed_consumer)
     "consumer_refusal_video: PASS"
     "consumer_refusal_media: PASS"
     "consumer_refusal_profile: PASS"
-    "consumer_refusal_continuation: PASS")
+    "consumer_refusal_continuation: PASS"
+    "consumer_character_route: PASS")
   if(_oddytwo_sanitizers_supported)
     file(APPEND "${_oddytwo_local_report}" "consumer_sanitizers=address,undefined\n")
   elseif(DEFINED SANITIZERS AND SANITIZERS AND
@@ -718,7 +774,7 @@ function(oddytwo_run_installed_consumer)
   list(REMOVE_DUPLICATES consumer_executables)
   list(LENGTH consumer_executables consumer_executable_count)
   if(NOT consumer_executable_count EQUAL 1)
-    oddytwo_fail("expected one built installed consumer for benchmark driver controls")
+    oddytwo_fail("expected one built installed consumer for route controls")
   endif()
   list(GET consumer_executables 0 consumer_executable)
   set(benchmark_controls noop drain-omitted)
@@ -759,7 +815,7 @@ function(oddytwo_run_installed_consumer)
       control_output control_error control_result
       "${consumer_executable}" "${_oddytwo_detached_shim}" "${_oddytwo_detached_cartridge}"
       "--benchmark-control=${control}")
-    oddytwo_classify_benchmark_control("${control_result}" "${control_output}"
+    oddytwo_classify_control("${control_result}" "${control_output}"
       "${control_error}" "${expected_record}" control_accepted control_reason)
     if(NOT control_accepted)
       oddytwo_fail("benchmark driver control '${control}' was not rejected for '${expected_cause}': ${control_reason}; output=${control_output}${control_error}")
@@ -785,10 +841,31 @@ function(oddytwo_run_installed_consumer)
   if(NOT positive_marker_failure STREQUAL "")
     oddytwo_fail("detached consumer proof inventory was incomplete: ${positive_marker_failure}")
   endif()
+  oddytwo_assert_character_test("${_oddytwo_consumer_build}/ctest-results.xml")
   foreach(marker IN LISTS _oddytwo_required_consumer_markers)
     string(REPLACE ": PASS" "" marker_name "${marker}")
     file(APPEND "${_oddytwo_local_report}" "consumer_marker=${marker_name}:PASS\n")
     message(STATUS "${marker}")
+  endforeach()
+  set(character_controls "{}")
+  foreach(control_record IN ITEMS
+      "wrong-row=row-selection" "reversed-bits=horizontal-bit-order" "missing-output=missing-frame")
+    string(REPLACE "=" ";" control_fields "${control_record}")
+    list(GET control_fields 0 control)
+    list(GET control_fields 1 expected_cause)
+    set(expected_record "consumer_character_control_rejected: ${control}; cause=${expected_cause}")
+    oddytwo_run_sandbox("${_oddytwo_policy}" "character_control_${control}"
+      control_output control_error control_result
+      "${consumer_executable}" --character "${_oddytwo_detached_shim}"
+      "${_oddytwo_detached_character_cartridge}" "${_oddytwo_detached_character_table}"
+      "--character-control=${control}")
+    oddytwo_classify_control("${control_result}" "${control_output}" "${control_error}"
+      "${expected_record}" control_accepted control_reason)
+    if(NOT control_accepted)
+      oddytwo_fail("character control '${control}' did not report '${expected_cause}': ${control_reason}; output=${control_output}${control_error}")
+    endif()
+    string(JSON character_controls SET "${character_controls}" "${control}" "\"${expected_cause}\"")
+    message(STATUS "consumer_character_control_${control}: PASS")
   endforeach()
   oddytwo_count_proof_marker("${positive_test_log}" "consumer_benchmark_semantics: PASS" "ctest" benchmark_semantics_count)
   if(NOT benchmark_semantics_count EQUAL 1)
@@ -911,6 +988,18 @@ function(oddytwo_run_installed_consumer)
     oddytwo_fail("temporary cleanup ownership or containment validation failed")
   endif()
   file(REMOVE_RECURSE "${workspace_real_for_cleanup}")
+
+  # The relocated prefix was checked byte-for-byte against the staged library.
+  list(LENGTH _oddytwo_original_libraries library_count)
+  if(NOT library_count EQUAL 1)
+    oddytwo_fail("character evidence requires exactly one staged library")
+  endif()
+  set(character_evidence "{}")
+  string(JSON character_evidence SET "${character_evidence}" route_id "\"original_character_table\"")
+  string(JSON character_evidence SET "${character_evidence}" installed_library_sha256 "\"${original_digest}\"")
+  string(JSON character_evidence SET "${character_evidence}" assets "${character_assets}")
+  string(JSON character_evidence SET "${character_evidence}" controls "${character_controls}")
+  file(WRITE "${character_report}" "${character_evidence}\n")
 endfunction()
 
 oddytwo_run_installed_consumer()

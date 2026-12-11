@@ -30,6 +30,44 @@ The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 
 
 For both RAM and identity reads, `inout_capacity` must point to writable `size_t` storage that does not overlap the output buffer. Overlapping destinations cannot simultaneously retain a size value and the promised output bytes, so disjoint storage is a caller precondition. A null output still requires a valid capacity pointer.
 
+## Original character data
+
+Use `oddytwo_machine_create_with_characters` or
+`oddytwo_machine_replace_routes_with_characters` with the existing
+`oddytwo_machine_config` and a separate `oddytwo_character_descriptor`.
+Set its route ID to `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` and supply
+exactly `ODDYTWO_CHARACTER_BYTES` (512) readable bytes. Its opaque label
+follows the existing length and ownership rules. The host is responsible
+for identifying and provisioning original data for this route.
+
+The machine validates and copies all media together. The character-aware
+entry points require a descriptor. An unknown route returns `UNSUPPORTED`,
+a malformed table span or label returns `INVALID_MEDIA`, and a null
+descriptor returns `INVALID_ARGUMENT`. A refusal preserves the active
+route and all machine state. A successful replacement starts a fresh
+zero-time epoch. Warm CPU reset preserves the admitted character data and
+the VDC state. Legacy create and successful legacy replacement select the
+route without character data.
+
+`oddytwo_machine_copy_character_identity` reports the character route ID
+and copied label in an `oddytwo_character_identity`. A machine without
+character data reports route ID zero and an empty label. Size discovery
+and short-buffer refusal use the same contract as
+`oddytwo_machine_copy_identity`. Existing config and identity layouts
+continue to serve legacy callers.
+
+The character route adds twelve single-object records at `10h–3Fh`.
+Each has Y, X, pointer and color bytes. The guest writes these records
+with foreground disabled, then enables them with A0 bit 5. The
+renderer draws set bits from the selected table row, from the most
+significant bit to the least significant. Clear bits let the grid or
+background show through. Existing sprites draw over the character layer.
+The [qualification recipe](qualification.md#original-character-cartridge)
+documents the specific pixels and guest times covered. The verified
+scope uses synthetic timing and original character data. Quad objects,
+character collision behavior and stock software compatibility remain
+outside that scope.
+
 ## Guest time and bounded execution
 
 One guest tick is one 8048 CPU machine cycle at the profile's nominal `715909/2` ticks per second, with ten 8244 input clocks per tick. This is a declared source-model ratio, not a measured original-board phase relationship. The Intel manual describes the CPU oscillator divider; the pinned [MAME Odyssey² profile](https://github.com/mamedev/mame/blob/6791b703df25abfee13d3c4973a98a148584d066/src/mame/philips/odyssey2.cpp) supplies implementation ratios and remains corroboration rather than hardware proof.
@@ -86,7 +124,7 @@ The machine owns 128 external-RAM bytes and does not mirror addresses `80h–FFh
 
 The admitted VDC model stores four RAM-backed sprite objects, segmented grid data, display/background controls, A7–AA tone state, beam/status latches, and directional collision state. Shape bytes occupy `80h–9Fh`; sprite controls occupy `00h–0Fh`. The synthetic renderer supports the selected crop, sprite geometry/attributes, grid segments and the named smoothing/duration controls. A1 status/service acknowledgement, A2 collision read-clear, and A4/A5 beam reads follow the selected register contract. Sound-service requests use the 24-shift boundary and A1 acknowledgement described below. Unadmitted reads return `FFh` and writes are ignored. Pixels, timing and samples are deterministic synthetic source-model output based on shared 8245 mechanisms and selected MAME-derived geometry; they are not measured NTSC 8244 edge timing, analog color, speaker output or stock software compatibility.
 
-The current AppleClang 21 build measured `sizeof(oddytwo_vdc)` at 181,256 bytes and `sizeof(oddytwo_machine)` at 190,968 bytes. The two indexed surfaces use 174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per record; the remaining VDC state and alignment use 152 bytes, and the machine fields outside the VDC use 9,712 bytes. The fixed machine allocation owns these surfaces and queues; output production performs no per-frame or per-sample allocation. These are implementation-storage measurements for this compiler/ABI, not a serialized format or cross-platform size promise.
+The current AppleClang 21 build measured `sizeof(oddytwo_vdc)` at 181,312 bytes and `sizeof(oddytwo_machine)` at 191,616 bytes. The two indexed surfaces use 174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per record. The remaining VDC state and alignment use 208 bytes, and machine fields outside the VDC use 10,304 bytes. The machine's fixed allocation owns these surfaces and queues. Output production uses no per-frame or per-sample allocations. These measurements describe this compiler and ABI.
 
 Each charged machine tick advances the VDC by 20 dots. The synthetic raster has 455 dots per line and 263 lines, so the first complete surface is published at guest tick 5,984 and later frames follow the same bounded phase. The public indexed8 surface is 360×243, stride 360 and 87,480 bytes. Pixel values use RGB in bits 0–2 and brightness in bit 3. The declared nominal tick rate is 715,909/2 ticks per second. Sprite writes take effect at the CPU dispatch boundary and the renderer updates pixels as the beam passes; a later write does not repaint already scanned pixels.
 

@@ -29,7 +29,8 @@ use:
 cmake -DQUALIFY_MODE=contracts -P tools/qualify.cmake
 ```
 
-Contracts mode needs a current completed report and its lane reports. It does
+Contracts mode needs a completed report and its lane reports from the current
+source snapshot. It does
 not configure, build, install, or run the positive route, and it verifies that
 the published report bytes remain unchanged. A contracts-only result is not a
 new route qualification.
@@ -49,7 +50,7 @@ playback test. Its gameplay observations are independent of the installed
 diagnostic fixture and its benchmark.
 
 Each lane also retains the eight inherited behavior controls, seven separate
-installed-package outcomes, and seven installed-consumer proof markers. Added
+installed-package outcomes, and eight installed-consumer proof markers. Added
 controls exercise a real subprocess timeout, guest work-budget exhaustion,
 an unsupported-opcode guest stop, and missing, empty, or skipped execution
 records through the same classifier and parser used by the positive lane.
@@ -111,6 +112,53 @@ was not measured. Sorted bounded latency samples are retained so min/median/p95/
 can be independently checked; throughput summaries are recomputed from trial
 values. Lane benchmark evidence must match the actual consumer record. The
 instrumented lane provides semantic proof with no numeric performance claim.
+
+## Original character cartridge
+
+From the repository root, configure a test build and generate the original
+cartridge and character table twice:
+
+```sh
+cmake -S . -B build/character -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build/character --config Release --target oddytwo_character_fixture
+```
+
+The target reuses the generated diagnostic reset shim at `fixture/shim.bin`.
+It compares independent emissions of the 2,048-byte
+`character-fixture/character-cartridge.bin` and 512-byte
+`character-fixture/character-table.bin`, and records their SHA-256 values
+in `character-fixture/reproduction.txt`. The source and generated program
+and patterns are original. The source is Apache-2.0. Generated inputs are
+used by local and public CI tests and stay outside native and libretro
+release archives.
+
+With AppleClang 21.0.0.21000101 and CMake 4.4.3, the independently generated
+files had these SHA-256 values:
+
+| File | SHA-256 |
+|---|---|
+| `character-cartridge.bin` | `53174b00aa065b5a0906b8fb2ae3c7c3c8ed402ac57eea4b1dcce63b3186c96a` |
+| `character-table.bin` | `c8cdd5c57f3557587f46d11559aef6aa12a254a3d02dc6516d84b8d6b07459c0` |
+
+The cartridge runs on the synthetic NTSC/8244 profile and unbanked 2 KiB
+board with the original shim, cartridge and character-table route IDs.
+It programs an asymmetric character and changes its pointer during VBlank.
+The detached consumer reads actual frames at guest ticks 5,984 and
+11,967. Its literal observations include lit and transparent pixels,
+row selection, horizontal bit order, color, position, and the changed
+pattern. Independent negative runs swap rows, reverse the first row's
+bits, or suppress a collected frame. Each must produce its own exact
+failure cause.
+
+The installed test runs on the same relocated library and observed
+Darwin source-denial path as the diagnostic. In each executed lane,
+`character_fixture` records checked fixture digests and the observed
+negative-control causes alongside the relocated library digest. Refer
+to the [original emitter](../tools/emit_character_cartridge.c) and
+[independent installed consumer](../tests/consumer/main.c) for the program
+and checked literals. Register behavior is grounded in [Boris's
+technical notes](https://atarihq.com/danb/files/o2doc.pdf) and the
+[pinned MAME character model](https://github.com/mamedev/mame/blob/6791b703df25abfee13d3c4973a98a148584d066/src/devices/video/i8244.cpp#L621-L646).
 
 ## Accuracy, host, and rights limits
 

@@ -1,0 +1,40 @@
+if(NOT DEFINED CHARACTER_DIR OR CHARACTER_DIR STREQUAL "" OR
+   NOT DEFINED REBUILT_DIR OR REBUILT_DIR STREQUAL "")
+  message(FATAL_ERROR "CHARACTER_DIR and REBUILT_DIR are required")
+endif()
+
+set(character_names character-cartridge.bin character-table.bin)
+set(character_sizes 2048 512)
+set(character_hashes)
+foreach(index RANGE 0 1)
+  list(GET character_names ${index} name)
+  list(GET character_sizes ${index} expected_size)
+  set(primary "${CHARACTER_DIR}/${name}")
+  set(rebuilt "${REBUILT_DIR}/${name}")
+  if(NOT EXISTS "${primary}" OR IS_DIRECTORY "${primary}" OR
+     NOT EXISTS "${rebuilt}" OR IS_DIRECTORY "${rebuilt}")
+    message(FATAL_ERROR "missing generated character fixture ${name}")
+  endif()
+  file(SIZE "${primary}" primary_size)
+  file(SIZE "${rebuilt}" rebuilt_size)
+  if(NOT primary_size EQUAL expected_size OR NOT rebuilt_size EQUAL expected_size)
+    message(FATAL_ERROR
+      "${name} extents differ: expected ${expected_size}, got ${primary_size}/${rebuilt_size}")
+  endif()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E compare_files "${primary}" "${rebuilt}"
+    RESULT_VARIABLE compare_result ERROR_VARIABLE compare_error)
+  if(NOT compare_result EQUAL 0)
+    message(FATAL_ERROR "independent ${name} outputs differ: ${compare_error}")
+  endif()
+  file(SHA256 "${primary}" primary_hash)
+  file(SHA256 "${rebuilt}" rebuilt_hash)
+  if(NOT primary_hash STREQUAL rebuilt_hash)
+    message(FATAL_ERROR "independent ${name} SHA-256 values differ")
+  endif()
+  list(APPEND character_hashes "${primary_hash}")
+endforeach()
+
+list(GET character_hashes 0 cartridge_hash)
+list(GET character_hashes 1 table_hash)
+file(WRITE "${CHARACTER_DIR}/reproduction.txt"
+  "character-cartridge.bin 2048 ${cartridge_hash}\ncharacter-table.bin 512 ${table_hash}\n")
