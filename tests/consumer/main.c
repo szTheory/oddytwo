@@ -1,0 +1,1481 @@
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE 1
+#endif
+#endif
+
+#include <oddytwo/machine.h>
+
+#include <inttypes.h>
+#include <limits.h>
+#include <locale.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+#include <sys/resource.h>
+#include <time.h>
+#endif
+
+#define FIXTURE_FRAME_COUNT 4u
+#define FIXTURE_SAMPLE_COUNT 263u
+
+typedef struct av_capture {
+    uint8_t frames[FIXTURE_FRAME_COUNT][ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info frame_info[FIXTURE_FRAME_COUNT];
+    size_t frame_count;
+    oddytwo_audio_sample samples[FIXTURE_SAMPLE_COUNT];
+    size_t sample_count;
+    uint64_t guest_ticks;
+    uint64_t work_units;
+    uint64_t instructions;
+    uint32_t applied_events;
+} av_capture;
+
+#define BENCHMARK_TARGET_TICKS 23933u
+#define BENCHMARK_CHUNK_TICKS 128u
+#define BENCHMARK_MAX_CALLS 1024u
+#define BENCHMARK_WARMUPS 1u
+#define BENCHMARK_MEASURED_TRIALS 3u
+#define BENCHMARK_TOTAL_TRIALS (BENCHMARK_WARMUPS + BENCHMARK_MEASURED_TRIALS)
+#define BENCHMARK_MAX_LATENCIES (BENCHMARK_MAX_CALLS * BENCHMARK_MEASURED_TRIALS)
+
+typedef enum benchmark_mode {
+    BENCHMARK_NONE,
+    BENCHMARK_TIMED,
+    BENCHMARK_SEMANTIC
+} benchmark_mode;
+
+typedef enum benchmark_control {
+    BENCHMARK_CONTROL_NONE,
+    BENCHMARK_CONTROL_NOOP,
+    BENCHMARK_CONTROL_CLOCK_FAILED,
+    BENCHMARK_CONTROL_CLOCK_UNCHANGED,
+    BENCHMARK_CONTROL_CLOCK_BACKWARD,
+    BENCHMARK_CONTROL_CLOCK_OVERFLOW,
+    BENCHMARK_CONTROL_DRAIN_OMITTED
+} benchmark_control;
+
+typedef struct benchmark_metrics {
+    uint64_t api_elapsed_ns;
+    uint64_t driver_elapsed_ns;
+    uint64_t call_ns[BENCHMARK_MAX_CALLS];
+    size_t call_count;
+    size_t pressure_count;
+    int measurement_valid;
+} benchmark_metrics;
+
+typedef enum benchmark_clock_status {
+    BENCHMARK_CLOCK_OK,
+    BENCHMARK_CLOCK_CALL_FAILED,
+    BENCHMARK_CLOCK_INVALID,
+    BENCHMARK_CLOCK_OVERFLOW,
+    BENCHMARK_CLOCK_UNAVAILABLE
+} benchmark_clock_status;
+
+static benchmark_control active_clock_control = BENCHMARK_CONTROL_NONE;
+static size_t injected_clock_reads;
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+static struct timespec injected_clock_origin;
+#endif
+
+static int read_exact_file(const char *path, uint8_t *destination, size_t expected_size)
+{
+    FILE *input = fopen(path, "rb");
+    if (input == NULL) return 0;
+    size_t bytes_read = fread(destination, 1u, expected_size, input);
+    int has_extra_byte = fgetc(input) != EOF;
+    int failed = ferror(input) != 0;
+    if (fclose(input) != 0) failed = 1;
+    return failed == 0 && bytes_read == expected_size && has_extra_byte == 0;
+}
+
+static void make_config(oddytwo_machine_config *config,
+                        const uint8_t *shim,
+                        const uint8_t *cartridge,
+                        const char *shim_label,
+                        const char *cartridge_label)
+{
+    memset(config, 0, sizeof(*config));
+    config->profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    config->board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config->shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    config->cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    config->shim.data = shim;
+    config->shim.size = ODDYTWO_SHIM_BYTES;
+    config->cartridge.data = cartridge;
+    config->cartridge.size = ODDYTWO_CARTRIDGE_BYTES;
+    config->shim_label = (const uint8_t *)shim_label;
+    config->shim_label_size = strlen(shim_label);
+    config->cartridge_label = (const uint8_t *)cartridge_label;
+    config->cartridge_label_size = strlen(cartridge_label);
+}
+
+static int fail(const char *message)
+{
+    fprintf(stderr, "installed_consumer_smoke: %s\n", message);
+    return 1;
+}
+
+static int check_failure(const char *message)
+{
+    (void)fail(message);
+    return 0;
+}
+
+static int drain_av(oddytwo_machine *machine, av_capture *capture,
+                    int *drained_output)
+{
+    *drained_output = 0;
+    size_t pixel_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+    oddytwo_video_frame_info info;
+    oddytwo_status video_status = oddytwo_machine_copy_video(
+        machine, NULL, &pixel_capacity, &info);
+    if (video_status == ODDYTWO_STATUS_OK) {
+        if (capture->frame_count >= FIXTURE_FRAME_COUNT ||
+            pixel_capacity != ODDYTWO_VIDEO_FRAME_BYTES ||
+            info.sequence != capture->frame_count + 1u) {
+            return check_failure("video sequence or bounded frame count changed");
+        }
+        size_t capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+        if (oddytwo_machine_copy_video(machine,
+                capture->frames[capture->frame_count], &capacity,
+                &capture->frame_info[capture->frame_count]) != ODDYTWO_STATUS_OK ||
+            capacity != ODDYTWO_VIDEO_FRAME_BYTES ||
+            capture->frame_info[capture->frame_count].sequence != info.sequence ||
+            capture->frame_info[capture->frame_count].completion_guest_tick !=
+                info.completion_guest_tick) {
+            return check_failure("caller-owned frame copy failed or changed metadata");
+        }
+        ++capture->frame_count;
+        *drained_output = 1;
+    } else if (video_status != ODDYTWO_STATUS_NO_DATA) {
+        return check_failure("video query returned an unexpected status");
+    }
+
+    size_t available = 0u;
+    oddytwo_status audio_status = oddytwo_machine_read_audio(
+        machine, NULL, 0u, &available);
+    if ((audio_status == ODDYTWO_STATUS_NO_DATA && available != 0u) ||
+        (audio_status != ODDYTWO_STATUS_OK &&
+         audio_status != ODDYTWO_STATUS_NO_DATA)) {
+        return check_failure("audio queue query returned an unexpected status");
+    }
+    if (available > FIXTURE_SAMPLE_COUNT - capture->sample_count) {
+        return check_failure("audio queue exceeded the independent 263-sample ledger");
+    }
+    if (available != 0u) {
+        size_t copied = 0u;
+        if (oddytwo_machine_read_audio(machine,
+                &capture->samples[capture->sample_count], available, &copied) !=
+                ODDYTWO_STATUS_OK || copied != available) {
+            return check_failure("caller-owned FIFO audio read was incomplete");
+        }
+        capture->sample_count += copied;
+        *drained_output = 1;
+    }
+    return 1;
+}
+
+static int continue_av_capture(oddytwo_machine *machine, uint64_t start_tick,
+                               uint64_t target, int partitioned,
+                               av_capture *capture)
+{
+    static const uint64_t partitions[] = {1u, 13u, 88u, 5u, 127u, 3u, 91u, 257u};
+    uint64_t current = start_tick;
+    size_t partition_index = 0u;
+    while (current < target) {
+        uint64_t call_target = target;
+        if (partitioned != 0) {
+            uint64_t span = partitions[partition_index %
+                (sizeof(partitions) / sizeof(partitions[0]))];
+            ++partition_index;
+            if (span < target - current) call_target = current + span;
+        }
+        oddytwo_run_result run;
+        oddytwo_status status = oddytwo_machine_run_until(
+            machine, call_target, call_target - current, &run);
+        if (status != ODDYTWO_STATUS_OK || run.guest_ticks > call_target - current ||
+            run.work_units != run.guest_ticks) {
+            return check_failure("bounded A/V route returned invalid per-call progress");
+        }
+        current += run.guest_ticks;
+        capture->guest_ticks += run.guest_ticks;
+        capture->work_units += run.work_units;
+        capture->instructions += run.instructions;
+        capture->applied_events += run.applied_input_events;
+        if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            int drained = 0;
+            if (!drain_av(machine, capture, &drained) || drained == 0) {
+                return check_failure("output pressure did not expose a queued frame or sample to drain");
+            }
+            continue;
+        }
+        if (run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            current != call_target) {
+            return check_failure("A/V guest stopped before the requested finite target");
+        }
+    }
+    int drained = 0;
+    return drain_av(machine, capture, &drained);
+}
+
+static int run_av_capture(oddytwo_machine *machine, uint64_t start_tick,
+                          uint64_t target,
+                          int partitioned, av_capture *capture)
+{
+    memset(capture, 0, sizeof(*capture));
+    return continue_av_capture(machine, start_tick, target, partitioned, capture);
+}
+
+static int check_capture_literals(const av_capture *capture, uint64_t target,
+                                 uint8_t sprite_pixel, uint8_t grid_pixel,
+                                 uint8_t tone_byte)
+{
+    static const uint64_t frame_ticks[FIXTURE_FRAME_COUNT] = {
+        5984u, 11967u, 17950u, 23933u
+    };
+    size_t expected_frames = target >= 23933u ? 4u : 1u;
+    size_t expected_samples = target / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+    if (capture->frame_count != expected_frames ||
+        capture->sample_count != expected_samples) {
+        return check_failure("captured A/V count differs from the literal frame/sample schedule");
+    }
+    for (size_t frame = 0u; frame < capture->frame_count; ++frame) {
+        if (capture->frame_info[frame].sequence != frame + 1u ||
+            capture->frame_info[frame].completion_guest_tick != frame_ticks[frame]) {
+            return check_failure("frame sequence or complete-frame tick differs from the literal ledger");
+        }
+        const uint8_t *pixels = capture->frames[frame];
+        if (pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 26u] != sprite_pixel ||
+            pixels[40u * ODDYTWO_VIDEO_STRIDE_BYTES + 28u] != grid_pixel) {
+            return check_failure("input-driven sprite or grid pixel differs from its literal color");
+        }
+    }
+    for (size_t index = 0u; index < capture->sample_count; ++index) {
+        uint64_t tick = (uint64_t)(index + 1u) * 91u;
+        int16_t expected_value = 0;
+        if (index > 0u) {
+            size_t bit = (index - 1u) % 24u;
+            if (bit < 8u && ((tone_byte >> bit) & 1u) != 0u) {
+                expected_value = 32767;
+            }
+        }
+        if (capture->samples[index].sequence != index + 1u ||
+            capture->samples[index].guest_tick != tick ||
+            capture->samples[index].value != expected_value) {
+            return check_failure("literal circular audio bit, sample level, sequence, or tick differs");
+        }
+    }
+    return 1;
+}
+
+static int identities_equal(const oddytwo_identity *left,
+                            const oddytwo_identity *right)
+{
+    return left->profile_id == right->profile_id &&
+        left->board_id == right->board_id &&
+        left->shim_route_id == right->shim_route_id &&
+        left->cartridge_route_id == right->cartridge_route_id &&
+        left->shim_label_size == right->shim_label_size &&
+        left->shim_label_size <= ODDYTWO_ID_LABEL_CAPACITY &&
+        memcmp(left->shim_label, right->shim_label, left->shim_label_size) == 0 &&
+        left->cartridge_label_size == right->cartridge_label_size &&
+        left->cartridge_label_size <= ODDYTWO_ID_LABEL_CAPACITY &&
+        memcmp(left->cartridge_label, right->cartridge_label,
+               left->cartridge_label_size) == 0;
+}
+
+static int copy_route_identity(oddytwo_machine *machine,
+                               oddytwo_identity *identity)
+{
+    size_t capacity = sizeof(*identity);
+    return oddytwo_machine_copy_identity(machine, identity, &capacity) ==
+            ODDYTWO_STATUS_OK && capacity == sizeof(*identity);
+}
+
+static int refusal_state_preserved(oddytwo_machine *machine,
+                                   const oddytwo_identity *expected_identity)
+{
+    oddytwo_identity actual_identity;
+    oddytwo_video_frame_info pending_frame;
+    size_t video_capacity = 0u;
+    size_t pending_samples = 0u;
+    if (!copy_route_identity(machine, &actual_identity) ||
+        !identities_equal(&actual_identity, expected_identity) ||
+        oddytwo_machine_copy_video(machine, NULL, &video_capacity,
+                                   &pending_frame) != ODDYTWO_STATUS_OK ||
+        video_capacity != ODDYTWO_VIDEO_FRAME_BYTES ||
+        pending_frame.sequence != 1u ||
+        pending_frame.completion_guest_tick != 5984u ||
+        oddytwo_machine_read_audio(machine, NULL, 0u, &pending_samples) !=
+            ODDYTWO_STATUS_OK || pending_samples != 131u) {
+        return check_failure("refusal changed route identity or pending frame/audio observations");
+    }
+    return 1;
+}
+
+static int check_refusal_continuation(const uint8_t *shim,
+                                      const uint8_t *cartridge)
+{
+    oddytwo_machine_config config;
+    oddytwo_machine_config replacement;
+    oddytwo_machine *candidate = NULL;
+    oddytwo_machine *control = NULL;
+    oddytwo_identity original_identity;
+    oddytwo_identity candidate_identity;
+    oddytwo_identity control_identity;
+    oddytwo_input_event admitted[3];
+    oddytwo_input_event invalid_batch[2];
+    oddytwo_run_result candidate_first;
+    oddytwo_run_result control_first;
+    oddytwo_run_result candidate_pressure;
+    oddytwo_run_result control_pressure;
+    oddytwo_run_result refusal_result;
+    oddytwo_run_result result_before;
+    uint8_t candidate_ram[ODDYTWO_RAM_BYTES];
+    uint8_t control_ram[ODDYTWO_RAM_BYTES];
+    size_t candidate_ram_capacity;
+    size_t control_ram_capacity;
+    static av_capture candidate_capture;
+    static av_capture control_capture;
+    int failed = 0;
+    int drained = 0;
+
+    make_config(&config, shim, cartridge,
+                "installed refusal shim", "installed refusal cart");
+    if (oddytwo_machine_create(&config, &candidate) != ODDYTWO_STATUS_OK ||
+        candidate == NULL ||
+        oddytwo_machine_create(&config, &control) != ODDYTWO_STATUS_OK ||
+        control == NULL) {
+        failed = fail("paired refusal machines could not be created from the fixture");
+        goto cleanup;
+    }
+    if (!copy_route_identity(candidate, &original_identity) ||
+        !copy_route_identity(control, &control_identity) ||
+        !identities_equal(&original_identity, &control_identity) ||
+        original_identity.profile_id != ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 ||
+        original_identity.board_id != ODDYTWO_BOARD_UNBANKED_2K ||
+        original_identity.shim_route_id != ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM ||
+        original_identity.cartridge_route_id != ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE) {
+        failed = fail("paired machines did not begin with the same public route identity");
+        goto cleanup;
+    }
+    memset(admitted, 0, sizeof(admitted));
+    admitted[0].guest_tick = 17u;
+    admitted[0].state.keyboard_rows[0] = 0x01u;
+    admitted[0].state.joystick_ports[0] =
+        ODDYTWO_JOYSTICK_UP | ODDYTWO_JOYSTICK_DOWN | ODDYTWO_JOYSTICK_FIRE;
+    admitted[0].state.joystick_ports[1] =
+        ODDYTWO_JOYSTICK_RIGHT | ODDYTWO_JOYSTICK_FIRE;
+    admitted[1].guest_tick = 32u;
+    admitted[2].guest_tick = 11980u;
+    if (oddytwo_machine_enqueue_input(candidate, admitted, 3u) !=
+            ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(control, admitted, 3u) !=
+            ODDYTWO_STATUS_OK) {
+        failed = fail("paired machines did not admit the copied 17/32/11980 input schedule");
+        goto cleanup;
+    }
+    memset(invalid_batch, 0, sizeof(invalid_batch));
+    invalid_batch[0].guest_tick = 11981u;
+    invalid_batch[0].state.keyboard_rows[2] = 0x01u;
+    invalid_batch[1].guest_tick = 11982u;
+    invalid_batch[1].state.joystick_ports[1] = 1u << 5;
+    if (oddytwo_machine_enqueue_input(candidate, invalid_batch, 2u) !=
+            ODDYTWO_STATUS_INVALID_ARGUMENT ||
+        oddytwo_machine_enqueue_input(candidate, invalid_batch, 2u) !=
+            ODDYTWO_STATUS_INVALID_ARGUMENT) {
+        failed = fail("valid-prefix/invalid-suffix input batches were not refused");
+        goto cleanup;
+    }
+    puts("consumer_refusal_input: PASS");
+
+    memset(&candidate_capture, 0, sizeof(candidate_capture));
+    memset(&control_capture, 0, sizeof(control_capture));
+    if (oddytwo_machine_run_until(candidate, 6000u, 6000u,
+                                  &candidate_first) != ODDYTWO_STATUS_OK ||
+        candidate_first.guest_ticks != 6000u ||
+        candidate_first.work_units != 6000u ||
+        candidate_first.applied_input_events != 2u ||
+        candidate_first.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+        oddytwo_machine_run_until(control, 6000u, 6000u,
+                                  &control_first) != ODDYTWO_STATUS_OK ||
+        control_first.guest_ticks != candidate_first.guest_ticks ||
+        control_first.work_units != candidate_first.work_units ||
+        control_first.instructions != candidate_first.instructions ||
+        control_first.applied_input_events != candidate_first.applied_input_events ||
+        control_first.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("serialized paired advancement diverged before A/V pressure");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(candidate, 11967u, 5967u,
+                                  &candidate_pressure) != ODDYTWO_STATUS_OK ||
+        candidate_pressure.guest_ticks != 5966u ||
+        candidate_pressure.work_units != 5966u ||
+        candidate_pressure.applied_input_events != 0u ||
+        candidate_pressure.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE ||
+        oddytwo_machine_run_until(control, 11967u, 5967u,
+                                  &control_pressure) != ODDYTWO_STATUS_OK ||
+        control_pressure.guest_ticks != candidate_pressure.guest_ticks ||
+        control_pressure.work_units != candidate_pressure.work_units ||
+        control_pressure.instructions != candidate_pressure.instructions ||
+        control_pressure.applied_input_events != candidate_pressure.applied_input_events ||
+        control_pressure.stop_reason != candidate_pressure.stop_reason) {
+        failed = fail("paired machines did not stop at tick 11966 under output pressure");
+        goto cleanup;
+    }
+    candidate_capture.guest_ticks = candidate_first.guest_ticks +
+        candidate_pressure.guest_ticks;
+    candidate_capture.work_units = candidate_first.work_units +
+        candidate_pressure.work_units;
+    candidate_capture.instructions = candidate_first.instructions +
+        candidate_pressure.instructions;
+    candidate_capture.applied_events = candidate_first.applied_input_events +
+        candidate_pressure.applied_input_events;
+    control_capture.guest_ticks = control_first.guest_ticks +
+        control_pressure.guest_ticks;
+    control_capture.work_units = control_first.work_units +
+        control_pressure.work_units;
+    control_capture.instructions = control_first.instructions +
+        control_pressure.instructions;
+    control_capture.applied_events = control_first.applied_input_events +
+        control_pressure.applied_input_events;
+    if (candidate_capture.guest_ticks != 11966u ||
+        candidate_capture.applied_events != 2u ||
+        control_capture.guest_ticks != candidate_capture.guest_ticks ||
+        control_capture.applied_events != candidate_capture.applied_events ||
+        !refusal_state_preserved(candidate, &original_identity) ||
+        !refusal_state_preserved(control, &control_identity)) {
+        failed = fail("pending output or route identity differed at the refusal boundary");
+        goto cleanup;
+    }
+
+    memset(&refusal_result, 0xA4, sizeof(refusal_result));
+    result_before = refusal_result;
+    for (size_t attempt = 0u; attempt < 2u; ++attempt) {
+        refusal_result = result_before;
+        if (oddytwo_machine_run_until(candidate, 11965u, 1u,
+                                      &refusal_result) !=
+                ODDYTWO_STATUS_INVALID_ARGUMENT ||
+            memcmp(&refusal_result, &result_before, sizeof(refusal_result)) != 0 ||
+            !refusal_state_preserved(candidate, &original_identity)) {
+            failed = fail("past-target refusal changed result, route, or pending output");
+            goto cleanup;
+        }
+    }
+    puts("consumer_refusal_past_target: PASS");
+
+    for (size_t attempt = 0u; attempt < 2u; ++attempt) {
+        uint8_t pixel = 0xB6u;
+        uint8_t pixel_before = pixel;
+        oddytwo_video_frame_info frame_info;
+        oddytwo_video_frame_info frame_info_before;
+        memset(&frame_info, 0x5Cu, sizeof(frame_info));
+        frame_info_before = frame_info;
+        size_t capacity = 1u;
+        if (oddytwo_machine_copy_video(candidate, &pixel, &capacity,
+                                       &frame_info) !=
+                ODDYTWO_STATUS_BUFFER_TOO_SMALL ||
+            capacity != ODDYTWO_VIDEO_FRAME_BYTES || pixel != pixel_before ||
+            memcmp(&frame_info, &frame_info_before, sizeof(frame_info)) != 0 ||
+            !refusal_state_preserved(candidate, &original_identity)) {
+            failed = fail("short-video refusal changed pixels, metadata, route, or pending output");
+            goto cleanup;
+        }
+    }
+    puts("consumer_refusal_video: PASS");
+
+    replacement = config;
+    replacement.cartridge.size = ODDYTWO_CARTRIDGE_BYTES - 1u;
+    for (size_t attempt = 0u; attempt < 2u; ++attempt) {
+        if (oddytwo_machine_replace_routes(candidate, &replacement) !=
+                ODDYTWO_STATUS_INVALID_MEDIA ||
+            !refusal_state_preserved(candidate, &original_identity)) {
+            failed = fail("truncated-media refusal changed route or pending output");
+            goto cleanup;
+        }
+    }
+    puts("consumer_refusal_media: PASS");
+
+    replacement = config;
+    replacement.profile_id = UINT32_MAX;
+    for (size_t attempt = 0u; attempt < 2u; ++attempt) {
+        if (oddytwo_machine_replace_routes(candidate, &replacement) !=
+                ODDYTWO_STATUS_UNSUPPORTED ||
+            !refusal_state_preserved(candidate, &original_identity)) {
+            failed = fail("unsupported-profile refusal changed route or pending output");
+            goto cleanup;
+        }
+    }
+    puts("consumer_refusal_profile: PASS");
+
+    if (!drain_av(candidate, &candidate_capture, &drained) || drained == 0 ||
+        candidate_capture.frame_count != 1u ||
+        candidate_capture.sample_count != 131u ||
+        !drain_av(control, &control_capture, &drained) || drained == 0 ||
+        control_capture.frame_count != 1u ||
+        control_capture.sample_count != 131u ||
+        !continue_av_capture(candidate, 11966u, 23933u, 0,
+                             &candidate_capture) ||
+        !continue_av_capture(control, 11966u, 23933u, 0,
+                             &control_capture) ||
+        candidate_capture.guest_ticks != 23933u ||
+        candidate_capture.work_units != 23933u ||
+        candidate_capture.applied_events != 3u ||
+        candidate_capture.guest_ticks != control_capture.guest_ticks ||
+        candidate_capture.work_units != control_capture.work_units ||
+        candidate_capture.instructions != control_capture.instructions ||
+        candidate_capture.applied_events != control_capture.applied_events ||
+        candidate_capture.frame_count != FIXTURE_FRAME_COUNT ||
+        candidate_capture.sample_count != FIXTURE_SAMPLE_COUNT ||
+        memcmp(candidate_capture.frames, control_capture.frames,
+               sizeof(candidate_capture.frames)) != 0 ||
+        candidate_capture.frame_count != control_capture.frame_count ||
+        candidate_capture.sample_count != control_capture.sample_count ||
+        !check_capture_literals(&candidate_capture, 23933u,
+                                0x0Du, 0x0Cu, 0xEAu) ||
+        !check_capture_literals(&control_capture, 23933u,
+                                0x0Du, 0x0Cu, 0xEAu)) {
+        failed = fail("paired refusal continuation diverged from the literal route");
+        goto cleanup;
+    }
+    for (size_t frame = 0u; frame < FIXTURE_FRAME_COUNT; ++frame) {
+        if (candidate_capture.frame_info[frame].sequence !=
+                control_capture.frame_info[frame].sequence ||
+            candidate_capture.frame_info[frame].completion_guest_tick !=
+                control_capture.frame_info[frame].completion_guest_tick) {
+            failed = fail("paired continuation frame metadata differs");
+            goto cleanup;
+        }
+    }
+    for (size_t sample = 0u; sample < FIXTURE_SAMPLE_COUNT; ++sample) {
+        if (candidate_capture.samples[sample].sequence !=
+                control_capture.samples[sample].sequence ||
+            candidate_capture.samples[sample].guest_tick !=
+                control_capture.samples[sample].guest_tick ||
+            candidate_capture.samples[sample].value !=
+                control_capture.samples[sample].value) {
+            failed = fail("paired continuation audio records differ");
+            goto cleanup;
+        }
+    }
+    candidate_ram_capacity = sizeof(candidate_ram);
+    control_ram_capacity = sizeof(control_ram);
+    if (oddytwo_machine_read_ram(candidate, candidate_ram,
+                                 &candidate_ram_capacity) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_read_ram(control, control_ram,
+                                 &control_ram_capacity) != ODDYTWO_STATUS_OK ||
+        candidate_ram_capacity != sizeof(candidate_ram) ||
+        control_ram_capacity != sizeof(control_ram) ||
+        memcmp(candidate_ram, control_ram, sizeof(candidate_ram)) != 0 ||
+        candidate_ram[0x23u] != 0xE8u || candidate_ram[0x24u] != 0xEAu ||
+        candidate_ram[0x25u] != 0xEDu || candidate_ram[0x30u] != 10u ||
+        candidate_ram[0x33u] != 0x5Au || candidate_ram[0x34u] != 0x5Au ||
+        !copy_route_identity(candidate, &candidate_identity) ||
+        !copy_route_identity(control, &control_identity) ||
+        !identities_equal(&candidate_identity, &original_identity) ||
+        !identities_equal(&control_identity, &original_identity)) {
+        failed = fail("continued public RAM or route identity differs from the untouched control");
+        goto cleanup;
+    }
+    puts("consumer_refusal_continuation: PASS");
+
+cleanup:
+    oddytwo_machine_destroy(control);
+    oddytwo_machine_destroy(candidate);
+    return failed;
+}
+
+static const char *benchmark_control_name(benchmark_control control)
+{
+    switch (control) {
+    case BENCHMARK_CONTROL_NOOP: return "noop";
+    case BENCHMARK_CONTROL_CLOCK_FAILED: return "clock-failed";
+    case BENCHMARK_CONTROL_CLOCK_UNCHANGED: return "clock-unchanged";
+    case BENCHMARK_CONTROL_CLOCK_BACKWARD: return "clock-backward";
+    case BENCHMARK_CONTROL_CLOCK_OVERFLOW: return "clock-overflow";
+    case BENCHMARK_CONTROL_DRAIN_OMITTED: return "drain-omitted";
+    case BENCHMARK_CONTROL_NONE: break;
+    }
+    return "none";
+}
+
+static const char *benchmark_control_cause(benchmark_control control)
+{
+    switch (control) {
+    case BENCHMARK_CONTROL_NOOP: return "no-progress";
+    case BENCHMARK_CONTROL_CLOCK_FAILED: return "clock-call-failed";
+    case BENCHMARK_CONTROL_CLOCK_UNCHANGED: return "clock-not-advancing";
+    case BENCHMARK_CONTROL_CLOCK_BACKWARD: return "clock-backward";
+    case BENCHMARK_CONTROL_CLOCK_OVERFLOW: return "clock-conversion-overflow";
+    case BENCHMARK_CONTROL_DRAIN_OMITTED: return "pressure-without-drain";
+    case BENCHMARK_CONTROL_NONE: break;
+    }
+    return "unknown-control";
+}
+
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+static int checked_timespec_nanoseconds(const struct timespec *value,
+                                        uint64_t *nanoseconds)
+{
+    if (value->tv_sec < (time_t)0 || value->tv_nsec < 0L ||
+        value->tv_nsec >= 1000000000L) {
+        return 0;
+    }
+    uintmax_t seconds = (uintmax_t)value->tv_sec;
+    if (seconds > (uintmax_t)(UINT64_MAX / UINT64_C(1000000000))) {
+        return -1;
+    }
+    uint64_t whole_seconds = (uint64_t)seconds * UINT64_C(1000000000);
+    uint64_t fractional = (uint64_t)value->tv_nsec;
+    if (whole_seconds > UINT64_MAX - fractional) return -1;
+    *nanoseconds = whole_seconds + fractional;
+    return 1;
+}
+#endif
+
+static benchmark_clock_status benchmark_clock_now(uint64_t *nanoseconds,
+                                                   int inject_control)
+{
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+    struct timespec sample;
+    if (inject_control != 0 && active_clock_control == BENCHMARK_CONTROL_CLOCK_FAILED) {
+        return BENCHMARK_CLOCK_CALL_FAILED;
+    }
+    if (inject_control != 0 &&
+        (active_clock_control == BENCHMARK_CONTROL_CLOCK_UNCHANGED ||
+         active_clock_control == BENCHMARK_CONTROL_CLOCK_BACKWARD)) {
+        if (injected_clock_reads == 0u) {
+            injected_clock_origin.tv_sec = (time_t)100;
+            injected_clock_origin.tv_nsec = 500L;
+            sample = injected_clock_origin;
+        } else if (active_clock_control == BENCHMARK_CONTROL_CLOCK_UNCHANGED) {
+            sample = injected_clock_origin;
+        } else {
+            sample = injected_clock_origin;
+            --sample.tv_nsec;
+        }
+        ++injected_clock_reads;
+    } else if (inject_control != 0 && active_clock_control == BENCHMARK_CONTROL_CLOCK_OVERFLOW) {
+        sample.tv_sec = (time_t)(UINT64_MAX / UINT64_C(1000000000) + 1u);
+        sample.tv_nsec = 0L;
+    } else if (clock_gettime(CLOCK_MONOTONIC, &sample) != 0) {
+        return BENCHMARK_CLOCK_CALL_FAILED;
+    }
+    int conversion = checked_timespec_nanoseconds(&sample, nanoseconds);
+    if (conversion < 0) return BENCHMARK_CLOCK_OVERFLOW;
+    if (conversion == 0) return BENCHMARK_CLOCK_INVALID;
+    return BENCHMARK_CLOCK_OK;
+#else
+    (void)nanoseconds;
+    (void)inject_control;
+    return BENCHMARK_CLOCK_UNAVAILABLE;
+#endif
+}
+
+static const char *benchmark_clock_failure(benchmark_clock_status status)
+{
+    switch (status) {
+    case BENCHMARK_CLOCK_CALL_FAILED: return "clock-call-failed";
+    case BENCHMARK_CLOCK_INVALID: return "clock-invalid-timespec";
+    case BENCHMARK_CLOCK_OVERFLOW: return "clock-conversion-overflow";
+    case BENCHMARK_CLOCK_UNAVAILABLE: return "clock-backend-unavailable";
+    case BENCHMARK_CLOCK_OK: break;
+    }
+    return "clock-valid";
+}
+
+static int compare_capture_semantics(const av_capture *left,
+                                     const av_capture *right)
+{
+    if (left->guest_ticks != right->guest_ticks ||
+        left->work_units != right->work_units ||
+        left->instructions != right->instructions ||
+        left->applied_events != right->applied_events ||
+        left->frame_count != right->frame_count ||
+        left->sample_count != right->sample_count ||
+        memcmp(left->frames, right->frames, sizeof(left->frames)) != 0) {
+        return 0;
+    }
+    for (size_t frame = 0u; frame < FIXTURE_FRAME_COUNT; ++frame) {
+        if (left->frame_info[frame].sequence != right->frame_info[frame].sequence ||
+            left->frame_info[frame].completion_guest_tick !=
+                right->frame_info[frame].completion_guest_tick) {
+            return 0;
+        }
+    }
+    for (size_t sample = 0u; sample < FIXTURE_SAMPLE_COUNT; ++sample) {
+        if (left->samples[sample].sequence != right->samples[sample].sequence ||
+            left->samples[sample].guest_tick != right->samples[sample].guest_tick ||
+            left->samples[sample].value != right->samples[sample].value) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int run_benchmark_trial(const uint8_t *shim,
+                               const uint8_t *cartridge,
+                               int timed,
+                               benchmark_control control,
+                               av_capture *capture,
+                               benchmark_metrics *metrics,
+                               const char **failure)
+{
+    oddytwo_machine_config config;
+    oddytwo_machine *machine = NULL;
+    oddytwo_run_result run;
+    oddytwo_input_event events[2];
+    uint64_t current = 0u;
+    uint64_t driver_start_ns = 0u;
+    int driver_clock_valid = 0;
+    memset(capture, 0, sizeof(*capture));
+    memset(metrics, 0, sizeof(*metrics));
+    metrics->measurement_valid = timed;
+    *failure = "benchmark-trial-failed";
+    make_config(&config, shim, cartridge,
+                "installed benchmark shim", "installed benchmark cart");
+    if (oddytwo_machine_create(&config, &machine) != ODDYTWO_STATUS_OK ||
+        machine == NULL) {
+        *failure = "machine-create-failed";
+        return 0;
+    }
+    memset(events, 0, sizeof(events));
+    events[0].guest_tick = 17u;
+    events[0].state.keyboard_rows[0] = 0x01u;
+    events[0].state.joystick_ports[0] =
+        ODDYTWO_JOYSTICK_UP | ODDYTWO_JOYSTICK_DOWN | ODDYTWO_JOYSTICK_FIRE;
+    events[0].state.joystick_ports[1] =
+        ODDYTWO_JOYSTICK_RIGHT | ODDYTWO_JOYSTICK_FIRE;
+    events[1].guest_tick = 32u;
+    if (oddytwo_machine_enqueue_input(machine, events, 2u) != ODDYTWO_STATUS_OK) {
+        *failure = "copied-input-admission-failed";
+        oddytwo_machine_destroy(machine);
+        return 0;
+    }
+    memset(events, 0xA5, sizeof(events));
+
+    if (timed != 0) {
+        benchmark_clock_status clock_status =
+            benchmark_clock_now(&driver_start_ns, 0);
+        if (clock_status == BENCHMARK_CLOCK_OK) {
+            driver_clock_valid = 1;
+        } else {
+            metrics->measurement_valid = 0;
+        }
+    }
+
+    while (current < BENCHMARK_TARGET_TICKS) {
+        if (metrics->call_count >= BENCHMARK_MAX_CALLS) {
+            *failure = "call-cap-exhausted";
+            oddytwo_machine_destroy(machine);
+            return 0;
+        }
+        uint64_t call_target = current + BENCHMARK_CHUNK_TICKS;
+        if (call_target > BENCHMARK_TARGET_TICKS) {
+            call_target = BENCHMARK_TARGET_TICKS;
+        }
+        uint64_t requested_ticks = call_target - current;
+        uint64_t call_start_ns = 0u;
+        int call_clock_started = 0;
+        if (timed != 0 && metrics->measurement_valid != 0) {
+            benchmark_clock_status clock_status =
+                benchmark_clock_now(&call_start_ns, control != BENCHMARK_CONTROL_NONE);
+            if (clock_status == BENCHMARK_CLOCK_OK) {
+                call_clock_started = 1;
+            } else if (control != BENCHMARK_CONTROL_NONE) {
+                *failure = benchmark_clock_failure(clock_status);
+                active_clock_control = BENCHMARK_CONTROL_NONE;
+                oddytwo_machine_destroy(machine);
+                return 0;
+            } else {
+                metrics->measurement_valid = 0;
+            }
+        }
+
+        oddytwo_status status = ODDYTWO_STATUS_OK;
+        if (control == BENCHMARK_CONTROL_NOOP && metrics->call_count == 0u) {
+            memset(&run, 0, sizeof(run));
+            run.stop_reason = ODDYTWO_STOP_TARGET_REACHED;
+        } else {
+            status = oddytwo_machine_run_until(machine, call_target,
+                                                (uint32_t)requested_ticks, &run);
+        }
+        ++metrics->call_count;
+        if (status != ODDYTWO_STATUS_OK || run.guest_ticks > requested_ticks ||
+            run.work_units != run.guest_ticks) {
+            *failure = "invalid-run-progress";
+            active_clock_control = BENCHMARK_CONTROL_NONE;
+            oddytwo_machine_destroy(machine);
+            return 0;
+        }
+
+        if (call_clock_started != 0) {
+            uint64_t call_end_ns = 0u;
+            benchmark_clock_status clock_status =
+                benchmark_clock_now(&call_end_ns, control != BENCHMARK_CONTROL_NONE);
+            if (clock_status != BENCHMARK_CLOCK_OK) {
+                if (control != BENCHMARK_CONTROL_NONE) {
+                    *failure = benchmark_clock_failure(clock_status);
+                    active_clock_control = BENCHMARK_CONTROL_NONE;
+                    oddytwo_machine_destroy(machine);
+                    return 0;
+                }
+                metrics->measurement_valid = 0;
+            } else if (call_end_ns <= call_start_ns) {
+                if (control != BENCHMARK_CONTROL_NONE) {
+                    *failure = call_end_ns < call_start_ns ?
+                        "clock-backward" : "clock-not-advancing";
+                    active_clock_control = BENCHMARK_CONTROL_NONE;
+                    oddytwo_machine_destroy(machine);
+                    return 0;
+                }
+                metrics->measurement_valid = 0;
+            } else {
+                uint64_t duration = call_end_ns - call_start_ns;
+                if (metrics->call_count > BENCHMARK_MAX_CALLS ||
+                    UINT64_MAX - metrics->api_elapsed_ns < duration) {
+                    metrics->measurement_valid = 0;
+                } else {
+                    metrics->call_ns[metrics->call_count - 1u] = duration;
+                    metrics->api_elapsed_ns += duration;
+                }
+            }
+        }
+
+        current += run.guest_ticks;
+        capture->guest_ticks += run.guest_ticks;
+        capture->work_units += run.work_units;
+        capture->instructions += run.instructions;
+        capture->applied_events += run.applied_input_events;
+
+        int drained = 0;
+        if (control != BENCHMARK_CONTROL_DRAIN_OMITTED &&
+            !drain_av(machine, capture, &drained)) {
+            *failure = "output-drain-failed";
+            active_clock_control = BENCHMARK_CONTROL_NONE;
+            oddytwo_machine_destroy(machine);
+            return 0;
+        }
+        if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            ++metrics->pressure_count;
+            if (control == BENCHMARK_CONTROL_DRAIN_OMITTED) {
+                *failure = "pressure-without-drain";
+                active_clock_control = BENCHMARK_CONTROL_NONE;
+                oddytwo_machine_destroy(machine);
+                return 0;
+            }
+            if (drained == 0) {
+                *failure = "pressure-without-drain";
+                oddytwo_machine_destroy(machine);
+                return 0;
+            }
+            continue;
+        }
+        if (run.guest_ticks == 0u) {
+            *failure = "no-progress";
+            active_clock_control = BENCHMARK_CONTROL_NONE;
+            oddytwo_machine_destroy(machine);
+            return 0;
+        }
+        if (run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || current != call_target) {
+            *failure = "short-nonpressure-progress";
+            oddytwo_machine_destroy(machine);
+            return 0;
+        }
+    }
+
+    if (control == BENCHMARK_CONTROL_DRAIN_OMITTED) {
+        *failure = "pressure-without-drain";
+        oddytwo_machine_destroy(machine);
+        return 0;
+    }
+    if (timed != 0 && driver_clock_valid != 0) {
+        uint64_t driver_end_ns = 0u;
+        benchmark_clock_status clock_status = benchmark_clock_now(&driver_end_ns, 0);
+        if (clock_status != BENCHMARK_CLOCK_OK || driver_end_ns <= driver_start_ns) {
+            metrics->measurement_valid = 0;
+        } else {
+            metrics->driver_elapsed_ns = driver_end_ns - driver_start_ns;
+        }
+    } else if (timed != 0) {
+        metrics->measurement_valid = 0;
+    }
+
+    if (capture->guest_ticks != BENCHMARK_TARGET_TICKS ||
+        capture->work_units != BENCHMARK_TARGET_TICKS ||
+        capture->applied_events != 2u ||
+        !check_capture_literals(capture, BENCHMARK_TARGET_TICKS,
+                                0x0Du, 0x0Cu, 0xEAu)) {
+        *failure = "literal-progress-or-av-mismatch";
+        oddytwo_machine_destroy(machine);
+        return 0;
+    }
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (oddytwo_machine_read_ram(machine, ram, &ram_capacity) != ODDYTWO_STATUS_OK ||
+        ram_capacity != sizeof(ram) || ram[0x20u] != 0x5Au ||
+        ram[0x23u] != 0xE8u || ram[0x24u] != 0xEAu || ram[0x25u] != 0xEDu ||
+        ram[0x30u] != 10u || ram[0x33u] != 0x5Au || ram[0x34u] != 0x5Au) {
+        *failure = "literal-ram-mismatch";
+        oddytwo_machine_destroy(machine);
+        return 0;
+    }
+    oddytwo_machine_destroy(machine);
+    *failure = "";
+    return 1;
+}
+
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+static int compare_uint64(const void *left, const void *right)
+{
+    uint64_t a = *(const uint64_t *)left;
+    uint64_t b = *(const uint64_t *)right;
+    return (a > b) - (a < b);
+}
+
+static int compare_double(const void *left, const void *right)
+{
+    double a = *(const double *)left;
+    double b = *(const double *)right;
+    return (a > b) - (a < b);
+}
+#endif
+
+static uint64_t median_uint64(const uint64_t *sorted, size_t count)
+{
+    size_t middle = count / 2u;
+    if ((count % 2u) != 0u) return sorted[middle];
+    return sorted[middle - 1u] +
+        (sorted[middle] - sorted[middle - 1u]) / 2u;
+}
+
+static double median_double(const double *sorted, size_t count)
+{
+    size_t middle = count / 2u;
+    if ((count % 2u) != 0u) return sorted[middle];
+    return sorted[middle - 1u] + (sorted[middle] - sorted[middle - 1u]) / 2.0;
+}
+
+#ifndef ODDYTWO_CONSUMER_COMPILER_ID
+#define ODDYTWO_CONSUMER_COMPILER_ID "unknown"
+#endif
+#ifndef ODDYTWO_CONSUMER_COMPILER_VERSION
+#define ODDYTWO_CONSUMER_COMPILER_VERSION "unknown"
+#endif
+#ifndef ODDYTWO_CONSUMER_HOST_OS
+#define ODDYTWO_CONSUMER_HOST_OS "unknown"
+#endif
+#ifndef ODDYTWO_CONSUMER_HOST_ARCH
+#define ODDYTWO_CONSUMER_HOST_ARCH "unknown"
+#endif
+
+static void print_benchmark_json(benchmark_mode mode,
+                                 int measurement_available,
+                                 const benchmark_metrics metrics[BENCHMARK_TOTAL_TRIALS],
+                                 const double rates[BENCHMARK_MEASURED_TRIALS],
+                                 double rate_min,
+                                 double rate_median,
+                                 double rate_max,
+                                 const uint64_t *sorted_latencies,
+                                 size_t latency_count,
+                                 uint64_t rss_bytes,
+                                 uint64_t frame_buffer_bytes,
+                                 uint64_t frame_info_buffer_bytes,
+                                 uint64_t audio_buffer_bytes,
+                                 uint64_t caller_buffer_bytes)
+{
+    const char *mode_text = mode == BENCHMARK_SEMANTIC ? "semantic" : "timed";
+    const char *performance = mode == BENCHMARK_SEMANTIC ?
+        "not-measured-instrumented" :
+        (measurement_available != 0 ? "measured" : "unavailable");
+    const char *clock_backend = "not-sampled";
+    const char *rss_backend = "not-sampled";
+    if (mode == BENCHMARK_TIMED) {
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+        clock_backend = measurement_available != 0 ?
+            "clock_gettime/CLOCK_MONOTONIC" : "unavailable";
+        rss_backend = measurement_available != 0 ?
+            "getrusage/RUSAGE_SELF/ru_maxrss" : "unavailable";
+#else
+        clock_backend = "unavailable";
+        rss_backend = "unavailable";
+#endif
+    }
+    (void)setlocale(LC_NUMERIC, "C");
+    printf("consumer_benchmark_json: {\"schema\":\"oddytwo-installed-benchmark-v1\","
+           "\"mode\":\"%s\",\"performance\":\"%s\","
+           "\"compiler\":\"%s %s\",\"os\":\"%s\",\"architecture\":\"%s\","
+           "\"monotonic_backend\":\"%s\",\"rss_backend\":\"%s\","
+           "\"warmups\":1,\"measured_trials\":3,\"target_guest_ticks\":23933,"
+           "\"chunk_guest_ticks\":128,\"max_calls_per_trial\":1024,"
+           "\"semantic_validation\":\"pass\",\"semantic_repeatability\":\"pass\","
+           "\"machine_storage\":\"not measured through opaque installed API\","
+           "\"limitations\":\"descriptive local observation; shared host load uncontrolled; no speed threshold or real-time claim\"",
+           mode_text, performance, ODDYTWO_CONSUMER_COMPILER_ID,
+           ODDYTWO_CONSUMER_COMPILER_VERSION, ODDYTWO_CONSUMER_HOST_OS,
+           ODDYTWO_CONSUMER_HOST_ARCH, clock_backend, rss_backend);
+    if (mode == BENCHMARK_TIMED && measurement_available != 0) {
+        size_t nearest_rank_95 = (latency_count * 95u + 99u) / 100u;
+        if (nearest_rank_95 == 0u) nearest_rank_95 = 1u;
+        printf(",\"throughput_unit\":\"guest_ticks_per_second\","
+               "\"throughput_trials\":[%.3f,%.3f,%.3f],"
+               "\"throughput_min\":%.3f,\"throughput_median\":%.3f,\"throughput_max\":%.3f,"
+               "\"api_call_count\":%zu,\"pressure_count\":%zu,"
+               "\"call_latency_unit\":\"nanoseconds\",\"call_latency_count\":%zu,"
+               "\"call_latency_min\":%" PRIu64 ",\"call_latency_median\":%" PRIu64 ","
+               "\"call_latency_p95_nearest_rank\":%" PRIu64 ",\"call_latency_max\":%" PRIu64 ","
+               "\"driver_elapsed_unit\":\"nanoseconds\",\"driver_elapsed_trials\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],"
+               "\"process_peak_rss_unit\":\"bytes\",\"process_peak_rss\":%" PRIu64 ","
+               "\"caller_frame_buffer_bytes\":%" PRIu64 ","
+               "\"caller_frame_metadata_buffer_bytes\":%" PRIu64 ","
+               "\"caller_audio_buffer_bytes\":%" PRIu64 ","
+               "\"caller_output_buffer_unit\":\"bytes\",\"caller_output_buffer_bytes\":%" PRIu64,
+               rates[0], rates[1], rates[2], rate_min, rate_median, rate_max,
+               metrics[1].call_count + metrics[2].call_count + metrics[3].call_count,
+               metrics[1].pressure_count + metrics[2].pressure_count + metrics[3].pressure_count,
+               latency_count, sorted_latencies[0], median_uint64(sorted_latencies, latency_count),
+               sorted_latencies[nearest_rank_95 - 1u], sorted_latencies[latency_count - 1u],
+               metrics[1].driver_elapsed_ns, metrics[2].driver_elapsed_ns,
+               metrics[3].driver_elapsed_ns, rss_bytes, frame_buffer_bytes,
+               frame_info_buffer_bytes, audio_buffer_bytes, caller_buffer_bytes);
+        printf(",\"call_latency_samples_sorted\":[");
+        for (size_t index = 0u; index < latency_count; ++index) {
+            printf("%s%" PRIu64, index == 0u ? "" : ",", sorted_latencies[index]);
+        }
+        putchar(']');
+    }
+    puts("}");
+}
+
+static int run_installed_benchmark(const uint8_t *shim,
+                                   const uint8_t *cartridge,
+                                   benchmark_mode mode,
+                                   benchmark_control control)
+{
+    av_capture captures[BENCHMARK_TOTAL_TRIALS];
+    benchmark_metrics metrics[BENCHMARK_TOTAL_TRIALS];
+    const char *failure = "";
+    if (control != BENCHMARK_CONTROL_NONE) {
+        benchmark_mode control_mode =
+            (control == BENCHMARK_CONTROL_CLOCK_FAILED ||
+             control == BENCHMARK_CONTROL_CLOCK_UNCHANGED ||
+             control == BENCHMARK_CONTROL_CLOCK_BACKWARD ||
+             control == BENCHMARK_CONTROL_CLOCK_OVERFLOW) ?
+                BENCHMARK_TIMED : BENCHMARK_SEMANTIC;
+        int timed = control_mode == BENCHMARK_TIMED;
+        active_clock_control = control;
+        injected_clock_reads = 0u;
+        int succeeded = run_benchmark_trial(shim, cartridge, timed, control,
+                                            &captures[0], &metrics[0], &failure);
+        active_clock_control = BENCHMARK_CONTROL_NONE;
+        if (succeeded == 0 && strcmp(failure, benchmark_control_cause(control)) == 0) {
+            printf("consumer_benchmark_control_rejected: %s; cause=%s\n",
+                   benchmark_control_name(control), failure);
+            return 1;
+        }
+        return fail("benchmark driver control was accepted or failed for an unrelated cause");
+    }
+
+    for (size_t trial = 0u; trial < BENCHMARK_TOTAL_TRIALS; ++trial) {
+        int measured = mode == BENCHMARK_TIMED && trial > 0u;
+        if (!run_benchmark_trial(shim, cartridge, measured, BENCHMARK_CONTROL_NONE,
+                                 &captures[trial], &metrics[trial], &failure)) {
+            fprintf(stderr, "installed_consumer_smoke: benchmark rejected: %s\n", failure);
+            return 1;
+        }
+        if (!check_capture_literals(&captures[trial], BENCHMARK_TARGET_TICKS,
+                                    0x0Du, 0x0Cu, 0xEAu)) {
+            return 1;
+        }
+        if (trial > 0u && !compare_capture_semantics(&captures[0], &captures[trial])) {
+            return fail("benchmark trial semantic output differs from its fresh warmup");
+        }
+    }
+
+    int measurement_available = mode == BENCHMARK_TIMED;
+    uint64_t latency_values[BENCHMARK_MAX_LATENCIES];
+    size_t latency_count = 0u;
+    uint64_t rss_bytes = 0u;
+    uint64_t frame_buffer_bytes = 0u;
+    uint64_t frame_info_buffer_bytes = 0u;
+    uint64_t audio_buffer_bytes = 0u;
+    uint64_t caller_buffer_bytes = 0u;
+    double rates[BENCHMARK_MEASURED_TRIALS] = {0.0, 0.0, 0.0};
+    double sorted_rates[BENCHMARK_MEASURED_TRIALS] = {0.0, 0.0, 0.0};
+    if (mode == BENCHMARK_TIMED) {
+#if defined(ODDYTWO_CONSUMER_DARWIN_MEASUREMENT) && ODDYTWO_CONSUMER_DARWIN_MEASUREMENT
+        for (size_t trial = 1u; trial < BENCHMARK_TOTAL_TRIALS; ++trial) {
+            if (metrics[trial].measurement_valid == 0 ||
+                metrics[trial].api_elapsed_ns == 0u ||
+                metrics[trial].driver_elapsed_ns == 0u ||
+                metrics[trial].call_count == 0u ||
+                metrics[trial].call_count > BENCHMARK_MAX_CALLS ||
+                latency_count > BENCHMARK_MAX_LATENCIES - metrics[trial].call_count) {
+                measurement_available = 0;
+                break;
+            }
+            rates[trial - 1u] =
+                ((double)BENCHMARK_TARGET_TICKS * 1000000000.0) /
+                (double)metrics[trial].api_elapsed_ns;
+            if (!isfinite(rates[trial - 1u]) || rates[trial - 1u] <= 0.0) {
+                measurement_available = 0;
+                break;
+            }
+            for (size_t call = 0u; call < metrics[trial].call_count; ++call) {
+                uint64_t latency = metrics[trial].call_ns[call];
+                if (latency == 0u) {
+                    measurement_available = 0;
+                    break;
+                }
+                latency_values[latency_count++] = latency;
+            }
+            if (measurement_available == 0) break;
+        }
+        if (measurement_available != 0 && latency_count == 0u) {
+            measurement_available = 0;
+        }
+        if (measurement_available != 0) {
+            struct rusage usage;
+            if (getrusage(RUSAGE_SELF, &usage) != 0 || usage.ru_maxrss <= 0) {
+                measurement_available = 0;
+            } else {
+                rss_bytes = (uint64_t)usage.ru_maxrss;
+            }
+        }
+        if (measurement_available != 0) {
+            uint64_t capture_multiplier = BENCHMARK_TOTAL_TRIALS;
+            uint64_t frame_bytes = sizeof(captures[0].frames);
+            uint64_t frame_info_bytes = sizeof(captures[0].frame_info);
+            uint64_t audio_bytes = sizeof(captures[0].samples);
+            if (frame_bytes > UINT64_MAX / capture_multiplier ||
+                frame_info_bytes > UINT64_MAX / capture_multiplier ||
+                audio_bytes > UINT64_MAX / capture_multiplier) {
+                measurement_available = 0;
+            } else {
+                frame_buffer_bytes = frame_bytes * capture_multiplier;
+                frame_info_buffer_bytes = frame_info_bytes * capture_multiplier;
+                audio_buffer_bytes = audio_bytes * capture_multiplier;
+                if (UINT64_MAX - frame_buffer_bytes < frame_info_buffer_bytes ||
+                    UINT64_MAX - frame_buffer_bytes - frame_info_buffer_bytes < audio_buffer_bytes) {
+                    measurement_available = 0;
+                } else {
+                    caller_buffer_bytes = frame_buffer_bytes +
+                        frame_info_buffer_bytes + audio_buffer_bytes;
+                }
+            }
+        }
+        if (measurement_available != 0) {
+            qsort(latency_values, latency_count, sizeof(latency_values[0]), compare_uint64);
+            memcpy(sorted_rates, rates, sizeof(rates));
+            qsort(sorted_rates, BENCHMARK_MEASURED_TRIALS,
+                  sizeof(sorted_rates[0]), compare_double);
+        }
+#else
+        measurement_available = 0;
+#endif
+    } else {
+        measurement_available = 0;
+    }
+
+    puts("consumer_benchmark_semantics: PASS");
+    print_benchmark_json(mode, measurement_available, metrics, rates,
+                         sorted_rates[0], median_double(sorted_rates, BENCHMARK_MEASURED_TRIALS),
+                         sorted_rates[BENCHMARK_MEASURED_TRIALS - 1u],
+                         latency_values, latency_count, rss_bytes, frame_buffer_bytes,
+                         frame_info_buffer_bytes, audio_buffer_bytes, caller_buffer_bytes);
+    if (mode == BENCHMARK_SEMANTIC) {
+        puts("consumer_benchmark_measurement: NOT_MEASURED_INSTRUMENTED");
+    } else if (measurement_available != 0) {
+        puts("consumer_benchmark_measurement: PASS");
+    } else {
+        puts("consumer_benchmark_measurement: UNAVAILABLE");
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 3 && argc != 4) {
+        return fail("expected installed shim and cartridge paths with an optional benchmark mode");
+    }
+
+    benchmark_mode selected_benchmark = BENCHMARK_NONE;
+    benchmark_control selected_control = BENCHMARK_CONTROL_NONE;
+    if (argc == 4) {
+        if (strcmp(argv[3], "--benchmark=timed") == 0) {
+            selected_benchmark = BENCHMARK_TIMED;
+        } else if (strcmp(argv[3], "--benchmark=semantic") == 0) {
+            selected_benchmark = BENCHMARK_SEMANTIC;
+        } else if (strcmp(argv[3], "--benchmark-control=noop") == 0) {
+            selected_control = BENCHMARK_CONTROL_NOOP;
+        } else if (strcmp(argv[3], "--benchmark-control=clock-failed") == 0) {
+            selected_control = BENCHMARK_CONTROL_CLOCK_FAILED;
+        } else if (strcmp(argv[3], "--benchmark-control=clock-unchanged") == 0) {
+            selected_control = BENCHMARK_CONTROL_CLOCK_UNCHANGED;
+        } else if (strcmp(argv[3], "--benchmark-control=clock-backward") == 0) {
+            selected_control = BENCHMARK_CONTROL_CLOCK_BACKWARD;
+        } else if (strcmp(argv[3], "--benchmark-control=clock-overflow") == 0) {
+            selected_control = BENCHMARK_CONTROL_CLOCK_OVERFLOW;
+        } else if (strcmp(argv[3], "--benchmark-control=drain-omitted") == 0) {
+            selected_control = BENCHMARK_CONTROL_DRAIN_OMITTED;
+        } else {
+            return fail("unknown benchmark mode or control");
+        }
+    }
+
+    uint8_t shim[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    if (!read_exact_file(argv[1], shim, sizeof(shim))) {
+        return fail("shim input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[2], cartridge, sizeof(cartridge))) {
+        return fail("cartridge input is missing, truncated, or oversized");
+    }
+    if (selected_control != BENCHMARK_CONTROL_NONE) {
+        return run_installed_benchmark(shim, cartridge, BENCHMARK_NONE,
+                                       selected_control);
+    }
+    uint8_t benchmark_shim[ODDYTWO_SHIM_BYTES];
+    uint8_t benchmark_cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    memcpy(benchmark_shim, shim, sizeof(benchmark_shim));
+    memcpy(benchmark_cartridge, cartridge, sizeof(benchmark_cartridge));
+
+    oddytwo_machine_config config;
+    oddytwo_machine *first = NULL;
+    oddytwo_machine *second = NULL;
+    oddytwo_machine *third = NULL;
+    oddytwo_machine *fourth = NULL;
+    oddytwo_run_result run;
+    oddytwo_identity identity;
+    size_t identity_capacity = sizeof(identity);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t capacity;
+    static av_capture full_capture;
+    static av_capture partition_capture;
+    static av_capture missing_capture;
+    static av_capture wrong_port_capture;
+    int failed = 0;
+    make_config(&config, shim, cartridge, "installed consumer shim", "installed consumer cart");
+    if (oddytwo_machine_create(&config, &first) != ODDYTWO_STATUS_OK || first == NULL) {
+        failed = fail("first independent machine creation failed");
+        goto cleanup;
+    }
+    if (oddytwo_machine_create(&config, &second) != ODDYTWO_STATUS_OK || second == NULL) {
+        failed = fail("second independent machine creation failed");
+        goto cleanup;
+    }
+    if (oddytwo_machine_create(&config, &third) != ODDYTWO_STATUS_OK || third == NULL ||
+        oddytwo_machine_create(&config, &fourth) != ODDYTWO_STATUS_OK || fourth == NULL) {
+        failed = fail("wrong-port or partitioned installed machine creation failed");
+        goto cleanup;
+    }
+    if (check_refusal_continuation(shim, cartridge) != 0) {
+        failed = 1;
+        goto cleanup;
+    }
+
+    /* A successful create owns the spans; later caller mutation cannot affect execution. */
+    shim[0] = 0x00u;
+    cartridge[3] = 0x6Bu;
+    if (oddytwo_machine_copy_identity(first, &identity, &identity_capacity) != ODDYTWO_STATUS_OK ||
+        identity_capacity != sizeof(identity) ||
+        identity.profile_id != ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 ||
+        identity.board_id != ODDYTWO_BOARD_UNBANKED_2K ||
+        identity.shim_route_id != ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM ||
+        identity.cartridge_route_id != ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE ||
+        identity.shim_label_size != sizeof("installed consumer shim") - 1u ||
+        memcmp(identity.shim_label, "installed consumer shim",
+               sizeof("installed consumer shim") - 1u) != 0 ||
+        identity.cartridge_label_size != sizeof("installed consumer cart") - 1u ||
+        memcmp(identity.cartridge_label, "installed consumer cart",
+               sizeof("installed consumer cart") - 1u) != 0) {
+        failed = fail("installed target did not expose the copied public identity");
+        goto cleanup;
+    }
+    capacity = sizeof(ram);
+    if (oddytwo_machine_read_ram(second, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x20u] != 0u) {
+        failed = fail("second machine changed before it was executed");
+        goto cleanup;
+    }
+    oddytwo_input_event input_events[2];
+    memset(input_events, 0, sizeof(input_events));
+    input_events[0].guest_tick = 17u;
+    input_events[0].state.keyboard_rows[0] = 0x01u;
+    input_events[0].state.joystick_ports[0] =
+        ODDYTWO_JOYSTICK_UP | ODDYTWO_JOYSTICK_DOWN | ODDYTWO_JOYSTICK_FIRE;
+    input_events[0].state.joystick_ports[1] =
+        ODDYTWO_JOYSTICK_RIGHT | ODDYTWO_JOYSTICK_FIRE;
+    input_events[1].guest_tick = 32u;
+    oddytwo_input_event partition_events[2];
+    memcpy(partition_events, input_events, sizeof(input_events));
+    oddytwo_input_event wrong_port_events[2];
+    memcpy(wrong_port_events, input_events, sizeof(input_events));
+    wrong_port_events[0].state.joystick_ports[0] = input_events[0].state.joystick_ports[1];
+    wrong_port_events[0].state.joystick_ports[1] = input_events[0].state.joystick_ports[0];
+    if (oddytwo_machine_enqueue_input(first, input_events, 2u) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(fourth, partition_events, 2u) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(third, wrong_port_events, 2u) != ODDYTWO_STATUS_OK) {
+        failed = fail("correct and wrong-port complete snapshots were not admitted");
+        goto cleanup;
+    }
+    memset(input_events, 0xA5, sizeof(input_events));
+    memset(partition_events, 0xA5, sizeof(partition_events));
+    memset(wrong_port_events, 0xA5, sizeof(wrong_port_events));
+
+    if (oddytwo_machine_run_until(first, 7u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 7u || run.work_units != 7u || run.instructions != 4u ||
+        run.applied_input_events != 0u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("first machine did not reach the literal tick-7 boundary");
+        goto cleanup;
+    }
+    capacity = sizeof(ram);
+    if (oddytwo_machine_read_ram(first, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x20u] != 0x5Au) {
+        failed = fail("installed route did not write literal RAM[20h]=5Ah at tick 7");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(second, 7u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 7u || run.work_units != 7u || run.instructions != 4u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("second machine did not independently reach tick 7");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(third, 7u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 7u || run.work_units != 7u || run.instructions != 4u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+        oddytwo_machine_run_until(fourth, 7u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 7u || run.work_units != 7u || run.instructions != 4u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("wrong-port and partitioned machines did not independently reach tick 7");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(second, 88u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 81u || run.work_units != 81u || run.instructions != 43u ||
+        run.applied_input_events != 0u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("unscheduled second guest did not reach tick 88");
+        goto cleanup;
+    }
+    capacity = sizeof(ram);
+    if (oddytwo_machine_read_ram(second, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x20u] != 0x5Au ||
+        ram[0x23u] != 0xF8u || ram[0x24u] != 0xFFu || ram[0x25u] != 0xFFu ||
+        ram[0x26u] != 0x5Au || ram[0x27u] != 0x5Au) {
+        failed = fail("unscheduled machine must observe F8h/FFh/FFh and retain copy/source markers");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(first, 88u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 81u || run.work_units != 81u || run.instructions != 43u ||
+        run.applied_input_events != 2u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("scheduled input/copy guest did not reach its literal tick-88 boundary");
+        goto cleanup;
+    }
+    if (oddytwo_machine_run_until(third, 88u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 81u || run.work_units != 81u || run.instructions != 43u ||
+        run.applied_input_events != 2u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+        oddytwo_machine_run_until(fourth, 88u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 81u || run.work_units != 81u || run.instructions != 43u ||
+        run.applied_input_events != 2u ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED) {
+        failed = fail("wrong-port and partitioned guest routes did not reach tick 88");
+        goto cleanup;
+    }
+    capacity = sizeof(ram);
+    if (oddytwo_machine_read_ram(first, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x20u] != 0x5Au ||
+        ram[0x23u] != 0xE8u || ram[0x24u] != 0xEAu || ram[0x25u] != 0xEDu ||
+        ram[0x26u] != 0x5Au || ram[0x27u] != 0x5Au) {
+        failed = fail("installed input schedule must reach literal E8h/EAh/EDh and 5Ah markers");
+        goto cleanup;
+    }
+    if (oddytwo_machine_read_ram(third, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x23u] != 0xE8u ||
+        ram[0x24u] != 0xEDu || ram[0x25u] != 0xEAu) {
+        failed = fail("wrong-port input must alter only the literal electrical readings");
+        goto cleanup;
+    }
+    oddytwo_status bounded_status = oddytwo_machine_run_until(first, 200u, 32u, &run);
+    if (bounded_status != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_WORK_LIMIT || run.guest_ticks != 32u ||
+        run.work_units != 32u) {
+        failed = fail("installed route did not stop at the explicit 32-cycle work cap");
+        goto cleanup;
+    }
+    bounded_status = oddytwo_machine_run_until(fourth, 200u, 32u, &run);
+    if (bounded_status != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_WORK_LIMIT || run.guest_ticks != 32u ||
+        run.work_units != 32u) {
+        failed = fail("partitioned route did not stop at the explicit 32-cycle work cap");
+        goto cleanup;
+    }
+
+    if (!run_av_capture(first, 120u, 23933u, 0, &full_capture) ||
+        !run_av_capture(fourth, 120u, 23933u, 1, &partition_capture) ||
+        full_capture.guest_ticks != 23813u || full_capture.work_units != 23813u ||
+        full_capture.applied_events != 0u ||
+        partition_capture.guest_ticks != 23813u ||
+        partition_capture.work_units != 23813u ||
+        partition_capture.applied_events != 0u ||
+        full_capture.instructions != partition_capture.instructions ||
+        full_capture.frame_count != FIXTURE_FRAME_COUNT ||
+        full_capture.sample_count != FIXTURE_SAMPLE_COUNT ||
+        memcmp(full_capture.frames, partition_capture.frames,
+               sizeof(full_capture.frames)) != 0 ||
+        memcmp(full_capture.frame_info, partition_capture.frame_info,
+               sizeof(full_capture.frame_info)) != 0 ||
+        !check_capture_literals(&full_capture, 23933u, 0x0Du, 0x0Cu, 0xEAu)) {
+        failed = fail("full and partitioned installed A/V routes disagree with literal output");
+        goto cleanup;
+    }
+    for (size_t index = 0u; index < FIXTURE_SAMPLE_COUNT; ++index) {
+        if (full_capture.samples[index].sequence != partition_capture.samples[index].sequence ||
+            full_capture.samples[index].guest_tick != partition_capture.samples[index].guest_tick ||
+            full_capture.samples[index].value != partition_capture.samples[index].value) {
+            failed = fail("full and partitioned audio samples differ");
+            goto cleanup;
+        }
+    }
+    if (!run_av_capture(second, 88u, 5984u, 0, &missing_capture) ||
+        !check_capture_literals(&missing_capture, 5984u, 0x0Fu, 0x0Eu, 0xFFu) ||
+        !run_av_capture(third, 88u, 5984u, 0, &wrong_port_capture) ||
+        !check_capture_literals(&wrong_port_capture, 5984u, 0x0Du, 0x0Bu, 0xEDu)) {
+        failed = fail("missing or wrong-port installed input did not change literal A/V output");
+        goto cleanup;
+    }
+    if (oddytwo_machine_read_ram(first, ram, &capacity) != ODDYTWO_STATUS_OK ||
+        capacity != sizeof(ram) || ram[0x30u] != 10u ||
+        ram[0x33u] != 0x5Au || ram[0x34u] != 0x5Au) {
+        failed = fail("guest did not poll repeated sound IRQ, VBlank, and collision progress");
+        goto cleanup;
+    }
+    puts("consumer_positive_route: PASS");
+    if (oddytwo_machine_reset(first) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_run_until(first, 23934u, 128u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 1u) {
+        failed = fail("warm reset did not preserve the absolute guest-time timeline");
+        goto cleanup;
+    }
+    if (selected_benchmark != BENCHMARK_NONE &&
+        run_installed_benchmark(benchmark_shim, benchmark_cartridge,
+                                selected_benchmark, BENCHMARK_CONTROL_NONE) != 0) {
+        failed = 1;
+        goto cleanup;
+    }
+
+cleanup:
+    oddytwo_machine_destroy(fourth);
+    oddytwo_machine_destroy(third);
+    oddytwo_machine_destroy(second);
+    oddytwo_machine_destroy(first);
+    if (failed != 0) return failed;
+    puts("installed OddyTwo consumer passed copied input snapshots, literal keyboard/joystick/copy RAM, bounded loop, and reset checks");
+    return 0;
+}

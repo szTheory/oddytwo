@@ -1,0 +1,11 @@
+/build/
+/build-*/
+/.planning/
+/.local/
+/.gsd/
+*.log
+*.rom
+*.bin
+*.sav
+*.srm
+.DS_Store

@@ -1,0 +1,74 @@
+cmake_minimum_required(VERSION 3.21)
+
+# These independently authored groups are the checker expectation. The actual
+# C registries and CTest discovery are compared against them below; neither
+# observed registry is used to generate the expected set.
+set(_oddytwo_expected_tracer_cases
+  api_lifecycle
+  api_instance_isolation
+  api_advance_progress
+  api_loop_budget
+  guest_ram_progress
+  console_copy_guest
+  guest_input_tracer
+  keyboard_joystick_guest
+  unsupported_opcode_policy
+)
+set(_oddytwo_expected_cpu_cases
+  cpu_arithmetic_ram
+  cpu_register_banks
+  cpu_register_stack_psw
+  cpu_memory_ports
+  cpu_movx_external_data
+  cpu_page_bank
+  cpu_opcode_coverage
+  cpu_unsupported_repeat
+  interrupt_entry_return
+  cpu_partition_boundaries
+  cpu_warm_reset
+  counter_overflow
+  timer_prescale
+  interrupt_priority_lockout
+)
+set(_oddytwo_expected_api_cases
+  api_null_refusal
+  media_extent_refusal
+  unsupported_route_refusal
+  api_media_copy_isolation
+  api_replacement_rollback
+  api_ram_capacity
+  api_identity_capacity
+  api_tick_overflow
+  api_input_admission
+  api_input_schedule
+  api_console_lifecycle
+  api_av_output
+  api_av_pressure
+  api_av_coincident
+  api_av_time_edges
+  api_av_lifecycle
+  api_av_partition
+)
+set(_oddytwo_expected_av_cases
+  guest_av_tracer
+  guest_raster_grid
+  guest_raster_status
+  guest_vdc_collision
+  guest_audio_pattern
+  guest_sound_service_irq
+)
+set(_oddytwo_expected_fixture_cases
+  fixture_rebuild_digest
+  fixture_extent_listing
+)
+set(_oddytwo_expected_consumer_cases
+  installed_consumer_smoke
+)
+set(_oddytwo_required_cases
+  ${_oddytwo_expected_tracer_cases}
+  ${_oddytwo_expected_cpu_cases}
+  ${_oddytwo_expected_api_cases}
+  ${_oddytwo_expected_av_cases}
+  ${_oddytwo_expected_fixture_cases}
+  ${_oddytwo_expected_consumer_cases}
+)

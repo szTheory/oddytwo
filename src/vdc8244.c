@@ -1,0 +1,418 @@
+#include "vdc8244.h"
+
+#include <string.h>
+
+enum {
+    VDC_DISPLAY_ENABLE = 0x20,
+    VDC_GRID_ENABLE = 0x08,
+    VDC_POSITION_FOLLOW = 0x02,
+    VDC_DOT_ENABLE = 0x40,
+    VDC_WIDE_GRID = 0x80,
+    VDC_SOUND_ENABLE = 0x80,
+    VDC_SOUND_NOISE = 0x10,
+    VDC_SOUND_HIGH_RATE = 0x20,
+    VDC_SPRITE_SHAPE_BASE = 0x80,
+    VDC_CONTROL = 0xA0,
+    VDC_STATUS = 0xA1,
+    VDC_OVERLAP = 0xA2,
+    VDC_COLOR = 0xA3,
+    VDC_BEAM_Y = 0xA4,
+    VDC_BEAM_X = 0xA5,
+    VDC_SOUND_A7 = 0xA7,
+    VDC_SOUND_A8 = 0xA8,
+    VDC_SOUND_A9 = 0xA9,
+    VDC_SOUND_CONTROL = 0xAA
+};
+
+_Static_assert(ODDYTWO_VIDEO_FRAME_BYTES == 87480u,
+               "the indexed surface has the declared fixed extent");
+_Static_assert(ODDYTWO_VDC_DOTS_PER_LINE <= UINT16_MAX &&
+                   ODDYTWO_VDC_LINES_PER_FRAME <= UINT16_MAX,
+               "raster coordinates fit their fixed-width fields");
+
+static uint8_t color_bgr_to_rgb(uint8_t bgr, int bright)
+{
+    uint8_t rgb = (uint8_t)(((bgr & 0x01u) << 2u) |
+                            (bgr & 0x02u) |
+                            ((bgr & 0x04u) >> 2u));
+    if (bright != 0) rgb |= 0x08u;
+    return rgb;
+}
+
+static uint8_t beam_x(const oddytwo_vdc *vdc)
+{
+    return (uint8_t)(vdc->raster_dot / 2u);
+}
+
+static uint8_t beam_y(const oddytwo_vdc *vdc)
+{
+    return (uint8_t)(vdc->raster_line & 0xFFu);
+}
+
+static void freeze_beam(oddytwo_vdc *vdc)
+{
+    vdc->latched_beam_x = beam_x(vdc);
+    vdc->latched_beam_y = beam_y(vdc);
+    vdc->position_frozen = 1u;
+}
+
+static void replace_tone_byte(oddytwo_vdc *vdc, unsigned shift, uint8_t value)
+{
+    uint32_t mask = (uint32_t)0xFFu << shift;
+    vdc->tone_shift = (vdc->tone_shift & ~mask) |
+                      ((uint32_t)value << shift);
+    vdc->tone_shift &= 0x00FFFFFFu;
+    vdc->sound_service_count = 0u;
+}
+
+void oddytwo_vdc_init(oddytwo_vdc *vdc)
+{
+    if (vdc == NULL) return;
+    memset(vdc, 0, sizeof(*vdc));
+}
+
+uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
+{
+    if (vdc == NULL) return 0xFFu;
+    if (address >= VDC_SPRITE_SHAPE_BASE &&
+        address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
+        return vdc->sprite_shape[address - VDC_SPRITE_SHAPE_BASE];
+    }
+    if (address == VDC_STATUS) {
+        uint8_t status = 0u;
+        if (vdc->raster_dot >= 225u && vdc->raster_dot <= 412u) status |= 0x01u;
+        if (vdc->position_frozen == 0u) status |= 0x02u;
+        if (vdc->sound_service_pending != 0u) status |= 0x04u;
+        if (vdc->raster_line > 242u ||
+            (vdc->raster_line == 242u && vdc->raster_dot >= 365u)) {
+            status |= 0x08u;
+        }
+        vdc->sound_service_pending = 0u;
+        return status;
+    }
+    if (address == VDC_OVERLAP) {
+        uint8_t status = vdc->overlap_status;
+        vdc->overlap_status = 0u;
+        return status;
+    }
+    if (address == VDC_BEAM_Y) {
+        return vdc->position_frozen != 0u ? vdc->latched_beam_y : beam_y(vdc);
+    }
+    if (address == VDC_BEAM_X) {
+        uint8_t result = vdc->position_frozen != 0u ? vdc->latched_beam_x : beam_x(vdc);
+        vdc->position_frozen = 0u;
+        return result;
+    }
+    return 0xFFu;
+}
+
+void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
+{
+    if (vdc == NULL) return;
+    if (address < 0x10u) {
+        size_t sprite = address / 4u;
+        switch (address & 0x03u) {
+        case 0u: vdc->sprite_y[sprite] = value; break;
+        case 1u: vdc->sprite_x[sprite] = value; break;
+        case 2u: vdc->sprite_attribute[sprite] = value; break;
+        default: break;
+        }
+    } else if (address >= VDC_SPRITE_SHAPE_BASE &&
+               address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
+        vdc->sprite_shape[address - VDC_SPRITE_SHAPE_BASE] = value;
+    } else if (address == VDC_CONTROL) {
+        if ((vdc->display_control & VDC_POSITION_FOLLOW) != 0u &&
+            (value & VDC_POSITION_FOLLOW) == 0u) {
+            freeze_beam(vdc);
+        } else if ((value & VDC_POSITION_FOLLOW) != 0u) {
+            vdc->position_frozen = 0u;
+        }
+        vdc->display_control = value;
+    } else if (address == VDC_OVERLAP) {
+        vdc->overlap_enable = value & 0x3Fu;
+    } else if (address == VDC_COLOR) {
+        vdc->color_latch = value;
+    } else if (address >= 0xC0u && address <= 0xC8u) {
+        vdc->grid_horizontal[address - 0xC0u] = value;
+    } else if (address >= 0xD0u && address <= 0xD8u) {
+        vdc->grid_horizontal_ninth[address - 0xD0u] = value & 0x01u;
+    } else if (address >= 0xE0u && address <= 0xE9u) {
+        vdc->grid_vertical[address - 0xE0u] = value;
+    } else if (address == VDC_SOUND_A7) {
+        replace_tone_byte(vdc, 16u, value);
+    } else if (address == VDC_SOUND_A8) {
+        replace_tone_byte(vdc, 8u, value);
+    } else if (address == VDC_SOUND_A9) {
+        replace_tone_byte(vdc, 0u, value);
+    } else if (address == VDC_SOUND_CONTROL) {
+        vdc->sound_control = value;
+    }
+}
+
+static uint8_t sprite_delay(const oddytwo_vdc *vdc, size_t sprite, uint16_t line)
+{
+    uint8_t attr = vdc->sprite_attribute[sprite];
+    int duration = (attr & 0x04u) != 0u;
+    int smoothing = (attr & 0x02u) != 0u;
+    int x9 = (attr & 0x01u) != 0u;
+    int odd = (line & 0x01u) != 0u;
+    if (smoothing != 0) {
+        if (x9 == 0) return (uint8_t)(odd ? 0u : (duration ? 2u : 1u));
+        return (uint8_t)(odd ? (duration ? 2u : 1u) : 0u);
+    }
+    return (uint8_t)(x9 ? (duration ? 2u : 1u) : 0u);
+}
+
+static uint8_t sprite_classes_at(const oddytwo_vdc *vdc, uint16_t line,
+                                uint16_t dot)
+{
+    uint8_t classes = 0u;
+    if ((vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) return classes;
+
+    for (size_t sprite = 0u; sprite < ODDYTWO_VDC_SPRITES; ++sprite) {
+        uint8_t scale = (vdc->sprite_attribute[sprite] & 0x04u) != 0u ? 4u : 2u;
+        uint16_t y = vdc->sprite_y[sprite];
+        uint16_t x = (uint16_t)(2u * ((uint16_t)vdc->sprite_x[sprite] + 5u) +
+                                sprite_delay(vdc, sprite, line));
+        if (line < y || line >= (uint16_t)(y + (uint16_t)(8u * scale)) ||
+            dot < x || dot >= (uint16_t)(x + (uint16_t)(8u * scale))) continue;
+        uint16_t row = (uint16_t)((line - y) / scale);
+        uint16_t column = (uint16_t)((dot - x) / scale);
+        size_t shape_index = sprite * 8u + (size_t)row;
+        uint8_t shape = vdc->sprite_shape[shape_index];
+        if ((shape & (uint8_t)(0x80u >> column)) != 0u) {
+            classes |= (uint8_t)(1u << sprite);
+        }
+    }
+    return classes;
+}
+
+static uint8_t grid_classes_at(const oddytwo_vdc *vdc, uint16_t line,
+                               uint16_t dot)
+{
+    uint8_t classes = 0u;
+    /* A0 bit 3 controls the background grid independently of foreground bit 5. */
+    if ((vdc->display_control & VDC_GRID_ENABLE) == 0u) return classes;
+
+    if (line >= 24u) {
+        uint16_t row_offset = (uint16_t)(line - 24u);
+        uint16_t row = (uint16_t)(row_offset / 24u);
+        uint16_t row_line = (uint16_t)(row_offset % 24u);
+        if (row < 9u && row_line < 3u && dot >= 26u) {
+            /* Adjacent 36-dot bars overlap by four dots at the 32-dot pitch. */
+            for (size_t column = 0u; column < 9u; ++column) {
+                uint16_t x_start = (uint16_t)(26u + column * 32u);
+                int enabled = row < 8u
+                    ? (vdc->grid_horizontal[column] & (uint8_t)(1u << row)) != 0u
+                    : vdc->grid_horizontal_ninth[column] != 0u;
+                if (enabled && dot >= x_start && dot < x_start + 36u) {
+                    classes |= 0x20u;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (dot >= 26u) {
+        uint16_t column = (uint16_t)((dot - 26u) / 32u);
+        if (column < 10u) {
+            uint16_t width = (vdc->display_control & VDC_WIDE_GRID) != 0u ? 32u : 4u;
+            uint16_t x_start = (uint16_t)(26u + column * 32u);
+            if (dot < (uint16_t)(x_start + width) && line >= 24u) {
+                uint16_t segment = (uint16_t)((line - 24u) / 24u);
+                if (segment < 8u &&
+                    (vdc->grid_vertical[column] & (uint8_t)(1u << segment)) != 0u) {
+                    classes |= 0x10u;
+                }
+            }
+        }
+    }
+
+    if ((vdc->display_control & VDC_DOT_ENABLE) != 0u && line >= 24u) {
+        uint16_t row = (uint16_t)((line - 24u) / 24u);
+        uint16_t row_line = (uint16_t)((line - 24u) % 24u);
+        if (row < 9u && row_line < 3u && dot >= 26u) {
+            uint16_t column = (uint16_t)((dot - 26u) / 32u);
+            uint16_t x_start = (uint16_t)(26u + column * 32u);
+            if (column < 10u && dot < (uint16_t)(x_start + 4u)) classes |= 0x20u;
+        }
+    }
+    return classes;
+}
+
+static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
+{
+    if (classes == 0u) return;
+    for (uint8_t source = 0u; source < 6u; ++source) {
+        uint8_t source_bit = (uint8_t)(1u << source);
+        if ((classes & source_bit) == 0u ||
+            (vdc->overlap_enable & source_bit) == 0u) continue;
+        for (uint8_t destination = 0u; destination < 6u; ++destination) {
+            uint8_t destination_bit = (uint8_t)(1u << destination);
+            if (destination != source && (classes & destination_bit) != 0u) {
+                vdc->overlap_status |= destination_bit;
+            }
+        }
+    }
+}
+
+static uint8_t vdc_pixel(const oddytwo_vdc *vdc, uint16_t line, uint16_t dot,
+                         uint8_t sprites, uint8_t grid)
+{
+    uint8_t pixel = color_bgr_to_rgb((uint8_t)((vdc->color_latch >> 3u) & 0x07u), 0);
+    if (grid != 0u) {
+        pixel = color_bgr_to_rgb((uint8_t)(vdc->color_latch & 0x07u),
+                                 (vdc->color_latch & 0x40u) != 0u);
+    }
+    for (size_t sprite = 0u; sprite < ODDYTWO_VDC_SPRITES; ++sprite) {
+        if ((sprites & (uint8_t)(1u << sprite)) != 0u) {
+            pixel = (uint8_t)(((vdc->sprite_attribute[sprite] >> 3u) & 0x07u) | 0x08u);
+            break;
+        }
+    }
+    (void)line;
+    (void)dot;
+    return pixel;
+}
+
+static int frame_due_next_tick(const oddytwo_vdc *vdc)
+{
+    uint32_t dots_remaining =
+        ((uint32_t)ODDYTWO_VDC_LINES_PER_FRAME - (uint32_t)vdc->raster_line) *
+            (uint32_t)ODDYTWO_VDC_DOTS_PER_LINE -
+        (uint32_t)vdc->raster_dot;
+    return dots_remaining <= (uint32_t)ODDYTWO_VDC_DOTS_PER_TICK;
+}
+
+int oddytwo_vdc_would_block_next_tick(const oddytwo_vdc *vdc)
+{
+    if (vdc == NULL) return 1;
+    int frame_due = frame_due_next_tick(vdc);
+    int sample_due = vdc->sample_phase == ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS - 1u;
+    return (frame_due != 0 && vdc->completed_valid != 0u) ||
+           (sample_due != 0 && vdc->audio_count == ODDYTWO_AUDIO_QUEUE_CAPACITY);
+}
+
+static void publish_frame(oddytwo_vdc *vdc, uint64_t guest_tick)
+{
+    memcpy(vdc->completed, vdc->working, sizeof(vdc->completed));
+    ++vdc->frame_sequence;
+    vdc->completed_info.sequence = vdc->frame_sequence;
+    vdc->completed_info.completion_guest_tick = guest_tick;
+    vdc->completed_valid = 1u;
+}
+
+static void shift_tone_if_due(oddytwo_vdc *vdc)
+{
+    uint8_t opportunity_phase = vdc->low_rate_phase;
+    vdc->low_rate_phase = (uint8_t)((opportunity_phase + 1u) & 0x03u);
+    if ((vdc->sound_control & VDC_SOUND_HIGH_RATE) == 0u &&
+        opportunity_phase != 3u) return;
+    vdc->shifted_bit = (uint8_t)(vdc->tone_shift & 1u);
+    vdc->tone_shift = ((vdc->tone_shift >> 1u) |
+                       ((uint32_t)vdc->shifted_bit << 23u)) & 0x00FFFFFFu;
+    ++vdc->sound_service_count;
+    if (vdc->sound_service_count == 24u) {
+        vdc->sound_service_count = 0u;
+        if ((vdc->display_control & 0x04u) != 0u) {
+            vdc->sound_service_pending = 1u;
+        }
+    }
+}
+
+static void publish_audio(oddytwo_vdc *vdc, uint64_t guest_tick)
+{
+    shift_tone_if_due(vdc);
+    int16_t value = 0;
+    if ((vdc->sound_control & VDC_SOUND_ENABLE) != 0u &&
+        (vdc->sound_control & VDC_SOUND_NOISE) == 0u && vdc->shifted_bit != 0u) {
+        uint16_t volume = (uint16_t)(vdc->sound_control & 0x0Fu);
+        value = (int16_t)(((uint32_t)volume * 32767u) / 15u);
+    }
+
+    size_t tail = (vdc->audio_head + vdc->audio_count) % ODDYTWO_AUDIO_QUEUE_CAPACITY;
+    oddytwo_audio_sample *sample = &vdc->audio[tail];
+    ++vdc->audio_sequence;
+    sample->sequence = vdc->audio_sequence;
+    sample->guest_tick = guest_tick;
+    sample->value = value;
+    ++vdc->audio_count;
+}
+
+void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
+{
+    if (vdc == NULL) return;
+    for (uint8_t step = 0u; step < ODDYTWO_VDC_DOTS_PER_TICK; ++step) {
+        uint16_t line = vdc->raster_line;
+        uint16_t dot = vdc->raster_dot;
+        if (line < ODDYTWO_VIDEO_HEIGHT && dot < ODDYTWO_VIDEO_WIDTH) {
+            size_t pixel_index = (size_t)line * ODDYTWO_VIDEO_STRIDE_BYTES + dot;
+            uint8_t sprites = sprite_classes_at(vdc, line, dot);
+            uint8_t grid = grid_classes_at(vdc, line, dot);
+            collect_collisions(vdc, (uint8_t)(sprites | grid));
+            vdc->working[pixel_index] = vdc_pixel(vdc, line, dot, sprites, grid);
+        }
+
+        ++vdc->raster_dot;
+        if (vdc->raster_dot == ODDYTWO_VDC_DOTS_PER_LINE) {
+            vdc->raster_dot = 0u;
+            ++vdc->raster_line;
+            if (vdc->raster_line == ODDYTWO_VDC_LINES_PER_FRAME) {
+                vdc->raster_line = 0u;
+                publish_frame(vdc, guest_tick);
+            }
+        }
+    }
+
+    ++vdc->sample_phase;
+    if (vdc->sample_phase == ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS) {
+        vdc->sample_phase = 0u;
+        publish_audio(vdc, guest_tick);
+    }
+}
+
+oddytwo_status oddytwo_vdc_copy_video(oddytwo_vdc *vdc, uint8_t *pixels,
+                                      size_t *capacity,
+                                      oddytwo_video_frame_info *frame_info)
+{
+    size_t supplied = *capacity;
+    *capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+    if (vdc->completed_valid == 0u) return ODDYTWO_STATUS_NO_DATA;
+    if (pixels == NULL) {
+        *frame_info = vdc->completed_info;
+        return ODDYTWO_STATUS_OK;
+    }
+    if (supplied < ODDYTWO_VIDEO_FRAME_BYTES) return ODDYTWO_STATUS_BUFFER_TOO_SMALL;
+    memcpy(pixels, vdc->completed, sizeof(vdc->completed));
+    *frame_info = vdc->completed_info;
+    vdc->completed_valid = 0u;
+    return ODDYTWO_STATUS_OK;
+}
+
+oddytwo_status oddytwo_vdc_read_audio(oddytwo_vdc *vdc,
+                                      oddytwo_audio_sample *samples,
+                                      size_t capacity, size_t *out_count)
+{
+    if (samples == NULL && capacity == 0u) {
+        *out_count = vdc->audio_count;
+        return vdc->audio_count == 0u ? ODDYTWO_STATUS_NO_DATA : ODDYTWO_STATUS_OK;
+    }
+    if (capacity == 0u) {
+        *out_count = 0u;
+        return ODDYTWO_STATUS_OK;
+    }
+    if (vdc->audio_count == 0u) {
+        *out_count = 0u;
+        return ODDYTWO_STATUS_NO_DATA;
+    }
+
+    size_t copied = capacity < vdc->audio_count ? capacity : vdc->audio_count;
+    for (size_t index = 0u; index < copied; ++index) {
+        size_t source = (vdc->audio_head + index) % ODDYTWO_AUDIO_QUEUE_CAPACITY;
+        samples[index] = vdc->audio[source];
+    }
+    vdc->audio_head = (vdc->audio_head + copied) % ODDYTWO_AUDIO_QUEUE_CAPACITY;
+    vdc->audio_count -= copied;
+    *out_count = copied;
+    return ODDYTWO_STATUS_OK;
+}

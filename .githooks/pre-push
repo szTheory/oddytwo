@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+while read -r local_ref local_oid _remote_ref _remote_oid; do
+    case "$local_ref" in
+        '(delete)') continue ;;
+    esac
+    sh tools/check-public-tree.sh --history "$local_oid"
+done

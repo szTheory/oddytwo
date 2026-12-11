@@ -1,0 +1,292 @@
+cmake_minimum_required(VERSION 3.21)
+project(OddyTwo VERSION 0.1.0 LANGUAGES C)
+
+include(CTest)
+include(CMakePackageConfigHelpers)
+
+option(ODDYTWO_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+set(ODDYTWO_SANITIZER_STATUS "disabled")
+set(ODDYTWO_SANITIZER_REASON "sanitizers were not requested")
+if(ODDYTWO_SANITIZERS)
+  if(MSVC)
+    set(ODDYTWO_SANITIZER_STATUS "unavailable")
+    set(ODDYTWO_SANITIZER_REASON "this CMake configuration requires combined -fsanitize=address,undefined flags")
+  else()
+    include(CheckCSourceCompiles)
+    set(_oddytwo_saved_required_flags "${CMAKE_REQUIRED_FLAGS}")
+    set(_oddytwo_saved_required_link_options "${CMAKE_REQUIRED_LINK_OPTIONS}")
+    set(_oddytwo_saved_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -fsanitize=address,undefined -fno-omit-frame-pointer")
+    list(APPEND CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=address,undefined)
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE EXECUTABLE)
+    check_c_source_compiles("int main(void) { return 0; }" ODDYTWO_SANITIZERS_COMPILE_AND_LINK)
+    set(CMAKE_REQUIRED_FLAGS "${_oddytwo_saved_required_flags}")
+    set(CMAKE_REQUIRED_LINK_OPTIONS "${_oddytwo_saved_required_link_options}")
+    set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_oddytwo_saved_try_compile_target_type}")
+    if(ODDYTWO_SANITIZERS_COMPILE_AND_LINK)
+      set(ODDYTWO_SANITIZER_STATUS "supported")
+      set(ODDYTWO_SANITIZER_REASON "compiler accepted and linked the ASan/UBSan probe")
+    else()
+      set(ODDYTWO_SANITIZER_STATUS "unavailable")
+      set(ODDYTWO_SANITIZER_REASON "compiler or linker rejected the ASan/UBSan probe")
+    endif()
+  endif()
+endif()
+
+add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c)
+add_library(OddyTwo::oddytwo ALIAS oddytwo)
+target_include_directories(oddytwo
+  PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:include>
+)
+set_target_properties(oddytwo PROPERTIES
+  C_STANDARD 17
+  C_STANDARD_REQUIRED ON
+  C_EXTENSIONS OFF
+  POSITION_INDEPENDENT_CODE ON
+)
+
+file(WRITE "${CMAKE_BINARY_DIR}/compiler-identity.txt"
+  "Compiler ID: ${CMAKE_C_COMPILER_ID}\nCompiler version: ${CMAKE_C_COMPILER_VERSION}\nCMake version: ${CMAKE_VERSION}\nSystem: ${CMAKE_SYSTEM_NAME}\nSystem version: ${CMAKE_SYSTEM_VERSION}\nArchitecture: ${CMAKE_SYSTEM_PROCESSOR}\nGenerator: ${CMAKE_GENERATOR}\nBuild type: ${CMAKE_BUILD_TYPE}\nCompiler path: ${CMAKE_C_COMPILER}\n")
+file(WRITE "${CMAKE_BINARY_DIR}/sanitizer-status.txt"
+  "status=${ODDYTWO_SANITIZER_STATUS}\nreason=${ODDYTWO_SANITIZER_REASON}\n")
+message(STATUS "OddyTwo sanitizer status: ${ODDYTWO_SANITIZER_STATUS} (${ODDYTWO_SANITIZER_REASON})")
+
+if(BUILD_TESTING)
+  set(ODDYTWO_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixture")
+  set(ODDYTWO_FIXTURE_REBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/fixture-rebuilt")
+  set(ODDYTWO_FIXTURE_FILES
+    "${ODDYTWO_FIXTURE_DIR}/shim.bin"
+    "${ODDYTWO_FIXTURE_DIR}/cartridge.bin")
+  set(ODDYTWO_FIXTURE_REBUILT_FILES
+    "${ODDYTWO_FIXTURE_REBUILT_DIR}/shim.bin"
+    "${ODDYTWO_FIXTURE_REBUILT_DIR}/cartridge.bin")
+
+  add_executable(oddytwo_emit_diagnostic tools/emit_diagnostic.c)
+  set_target_properties(oddytwo_emit_diagnostic PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_FIXTURE_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_FIXTURE_DIR}"
+    COMMAND $<TARGET_FILE:oddytwo_emit_diagnostic> "${ODDYTWO_FIXTURE_DIR}"
+    DEPENDS oddytwo_emit_diagnostic tools/emit_diagnostic.c
+    VERBATIM
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_FIXTURE_REBUILT_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_FIXTURE_REBUILT_DIR}"
+    COMMAND $<TARGET_FILE:oddytwo_emit_diagnostic> "${ODDYTWO_FIXTURE_REBUILT_DIR}"
+    DEPENDS oddytwo_emit_diagnostic tools/emit_diagnostic.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_fixture_images ALL
+    DEPENDS ${ODDYTWO_FIXTURE_FILES} ${ODDYTWO_FIXTURE_REBUILT_FILES})
+
+  add_executable(oddytwo_tracer tests/tracer.c)
+  target_link_libraries(oddytwo_tracer PRIVATE OddyTwo::oddytwo)
+  set_target_properties(oddytwo_tracer PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+
+  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c)
+  target_include_directories(oddytwo_api_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(oddytwo_api_tests PRIVATE ODDYTWO_TESTING)
+  set_target_properties(oddytwo_api_tests PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+
+  add_executable(oddytwo_av_tests tests/av.c)
+  target_link_libraries(oddytwo_av_tests PRIVATE OddyTwo::oddytwo)
+  set_target_properties(oddytwo_av_tests PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+
+  add_executable(oddytwo_cpu_tests tests/cpu.c)
+  target_link_libraries(oddytwo_cpu_tests PRIVATE OddyTwo::oddytwo)
+  target_include_directories(oddytwo_cpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+  set_target_properties(oddytwo_cpu_tests PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  if(MSVC)
+    target_compile_options(oddytwo PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_tracer PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_api_tests PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_av_tests PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_cpu_tests PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_diagnostic PRIVATE /W4 /WX)
+  else()
+    target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_tracer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_api_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_av_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_cpu_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_diagnostic PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+
+  add_executable(oddytwo_fixture tests/fixture.c)
+  target_link_libraries(oddytwo_fixture PRIVATE OddyTwo::oddytwo)
+  set_target_properties(oddytwo_fixture PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_dependencies(oddytwo_fixture oddytwo_fixture_images)
+  if(MSVC)
+    target_compile_options(oddytwo_fixture PRIVATE /W4 /WX)
+  else()
+    target_compile_options(oddytwo_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+
+  foreach(case_name IN ITEMS
+      api_lifecycle
+      api_instance_isolation
+      api_advance_progress
+      api_loop_budget
+      guest_ram_progress
+      console_copy_guest
+      guest_input_tracer
+      keyboard_joystick_guest
+      unsupported_opcode_policy)
+    add_test(NAME "${case_name}" COMMAND oddytwo_tracer "${case_name}")
+    set_tests_properties("${case_name}" PROPERTIES TIMEOUT 5)
+  endforeach()
+
+  foreach(case_name IN ITEMS
+      guest_av_tracer
+      guest_raster_grid
+      guest_raster_status
+      guest_vdc_collision
+      guest_audio_pattern
+      guest_sound_service_irq)
+    add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
+    set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
+  endforeach()
+
+  foreach(case_name IN ITEMS
+      api_null_refusal
+      media_extent_refusal
+      unsupported_route_refusal
+      api_media_copy_isolation
+      api_replacement_rollback
+      api_ram_capacity
+      api_identity_capacity
+      api_tick_overflow
+      api_input_admission
+      api_input_schedule
+      api_console_lifecycle
+      api_av_pressure
+      api_av_coincident
+      api_av_time_edges
+      api_av_lifecycle
+      api_av_partition)
+    add_test(NAME "${case_name}" COMMAND oddytwo_api_tests "${case_name}")
+    set_tests_properties("${case_name}" PROPERTIES TIMEOUT 15)
+  endforeach()
+
+  add_test(NAME api_av_output COMMAND oddytwo_api_tests api_av_output)
+  set_tests_properties(api_av_output PROPERTIES TIMEOUT 10)
+
+  # Keep this registration list aligned with oddytwo_cpu_tests --list-cases;
+  # tools/check.cmake verifies that executable registry and CTest both match
+  # the independent mandatory inventory.
+  foreach(case_name IN ITEMS
+      cpu_arithmetic_ram
+      cpu_register_banks
+      cpu_register_stack_psw
+      cpu_memory_ports
+      cpu_movx_external_data
+      cpu_page_bank
+      cpu_opcode_coverage
+      cpu_unsupported_repeat
+      interrupt_entry_return
+      cpu_partition_boundaries
+      cpu_warm_reset
+      counter_overflow
+      timer_prescale
+      interrupt_priority_lockout)
+    add_test(NAME "${case_name}" COMMAND oddytwo_cpu_tests "${case_name}")
+    set_tests_properties("${case_name}" PROPERTIES TIMEOUT 5)
+  endforeach()
+  add_test(NAME fixture_rebuild_digest COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_TEST_MODE=fixture_rebuild_digest"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DFIXTURE_TEST_EXECUTABLE=$<TARGET_FILE:oddytwo_fixture>"
+    "-DFIXTURE_PRIMARY_DIR=${ODDYTWO_FIXTURE_DIR}"
+    "-DFIXTURE_REBUILT_DIR=${ODDYTWO_FIXTURE_REBUILT_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
+  add_test(NAME fixture_extent_listing COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_TEST_MODE=fixture_extent_listing"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DFIXTURE_TEST_EXECUTABLE=$<TARGET_FILE:oddytwo_fixture>"
+    "-DFIXTURE_EMITTER_EXECUTABLE=$<TARGET_FILE:oddytwo_emit_diagnostic>"
+    "-DFIXTURE_PRIMARY_DIR=${ODDYTWO_FIXTURE_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
+  set_tests_properties(fixture_rebuild_digest fixture_extent_listing PROPERTIES TIMEOUT 5)
+  add_test(NAME installed_consumer_smoke COMMAND "${CMAKE_COMMAND}"
+    "-DFIXTURE_TEST_MODE=installed_consumer_smoke"
+    "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
+  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
+endif()
+
+if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
+  foreach(target IN ITEMS
+      oddytwo
+      oddytwo_emit_diagnostic
+      oddytwo_tracer
+      oddytwo_api_tests
+      oddytwo_av_tests
+      oddytwo_cpu_tests
+      oddytwo_fixture)
+    if(TARGET "${target}")
+      target_compile_options("${target}" PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+      if(NOT target STREQUAL "oddytwo")
+        target_link_options("${target}" PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
+  endforeach()
+endif()
+
+install(TARGETS oddytwo EXPORT OddyTwoTargets
+  ARCHIVE DESTINATION lib
+  LIBRARY DESTINATION lib
+  RUNTIME DESTINATION bin
+)
+install(FILES include/oddytwo/machine.h DESTINATION include/oddytwo)
+install(EXPORT OddyTwoTargets
+  FILE OddyTwoTargets.cmake
+  NAMESPACE OddyTwo::
+  DESTINATION lib/cmake/OddyTwo
+)
+
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/OddyTwoConfig.cmake" [=[
+include("${CMAKE_CURRENT_LIST_DIR}/OddyTwoTargets.cmake")
+]=])
+write_basic_package_version_file(
+  "${CMAKE_CURRENT_BINARY_DIR}/OddyTwoConfigVersion.cmake"
+  VERSION "${PROJECT_VERSION}"
+  COMPATIBILITY SameMajorVersion
+)
+install(FILES
+  "${CMAKE_CURRENT_BINARY_DIR}/OddyTwoConfig.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/OddyTwoConfigVersion.cmake"
+  DESTINATION lib/cmake/OddyTwo
+)

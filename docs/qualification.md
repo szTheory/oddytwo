@@ -1,0 +1,132 @@
+# Local route qualification
+
+Developers can use one headless command to reproduce the installed synthetic
+route and inspect what the result establishes. Run it from the repository root:
+
+```sh
+cmake -P tools/qualify.cmake
+```
+
+The defaults use the repository containing the script, `build/qualification`,
+and `SANITIZERS=ON`. The workflow configuration uses this same command. It
+serializes work on the selected output root and runs the ordinary lane followed
+by the requested sanitizer lane. Use `SANITIZERS=OFF` for an explicitly
+ordinary-only run:
+
+```sh
+cmake -DSANITIZERS=OFF -P tools/qualify.cmake
+```
+
+Set `SOURCE_DIR` and `QUALIFY_DIR` with CMake `-D` options when another local
+checkout or output root is needed. Do not run another check against a shared
+output root at the same time. The per-configuration checker remains the proof
+spine for one lane; the qualifier calls it once for each selected lane.
+
+For focused review of the current reports and disposable evidence controls,
+use:
+
+```sh
+cmake -DQUALIFY_MODE=contracts -P tools/qualify.cmake
+```
+
+Contracts mode needs a current completed report and its lane reports. It does
+not configure, build, install, or run the positive route, and it verifies that
+the published report bytes remain unchanged. A contracts-only result is not a
+new route qualification.
+
+## What a passing report means
+
+The ordinary and supported instrumented configurations each compare the
+independently authored 49-case requirement against the C registries, CTest
+discovery, and parsed JUnit execution records. Every required case must execute
+once; missing, duplicate, disabled, skipped, or failed records are rejected.
+CTest's JUnit output is available at the declared CMake 3.21 minimum. The
+checker does not depend on the later `--no-tests=error` option; it keeps its
+own exact discovery and execution checks. See the [CTest 3.21 manual](https://cmake.org/cmake/help/v3.21/manual/ctest.1.html).
+
+Each lane also retains the eight inherited behavior controls, seven separate
+installed-package outcomes, and seven installed-consumer proof markers. Added
+controls exercise a real subprocess timeout, guest work-budget exhaustion,
+an unsupported-opcode guest stop, and missing, empty, or skipped execution
+records through the same classifier and parser used by the positive lane.
+No-op, unrelated-error, and unexpected-success counterexamples are rejected.
+Disposable report mutations go through the same validator used for genuine
+lane aggregation. Timeout results are classified separately from numeric
+process exits as specified by CMake's [`execute_process`](https://cmake.org/cmake/help/v3.21/command/execute_process.html).
+
+The local JSON report uses schema `oddytwo-route-qualification-v1` and is written
+to `build/qualification/qualification-report.json` only after all selected
+evidence and lifecycle controls pass. It binds the source base revision to a
+separate digest over the sorted working-tree inputs, including uncommitted or
+untracked source files. The base revision alone is not an exact source claim.
+Each lane records its actual toolchain, exact execution inventory, route and
+fixture metadata, and its own relocated installed-library digest. Ordinary
+benchmark evidence is tied to the ordinary artifact; the instrumented artifact
+has its own digest and semantic result. The report contains no absolute or
+private workspace paths.
+
+An owned run removes a stale final success after acquiring the output lock. A
+candidate is validated before the parent adds its own timing and atomically
+publishes the final report. Disposable interruption and lock-contention
+controls verify that a timeout removes seeded stale success and a contending
+caller leaves owner evidence untouched. The outer worker and lane spans are
+reported separately from nested configure/build/install/CTest/consumer stages.
+Parent candidate validation and its four path-mutation controls, final JSON augmentation, rename, and console output are outside the worker span. The parent projects the whole candidate through explicit field allowlists and compares embedded lanes to their validated evidence before publication.
+
+## Observed local run
+
+An observed review-correction run used AppleClang 21.0.0.21000101, CMake4.4.3,
+Unix Makefiles, Release, Darwin25.6.0 and arm64. ASan/UBSan support and semantic
+execution were confirmed. The declared CMake3.21 minimum, GCC and other host
+backends remain unexecuted. These measurements use reused local build trees and
+uncontrolled shared-host load; they are descriptive, not a speed threshold.
+
+| Scope | Ordinary | ASan/UBSan |
+|---|---:|---:|
+| Full lane span | 4.971 s | 10.819 s |
+| Configure | 0.115 s | 0.117 s |
+| Build | 0.237 s | 0.235 s |
+| Install | 0.019 s | 0.019 s |
+| CTest stage | 4.108 s | 7.750 s |
+| Installed consumer, nested inside CTest | 3.922 s | 4.478 s |
+
+The serial worker span was 24.407 seconds. Final report
+augmentation, rename and console emission are outside that interval. Nested
+consumer stages are already inside CTest; do not add them again. The two lane
+binaries have distinct independently checked digests. No provider is rebuilt by
+the disposable report controls.
+
+The ordinary benchmark replays one warmup and three measured23933-tick trials
+in128-tick chunks, preserving independent guest/A/V literals and semantic
+repeatability. Its median advance throughput was 10,369,584 guest
+ticks/second, median call latency 12,000 nanoseconds and nearest-rank
+p95 latency 17,000 nanoseconds. Process peak RSS was
+6,569,984 bytes and caller output buffers totaled 1,425,184 bytes;
+these are separate categories, not additive core storage. Opaque machine storage
+was not measured. Sorted bounded latency samples are retained so min/median/p95/max
+can be independently checked; throughput summaries are recomputed from trial
+values. Lane benchmark evidence must match the actual consumer record. The
+instrumented lane provides semantic proof with no numeric performance claim.
+
+## Accuracy, host, and rights limits
+
+The fixture is an authored synthetic NTSC/8244 route. Its expected instruction
+and cycle behavior uses Intel's [MCS-48 Family User's Manual](https://bitsavers.trailing-edge.com/components/intel/8048/9800270D_MCS-48_Family_Users_Manual_Jul78.pdf); other selected display and input conventions are documented with their sources in the [fixture record](diagnostic-fixture.md). These sources support the named diagnostic model, not original-board equivalence.
+
+This run did not perform differential comparison against another emulator or
+physical machine. It does not qualify stock firmware, character ROMs, voice
+data, retail software, complete console compatibility, or real-time behavior.
+The source-read denial backend observed here is Darwin `sandbox-exec`, which is
+deprecated on macOS; no equivalent isolation on another host is claimed. The
+authored diagnostic source is Apache-2.0. The generated images are for local
+and CI tests and are excluded from release assets. The
+qualification command runs headlessly. It provisions no service, uploads
+no report, and grants no publication authority.
+
+Report-integrity corrections compare declared inputs with current source bytes,
+require the one canonical case set, and bind fixtures to actual manifests and
+bytes. Public lane objects are projected through an explicit nested allowlist;
+unknown fields and private filesystem locators are rejected. Worker entry requires
+a live lock-owning parent, a one-use run handoff and an exclusive worker lock.
+Direct workers cannot remove or rewrite parent reports. Controls cover forged
+metadata, summaries and ownership as well as interruption and contention.

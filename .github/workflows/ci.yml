@@ -1,0 +1,78 @@
+name: CI and prerelease
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*-alpha.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux x86-64
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check public history
+        run: tools/check-public-tree.sh --history HEAD
+      - name: Build and test
+        run: |
+          cmake -S . -B build/ci -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/ci --parallel
+          ctest --test-dir build/ci --output-on-failure --no-tests=error -E '^installed_consumer_smoke$'
+      - name: Package tested native library
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: tools/package-native.sh build/ci dist "$VERSION"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
+        with:
+          name: linux-x86_64-native
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: macOS full qualification
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Qualify diagnostic route
+        run: cmake -P tools/qualify.cmake
+
+  release:
+    name: Publish native prerelease
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [linux, macos]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-x86_64-native
+          path: dist
+      - name: Publish
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$VERSION" --verify-tag --prerelease --latest=false \
+            --title "OddyTwo $VERSION" \
+            --notes "Linux x86-64 native development kit for the synthetic NTSC diagnostic. Includes the static library, headers and CMake package. RetroArch and ES-DE require a separate libretro core. Generated diagnostic images and firmware are excluded." \
+            "oddytwo-$VERSION-linux-x86_64-native.tar.gz" SHA256SUMS

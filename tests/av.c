@@ -1,0 +1,1470 @@
+#include "oddytwo/machine.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const uint8_t shim_image[ODDYTWO_SHIM_BYTES] = {0x84u, 0x00u};
+static const uint8_t boot_cartridge[ODDYTWO_CARTRIDGE_BYTES] = {
+    0xB8u, 0x20u, 0x23u, 0x5Au, 0xA0u, 0x84u, 0x07u
+};
+
+typedef struct av_guest_program {
+    uint8_t bytes[512];
+    size_t count;
+    uint64_t cycles;
+    int overflow;
+} av_guest_program;
+
+static void emit_one(av_guest_program *program, uint8_t opcode, uint8_t cycles)
+{
+    if (program->count == sizeof(program->bytes)) {
+        program->overflow = 1;
+        return;
+    }
+    program->bytes[program->count++] = opcode;
+    program->cycles += cycles;
+}
+
+static void emit_immediate(av_guest_program *program, uint8_t opcode,
+                           uint8_t immediate, uint8_t cycles)
+{
+    if (program->count + 2u > sizeof(program->bytes)) {
+        program->overflow = 1;
+        return;
+    }
+    program->bytes[program->count++] = opcode;
+    program->bytes[program->count++] = immediate;
+    program->cycles += cycles;
+}
+
+static void set_p1(av_guest_program *program, uint8_t value)
+{
+    emit_immediate(program, 0x23u, value, 2u);
+    emit_one(program, 0x39u, 2u);
+}
+
+static void write_vdc(av_guest_program *program, uint8_t address, uint8_t value)
+{
+    emit_immediate(program, 0x23u, value, 2u);
+    emit_immediate(program, 0xB8u, address, 2u);
+    emit_one(program, 0x90u, 2u);
+}
+
+static int expect(const char *case_name, int condition, const char *message)
+{
+    if (condition) return 1;
+    fprintf(stderr, "%s: %s\n", case_name, message);
+    return 0;
+}
+
+static int expect_pixel(const char *case_name, const uint8_t *pixels,
+                        size_t x, size_t y, uint8_t expected)
+{
+    size_t index = y * ODDYTWO_VIDEO_STRIDE_BYTES + x;
+    if (pixels[index] == expected) return 1;
+    fprintf(stderr, "%s: literal_pixel_mismatch x=%zu y=%zu expected=%02Xh actual=%02Xh\n",
+            case_name, x, y, (unsigned)expected, (unsigned)pixels[index]);
+    return 0;
+}
+
+static int case_guest_av_tracer(const char *control)
+{
+    const char *case_name = "guest_av_tracer";
+    static const uint8_t shape[8] = {
+        0x81u, 0x42u, 0x24u, 0x18u, 0x24u, 0x42u, 0x81u, 0xFFu
+    };
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+
+    /* Asymmetric circular pattern; A9 is observed LSB first. */
+    write_vdc(&program, 0xA7u, 0x01u);
+    write_vdc(&program, 0xA8u, 0x02u);
+    write_vdc(&program, 0xA9u, 0x03u);
+    write_vdc(&program, 0xAAu, 0xAFu);
+
+    write_vdc(&program, 0xA0u, 0x20u);
+    write_vdc(&program, 0xA3u, 0x00u);
+    write_vdc(&program, 0x00u, 12u);
+    write_vdc(&program, 0x01u, 0u);
+    write_vdc(&program, 0x02u, 0x08u);
+    for (size_t row = 0u; row < sizeof(shape); ++row) {
+        write_vdc(&program, (uint8_t)(0x80u + row), shape[row]);
+    }
+
+    /* The guest leaves an independent readiness marker in its CPU RAM. */
+    emit_immediate(&program, 0x23u, 0x5Au, 2u);
+    emit_immediate(&program, 0xB8u, 0x20u, 2u);
+    emit_one(&program, 0xA0u, 1u);
+    if (program.overflow != 0 || program.count + 2u > sizeof(program.bytes)) {
+        fprintf(stderr, "%s: guest_program_overflow\n", case_name);
+        return 1;
+    }
+    size_t loop_offset = 7u + program.count;
+    program.bytes[program.count++] = 0x04u;
+    program.bytes[program.count++] = (uint8_t)loop_offset;
+    program.cycles += 2u;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    memcpy(cartridge, boot_cartridge, sizeof(cartridge));
+    memcpy(&cartridge[7u], program.bytes, program.count);
+    oddytwo_machine_config config;
+    memset(&config, 0, sizeof(config));
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    config.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    config.shim.data = shim_image;
+    config.shim.size = sizeof(shim_image);
+    config.cartridge.data = cartridge;
+    config.cartridge.size = sizeof(cartridge);
+    static const uint8_t shim_label[] = "synthetic reset shim";
+    static const uint8_t cartridge_label[] = "literal A/V guest";
+    config.shim_label = shim_label;
+    config.shim_label_size = sizeof(shim_label) - 1u;
+    config.cartridge_label = cartridge_label;
+    config.cartridge_label_size = sizeof(cartridge_label) - 1u;
+
+    oddytwo_machine *machine = NULL;
+    oddytwo_status status = oddytwo_machine_create(&config, &machine);
+    if (!expect(case_name, status == ODDYTWO_STATUS_OK && machine != NULL,
+                "valid original guest route must create")) {
+        oddytwo_machine_destroy(machine);
+        return 1;
+    }
+
+    oddytwo_av_info info;
+    memset(&info, 0xA5, sizeof(info));
+    if (!expect(case_name,
+                oddytwo_machine_get_av_info(machine, &info) == ODDYTWO_STATUS_OK &&
+                    info.width == 360u && info.height == 243u &&
+                    info.stride_bytes == 360u && info.video_frame_bytes == 87480u &&
+                    info.audio_sample_period_ticks == 91u &&
+                    info.tick_rate_numerator == 715909u &&
+                    info.tick_rate_denominator == 2u,
+                "public metadata must name the fixed source-model geometry and cadence")) {
+        oddytwo_machine_destroy(machine);
+        return 1;
+    }
+
+    oddytwo_audio_sample samples[65];
+    size_t sample_count = 0u;
+    uint64_t last_tick = 0u;
+    for (uint64_t target = 91u; target <= 5984u; target += 91u) {
+        oddytwo_run_result run;
+        if (oddytwo_machine_run_until(machine, target, target - last_tick, &run) !=
+                ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            run.guest_ticks != target - last_tick || run.work_units != target - last_tick) {
+            fprintf(stderr, "%s: guest_progress_mismatch target=%llu stop=%u ticks=%llu\n",
+                    case_name, (unsigned long long)target, (unsigned)run.stop_reason,
+                    (unsigned long long)run.guest_ticks);
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        if (control != NULL && strcmp(control, "missing_audio") == 0) {
+            size_t available = 0u;
+            oddytwo_status queued = oddytwo_machine_read_audio(
+                machine, NULL, 0u, &available);
+            if (queued != ODDYTWO_STATUS_OK || available != 1u) {
+                fprintf(stderr,
+                        "%s: control_baseline_audio_unavailable status=%u count=%zu\n",
+                        case_name, (unsigned)queued, available);
+                oddytwo_machine_destroy(machine);
+                return 1;
+            }
+            fprintf(stderr,
+                    "%s: required_audio_missing control=missing_audio\n", case_name);
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        size_t copied = 0u;
+        oddytwo_status audio_status = oddytwo_machine_read_audio(
+            machine, &samples[sample_count], 1u, &copied);
+        if (audio_status != ODDYTWO_STATUS_OK || copied != 1u) {
+            fprintf(stderr, "%s: missing_audio_sample tick=%llu status=%u count=%zu\n",
+                    case_name, (unsigned long long)target, (unsigned)audio_status, copied);
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        ++sample_count;
+        last_tick = target;
+    }
+
+    static const uint64_t expected_ticks[3] = {91u, 182u, 273u};
+    static const int16_t expected_values[3] = {32767, 32767, 0};
+    int valid = expect(case_name, sample_count == 65u,
+                       "all samples through tick 5915 must be drained exactly once");
+    for (size_t index = 0u; index < 3u; ++index) {
+        int16_t expected_value = expected_values[index];
+        if (index == 0u && control != NULL &&
+            strcmp(control, "wrong_sample") == 0) expected_value = 0;
+        if (samples[index].sequence != index + 1u ||
+            samples[index].guest_tick != expected_ticks[index] ||
+            samples[index].value != expected_value) {
+            if (index == 0u && control != NULL &&
+                strcmp(control, "wrong_sample") == 0) {
+                if (samples[index].value != expected_values[index]) {
+                    fprintf(stderr,
+                            "%s: control_baseline_sample_mismatch expected=32767 actual=%d\n",
+                            case_name, (int)samples[index].value);
+                } else {
+                    fprintf(stderr,
+                            "%s: literal_audio_mismatch control=wrong_sample expected=0 actual=%d\n",
+                            case_name, (int)samples[index].value);
+                }
+                oddytwo_machine_destroy(machine);
+                return 1;
+            }
+            fprintf(stderr,
+                    "%s: literal_audio_mismatch index=%zu sequence=%llu tick=%llu value=%d\n",
+                    case_name, index, (unsigned long long)samples[index].sequence,
+                    (unsigned long long)samples[index].guest_tick, (int)samples[index].value);
+            valid = 0;
+        }
+    }
+
+    size_t empty_count = 99u;
+    if (!expect(case_name,
+                oddytwo_machine_read_audio(machine, NULL, 0u, &empty_count) ==
+                    ODDYTWO_STATUS_NO_DATA && empty_count == 0u,
+                "an empty audio queue must differ from a queued silent sample")) {
+        valid = 0;
+    }
+
+    if (last_tick < 5984u) {
+        oddytwo_run_result run;
+        if (oddytwo_machine_run_until(machine, 5984u, 5984u - last_tick, &run) !=
+                ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            run.guest_ticks != 5984u - last_tick) {
+            fprintf(stderr, "%s: first_frame_boundary_mismatch stop=%u ticks=%llu\n",
+                    case_name, (unsigned)run.stop_reason,
+                    (unsigned long long)run.guest_ticks);
+            valid = 0;
+        }
+    }
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (!expect(case_name,
+                oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                    ODDYTWO_STATUS_OK && ram_capacity == sizeof(ram) && ram[0x20u] == 0x5Au,
+                "guest CPU RAM marker must prove guest setup completed")) {
+        valid = 0;
+    }
+
+    if (control != NULL && strcmp(control, "missing_video") == 0) {
+        size_t query_capacity = 0u;
+        oddytwo_video_frame_info query_info = {0};
+        oddytwo_status queued = oddytwo_machine_copy_video(
+            machine, NULL, &query_capacity, &query_info);
+        if (queued != ODDYTWO_STATUS_OK) {
+            fprintf(stderr, "%s: control_baseline_video_unavailable status=%u\n",
+                    case_name, (unsigned)queued);
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        if (query_info.sequence != 1u ||
+            query_info.completion_guest_tick != 5984u) {
+            fprintf(stderr,
+                    "%s: control_baseline_video_unavailable status=%u sequence=%llu tick=%llu\n",
+                    case_name, (unsigned)queued,
+                    (unsigned long long)query_info.sequence,
+                    (unsigned long long)query_info.completion_guest_tick);
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        fprintf(stderr, "%s: required_video_missing control=missing_video\n", case_name);
+        oddytwo_machine_destroy(machine);
+        return 1;
+    }
+
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES] = {0};
+    memset(pixels, 0xCC, sizeof(pixels));
+    oddytwo_video_frame_info frame = {0};
+    size_t pixel_capacity = sizeof(pixels);
+    if (!expect(case_name,
+                oddytwo_machine_copy_video(machine, pixels, &pixel_capacity, &frame) ==
+                    ODDYTWO_STATUS_OK && pixel_capacity == sizeof(pixels) &&
+                    frame.sequence == 1u && frame.completion_guest_tick == 5984u,
+                "first completed surface must be available at tick 5984")) {
+        valid = 0;
+    }
+    valid &= expect_pixel(case_name, pixels, 0u, 0u, 0x00u);
+    if (control != NULL && strcmp(control, "wrong_pixel") == 0) {
+        uint8_t actual = pixels[12u * ODDYTWO_VIDEO_STRIDE_BYTES + 10u];
+        if (actual != 0x09u) {
+            fprintf(stderr,
+                    "%s: control_baseline_pixel_mismatch expected=09h actual=%02Xh\n",
+                    case_name, (unsigned)actual);
+        } else {
+            fprintf(stderr,
+                    "%s: literal_pixel_mismatch control=wrong_pixel expected=0Ah actual=%02Xh\n",
+                    case_name, (unsigned)actual);
+        }
+        oddytwo_machine_destroy(machine);
+        return 1;
+    }
+    valid &= expect_pixel(case_name, pixels, 10u, 12u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 11u, 12u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 12u, 12u, 0x00u);
+    valid &= expect_pixel(case_name, pixels, 24u, 12u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 12u, 14u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 10u, 26u, 0x09u);
+
+    /* Drain later frames while allowing the independently bounded audio FIFO to fill. */
+    static const uint64_t later_frame_ticks[3] = {11967u, 17950u, 23933u};
+    for (size_t index = 0u; index < 3u; ++index) {
+        oddytwo_run_result run;
+        uint64_t current_tick = later_frame_ticks[index] -
+                                (index == 0u ? 5984u : later_frame_ticks[index - 1u]);
+        if (oddytwo_machine_run_until(machine, later_frame_ticks[index], current_tick,
+                                      &run) != ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            run.guest_ticks != current_tick) {
+            fprintf(stderr, "%s: bounded_frame_progress_mismatch target=%llu stop=%u\n",
+                    case_name, (unsigned long long)later_frame_ticks[index],
+                    (unsigned)run.stop_reason);
+            valid = 0;
+            break;
+        }
+        pixel_capacity = sizeof(pixels);
+        if (oddytwo_machine_copy_video(machine, pixels, &pixel_capacity, &frame) !=
+                ODDYTWO_STATUS_OK ||
+            frame.sequence != index + 2u ||
+            frame.completion_guest_tick != later_frame_ticks[index]) {
+            fprintf(stderr, "%s: later_frame_identity_mismatch target=%llu\n",
+                    case_name, (unsigned long long)later_frame_ticks[index]);
+            valid = 0;
+            break;
+        }
+    }
+
+    oddytwo_run_result pressure_run;
+    if (oddytwo_machine_run_until(machine, 29920u, 5987u, &pressure_run) !=
+            ODDYTWO_STATUS_OK ||
+        pressure_run.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE ||
+        pressure_run.guest_ticks != 5368u || pressure_run.work_units != 5368u) {
+        fprintf(stderr,
+                "%s: audio_pressure_boundary_mismatch stop=%u ticks=%llu work=%llu\n",
+                case_name, (unsigned)pressure_run.stop_reason,
+                (unsigned long long)pressure_run.guest_ticks,
+                (unsigned long long)pressure_run.work_units);
+        valid = 0;
+    }
+    oddytwo_audio_sample pressure_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t pressure_count = 0u;
+    if (oddytwo_machine_read_audio(machine, pressure_audio,
+                                   ODDYTWO_AUDIO_QUEUE_CAPACITY, &pressure_count) !=
+            ODDYTWO_STATUS_OK ||
+        pressure_count != ODDYTWO_AUDIO_QUEUE_CAPACITY ||
+        pressure_audio[0].sequence != 66u || pressure_audio[0].guest_tick != 6006u ||
+        pressure_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY - 1u].sequence != 321u ||
+        pressure_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY - 1u].guest_tick != 29211u) {
+        fprintf(stderr, "%s: full_audio_fifo_not_lossless count=%zu\n",
+                case_name, pressure_count);
+        valid = 0;
+    }
+
+    oddytwo_machine_destroy(machine);
+    return valid ? 0 : 1;
+}
+
+static void emit_delay(av_guest_program *program, uint32_t cycles)
+{
+    uint32_t best_cycles = 0u;
+    uint16_t best_outer = 0u;
+    uint16_t best_inner = 0u;
+    for (uint16_t outer = 1u; outer <= 255u; ++outer) {
+        for (uint16_t inner = 1u; inner <= 255u; ++inner) {
+            uint32_t candidate = 2u + (uint32_t)outer * (4u + 3u * inner);
+            if (candidate <= cycles && candidate > best_cycles) {
+                best_cycles = candidate;
+                best_outer = outer;
+                best_inner = inner;
+            }
+        }
+    }
+    if (best_cycles != 0u) {
+        uint8_t outer_target = (uint8_t)(7u + program->count + 2u);
+        uint8_t inner_target = (uint8_t)(7u + program->count + 4u);
+        emit_immediate(program, 0xBEu, (uint8_t)best_outer, 2u);
+        emit_immediate(program, 0xBFu, (uint8_t)best_inner, 2u);
+        emit_one(program, 0x00u, 1u);
+        emit_immediate(program, 0xEFu, inner_target, 2u);
+        emit_immediate(program, 0xEEu, outer_target, 2u);
+        cycles -= best_cycles;
+    }
+    while (cycles-- != 0u) emit_one(program, 0x00u, 1u);
+}
+
+static int create_guest_machine_with_shim(av_guest_program *program,
+                                          const uint8_t *shim,
+                                          oddytwo_machine **out_machine)
+{
+    if (program->overflow != 0 || program->count + 2u > sizeof(program->bytes)) {
+        return 0;
+    }
+    size_t loop_address = 7u + program->count;
+    program->bytes[program->count++] = 0x84u;
+    program->bytes[program->count++] = (uint8_t)loop_address;
+    program->cycles += 2u;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    memcpy(cartridge, boot_cartridge, sizeof(cartridge));
+    memcpy(&cartridge[7u], program->bytes, program->count);
+    oddytwo_machine_config config;
+    memset(&config, 0, sizeof(config));
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    config.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    config.shim.data = shim != NULL ? shim : shim_image;
+    config.shim.size = sizeof(shim_image);
+    config.cartridge.data = cartridge;
+    config.cartridge.size = sizeof(cartridge);
+    static const uint8_t shim_label[] = "synthetic reset shim";
+    static const uint8_t cartridge_label[] = "literal raster guest";
+    config.shim_label = shim_label;
+    config.shim_label_size = sizeof(shim_label) - 1u;
+    config.cartridge_label = cartridge_label;
+    config.cartridge_label_size = sizeof(cartridge_label) - 1u;
+    return oddytwo_machine_create(&config, out_machine) == ODDYTWO_STATUS_OK &&
+           *out_machine != NULL;
+}
+
+static int create_guest_machine(av_guest_program *program,
+                                oddytwo_machine **out_machine)
+{
+    return create_guest_machine_with_shim(program, NULL, out_machine);
+}
+
+static int run_guest_frame(const char *case_name, av_guest_program *program,
+                           uint8_t *pixels, uint8_t *ram)
+{
+    oddytwo_machine *machine = NULL;
+    if (!create_guest_machine(program, &machine)) {
+        fprintf(stderr, "%s: guest_machine_create_failed\n", case_name);
+        return 0;
+    }
+    oddytwo_run_result run;
+    int valid = oddytwo_machine_run_until(machine, 5984u, 5984u, &run) ==
+                    ODDYTWO_STATUS_OK &&
+                run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                run.guest_ticks == 5984u && run.work_units == 5984u;
+    if (!valid) {
+        fprintf(stderr, "%s: guest_progress_mismatch tick=%llu stop=%u\n",
+                case_name, (unsigned long long)run.guest_ticks,
+                (unsigned)run.stop_reason);
+    }
+    size_t ram_capacity = ODDYTWO_RAM_BYTES;
+    valid &= oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                 ODDYTWO_STATUS_OK &&
+             ram_capacity == ODDYTWO_RAM_BYTES;
+    size_t pixel_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+    oddytwo_video_frame_info frame = {0};
+    memset(&frame, 0, sizeof(frame));
+    valid &= oddytwo_machine_copy_video(machine, pixels, &pixel_capacity, &frame) ==
+                 ODDYTWO_STATUS_OK &&
+             pixel_capacity == ODDYTWO_VIDEO_FRAME_BYTES &&
+             frame.sequence == 1u && frame.completion_guest_tick == 5984u;
+    if (!valid) fprintf(stderr, "%s: frame_or_guest_observation_missing\n", case_name);
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static void read_vdc_to_ram(av_guest_program *program, uint8_t address,
+                            uint8_t destination)
+{
+    emit_immediate(program, 0xB8u, address, 2u);
+    emit_one(program, 0x80u, 2u);
+    emit_immediate(program, 0xB8u, destination, 2u);
+    emit_one(program, 0xA0u, 1u);
+}
+
+static void delay_to_register_read(av_guest_program *program, uint64_t read_tick)
+{
+    uint64_t current_read = 9u + program->cycles + 2u;
+    if (current_read > read_tick) {
+        program->overflow = 1;
+        return;
+    }
+    emit_delay(program, (uint32_t)(read_tick - current_read));
+}
+
+static void delay_to_register_write(av_guest_program *program, uint64_t write_tick,
+                                    uint8_t address, uint8_t value)
+{
+    uint64_t current_write = 9u + program->cycles + 4u;
+    if (current_write > write_tick) {
+        program->overflow = 1;
+        return;
+    }
+    emit_delay(program, (uint32_t)(write_tick - current_write));
+    write_vdc(program, address, value);
+}
+
+static int run_guest_until(const char *case_name, av_guest_program *program,
+                           uint64_t target, uint8_t *ram)
+{
+    oddytwo_machine *machine = NULL;
+    if (!create_guest_machine(program, &machine)) {
+        fprintf(stderr, "%s: guest_machine_create_failed\n", case_name);
+        return 0;
+    }
+    oddytwo_run_result run;
+    uint64_t finish = target + 32u;
+    int valid = oddytwo_machine_run_until(machine, finish, finish, &run) ==
+                    ODDYTWO_STATUS_OK &&
+                run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                run.guest_ticks == finish;
+    size_t ram_capacity = ODDYTWO_RAM_BYTES;
+    valid &= oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                 ODDYTWO_STATUS_OK &&
+             ram_capacity == ODDYTWO_RAM_BYTES;
+    if (!valid) {
+        fprintf(stderr, "%s: guest_timeline_mismatch target=%llu tick=%llu stop=%u\n",
+                case_name, (unsigned long long)finish,
+                (unsigned long long)run.guest_ticks, (unsigned)run.stop_reason);
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static void write_sprite(av_guest_program *program, uint8_t index,
+                         uint8_t y, uint8_t x, uint8_t attributes,
+                         const uint8_t shape[8])
+{
+    uint8_t base = (uint8_t)(index * 4u);
+    write_vdc(program, base, y);
+    write_vdc(program, (uint8_t)(base + 1u), x);
+    write_vdc(program, (uint8_t)(base + 2u), attributes);
+    for (uint8_t row = 0u; row < 8u; ++row) {
+        write_vdc(program, (uint8_t)(0x80u + index * 8u + row), shape[row]);
+    }
+}
+
+static int case_guest_raster_grid(void)
+{
+    const char *case_name = "guest_raster_grid";
+    static const uint8_t sprite0[8] = {0x80u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t sprite1[8] = {0xC0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t sprite2[8] = {0x80u, 0x80u, 0u, 0u, 0u, 0u, 0u, 0u};
+    static const uint8_t sprite3[8] = {0xFFu, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA3u, 0x69u);
+    write_vdc(&program, 0xA0u, 0x68u);
+    write_sprite(&program, 0u, 40u, 0u, 0x08u, sprite0);
+    write_sprite(&program, 1u, 40u, 0u, 0x14u, sprite1);
+    write_sprite(&program, 2u, 40u, 30u, 0x23u, sprite2);
+    write_sprite(&program, 3u, 40u, 170u, 0x08u, sprite3);
+    write_vdc(&program, 0xC0u, 0x01u);
+    write_vdc(&program, 0xD0u, 0x01u);
+    write_vdc(&program, 0xE0u, 0x01u);
+    write_vdc(&program, 0xE1u, 0x02u);
+    if (program.cycles + 7u >= 819u) {
+        fprintf(stderr, "%s: setup_exceeds_scan_transition\n", case_name);
+        return 1;
+    }
+    emit_delay(&program, (uint32_t)(819u - 9u - program.cycles));
+    write_vdc(&program, 0xA0u, 0xE8u);
+
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES] = {0};
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    int valid = run_guest_frame(case_name, &program, pixels, ram);
+    valid &= expect_pixel(case_name, pixels, 0u, 0u, 0x00u);
+    valid &= expect_pixel(case_name, pixels, 0u, 30u, 0x05u);
+    valid &= expect_pixel(case_name, pixels, 10u, 40u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 12u, 40u, 0x0Au);
+    valid &= expect_pixel(case_name, pixels, 12u, 43u, 0x0Au);
+    valid &= expect_pixel(case_name, pixels, 12u, 44u, 0x05u);
+    valid &= expect_pixel(case_name, pixels, 70u, 40u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 70u, 41u, 0x05u);
+    valid &= expect_pixel(case_name, pixels, 71u, 41u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 350u, 40u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 359u, 40u, 0x09u);
+    valid &= expect_pixel(case_name, pixels, 26u, 24u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 61u, 24u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 62u, 24u, 0x05u);
+    valid &= expect_pixel(case_name, pixels, 314u, 24u, 0x0Cu); /* Dot cell, not D0. */
+    valid &= expect_pixel(case_name, pixels, 26u, 47u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 26u, 48u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 30u, 30u, 0x05u);
+    valid &= expect_pixel(case_name, pixels, 90u, 48u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 58u, 50u, 0x0Cu);
+    valid &= expect_pixel(case_name, pixels, 70u, 50u, 0x0Cu);
+
+    /* Intel column-addressed C/D RAM, isolated from dots, sprites and verticals.
+       C1=02: column1,row1; C2=0A: column2,rows1/3; Dn=1: row8.
+       Each bar begins at26+32*column, spans36 dots, and has height3. */
+    av_guest_program isolated;
+    memset(&isolated, 0, sizeof(isolated));
+    set_p1(&isolated, 0xB7u);
+    write_vdc(&isolated, 0xA3u, 0x61u); /* Red background, bright blue grid. */
+    write_vdc(&isolated, 0xA0u, 0x08u); /* Grid enabled, foreground disabled. */
+    write_vdc(&isolated, 0xC1u, 0x02u);
+    write_vdc(&isolated, 0xC2u, 0x0Au);
+    write_vdc(&isolated, 0xD0u, 0x01u);
+    write_vdc(&isolated, 0xD4u, 0x01u);
+    write_vdc(&isolated, 0xD8u, 0x01u);
+    if (!run_guest_frame(case_name, &isolated, pixels, ram)) return 1;
+    static const struct { uint16_t x, y; uint8_t color; } grid_vectors[] = {
+        {57u,48u,1u}, {58u,48u,12u}, {89u,48u,12u},
+        {90u,48u,12u}, {93u,48u,12u}, {94u,48u,12u},
+        {125u,48u,12u}, {126u,48u,1u}, {90u,72u,1u},
+        {90u,96u,12u}, {125u,98u,12u}, {90u,99u,1u},
+        {26u,216u,12u}, {61u,218u,12u}, {62u,216u,1u},
+        {153u,216u,1u}, {154u,216u,12u}, {189u,216u,12u},
+        {190u,216u,1u}, {282u,216u,12u}, {317u,218u,12u},
+        {318u,216u,1u}, {314u,24u,1u}, {314u,120u,1u}
+    };
+    for (size_t i = 0u; i < sizeof(grid_vectors)/sizeof(grid_vectors[0]); ++i) {
+        valid &= expect_pixel(case_name, pixels, grid_vectors[i].x,
+                              grid_vectors[i].y, grid_vectors[i].color);
+    }
+    return valid ? 0 : 1;
+}
+
+static int probe_register(const char *case_name, uint8_t address,
+                          uint64_t read_tick, uint8_t *value)
+{
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    delay_to_register_read(&program, read_tick);
+    read_vdc_to_ram(&program, address, 0x20u);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    if (program.overflow != 0 || !run_guest_until(case_name, &program, read_tick, ram)) {
+        return 0;
+    }
+    *value = ram[0x20u];
+    return 1;
+}
+
+static int case_guest_raster_status(void)
+{
+    const char *case_name = "guest_raster_status";
+    static const struct {
+        uint64_t tick;
+        uint8_t expected;
+    } status_vectors[] = {
+        {33u, 0x02u}, /* dot 205: outside H-status */
+        {34u, 0x03u}, /* dot 225: H-status begins */
+        {41u, 0x03u}, /* dot 365: immediately before HBlank */
+        {42u, 0x03u}, /* dot 385: inside HBlank */
+        {43u, 0x03u}, /* dot 405: inside H-status and HBlank */
+        {44u, 0x02u}, /* dot 425: H-status ended; HBlank remains active */
+        {5523u, 0x03u}, /* line 242, dot 350: H-status, before VBlank */
+        {5524u, 0x0Bu}, /* line 242, dot 370: H-status and VBlank active */
+        {5983u, 0x0Au}, /* last source-frame tick remains in VBlank */
+        {5984u, 0x02u}  /* frame wrap has cleared VBlank */
+    };
+    int valid = 1;
+    for (size_t index = 0u; index < sizeof(status_vectors) / sizeof(status_vectors[0]);
+         ++index) {
+        uint8_t value = 0u;
+        if (!probe_register(case_name, 0xA1u, status_vectors[index].tick, &value)) {
+            return 1;
+        }
+        if (value != status_vectors[index].expected) {
+            fprintf(stderr,
+                    "%s: literal_status_mismatch tick=%llu expected=%02Xh actual=%02Xh\n",
+                    case_name, (unsigned long long)status_vectors[index].tick,
+                    (unsigned)status_vectors[index].expected, (unsigned)value);
+            valid = 0;
+        }
+    }
+    uint8_t beam_x_value = 0u;
+    if (!probe_register(case_name, 0xA5u, 44u, &beam_x_value)) return 1;
+    valid &= expect(case_name, beam_x_value == 212u,
+                    "A5 must expose beamX=floor(425/2) inside HBlank");
+    static const struct {
+        uint64_t tick;
+        uint8_t beam_x;
+        uint8_t beam_y;
+    } beam_edges[] = {
+        {41u, 182u, 1u}, /* line 1, dot 365: HBlank not yet active */
+        {42u, 192u, 1u}, /* line 1, dot 385: inside HBlank */
+        {68u, 225u, 2u}, /* line 2, dot 450 */
+        {69u, 7u, 3u},   /* line 3, dot 15 */
+        {5983u, 225u, 6u}, /* last frame tick: line 262 maps to Y=6 */
+        {5984u, 7u, 0u}    /* frame wrap */
+    };
+    for (size_t index = 0u; index < sizeof(beam_edges) / sizeof(beam_edges[0]);
+         ++index) {
+        uint8_t x = 0u;
+        uint8_t y = 0u;
+        if (!probe_register(case_name, 0xA5u, beam_edges[index].tick, &x) ||
+            !probe_register(case_name, 0xA4u, beam_edges[index].tick, &y)) {
+            return 1;
+        }
+        if (x != beam_edges[index].beam_x || y != beam_edges[index].beam_y) {
+            fprintf(stderr,
+                    "%s: literal_beam_mismatch tick=%llu expected=%u,%u actual=%u,%u\n",
+                    case_name, (unsigned long long)beam_edges[index].tick,
+                    (unsigned)beam_edges[index].beam_x, (unsigned)beam_edges[index].beam_y,
+                    (unsigned)x, (unsigned)y);
+            valid = 0;
+        }
+    }
+
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA0u, 0x22u);
+    delay_to_register_write(&program, 100u, 0xA0u, 0x20u);
+    read_vdc_to_ram(&program, 0xA4u, 0x20u);
+    read_vdc_to_ram(&program, 0xA1u, 0x21u);
+    read_vdc_to_ram(&program, 0xA5u, 0x22u);
+    read_vdc_to_ram(&program, 0xA5u, 0x23u);
+    read_vdc_to_ram(&program, 0xA1u, 0x24u);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    if (program.overflow != 0 || !run_guest_until(case_name, &program, 132u, ram)) {
+        return 1;
+    }
+    valid &= expect(case_name, ram[0x20u] == 4u,
+                    "A4 must retain frozen beamY after a falling position strobe");
+    valid &= expect(case_name, ram[0x21u] == 0x01u,
+                    "A1 snapshot must report H-status and latched position before acknowledgement");
+    valid &= expect(case_name, ram[0x22u] == 90u,
+                    "first A5 read must return the frozen floor(180/2) coordinate");
+    valid &= expect(case_name, ram[0x23u] == 112u,
+                    "A5 read releases the latch so the next read follows beamX at tick 125");
+    valid &= expect(case_name, ram[0x24u] == 0x03u,
+                    "A1 must report follow mode after X-read release without clearing live H-status");
+    return valid ? 0 : 1;
+}
+
+static int collision_probe(const char *case_name, uint8_t class_a,
+                           uint8_t class_b, uint8_t mask,
+                           uint8_t sprite0_y, uint8_t sprite0_x,
+                           uint8_t sprite1_y, uint8_t sprite1_x,
+                           uint8_t expected)
+{
+    static const uint8_t mark[8] = {0x80u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA0u, 0x28u);
+    write_vdc(&program, 0xA2u, mask);
+    if (class_a < 4u) {
+        write_sprite(&program, class_a, sprite0_y, sprite0_x, 0x08u, mark);
+    }
+    if (class_b < 4u && class_b != class_a) {
+        write_sprite(&program, class_b, sprite1_y, sprite1_x, 0x10u, mark);
+    }
+    if (class_a == 4u || class_b == 4u) write_vdc(&program, 0xE0u, 0x01u);
+    if (class_a == 5u || class_b == 5u) write_vdc(&program, 0xC0u, 0x01u);
+
+    delay_to_register_read(&program, 600u);
+    read_vdc_to_ram(&program, 0xA1u, 0x20u);
+    read_vdc_to_ram(&program, 0xA2u, 0x21u);
+    read_vdc_to_ram(&program, 0xA2u, 0x22u);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    if (program.overflow != 0 || !run_guest_until(case_name, &program, 618u, ram)) {
+        return 0;
+    }
+    if (ram[0x20u] != 0x02u || ram[0x21u] != expected || ram[0x22u] != 0u) {
+        fprintf(stderr,
+                "%s: literal_collision_mismatch classes=%u,%u mask=%02Xh expected=%02Xh status=%02Xh first=%02Xh second=%02Xh\n",
+                case_name, (unsigned)class_a, (unsigned)class_b, (unsigned)mask,
+                (unsigned)expected, (unsigned)ram[0x20u], (unsigned)ram[0x21u],
+                (unsigned)ram[0x22u]);
+        return 0;
+    }
+    return 1;
+}
+
+static int case_guest_vdc_collision(void)
+{
+    const char *case_name = "guest_vdc_collision";
+    int valid = 1;
+    for (uint8_t first = 0u; first < 6u; ++first) {
+        for (uint8_t second = (uint8_t)(first + 1u); second < 6u; ++second) {
+            uint8_t coordinates[2] = {8u, 8u};
+            uint8_t ys[2] = {24u, 24u};
+            const uint8_t mask_values[4] = {
+                0u, (uint8_t)(1u << first), (uint8_t)(1u << second),
+                (uint8_t)((1u << first) | (1u << second))
+            };
+            const uint8_t expected_values[4] = {
+                0u, (uint8_t)(1u << second), (uint8_t)(1u << first),
+                (uint8_t)((1u << first) | (1u << second))
+            };
+            for (size_t vector = 0u; vector < 4u; ++vector) {
+                if (!collision_probe(case_name, first, second, mask_values[vector],
+                                     ys[0], coordinates[0], ys[1], coordinates[1],
+                                     expected_values[vector])) {
+                    valid = 0;
+                }
+            }
+        }
+    }
+    if (!collision_probe(case_name, 0u, 0u, 0x01u, 24u, 8u, 24u, 8u, 0u)) {
+        valid = 0;
+    }
+    if (!collision_probe(case_name, 0u, 1u, 0x03u, 24u, 8u, 100u, 8u, 0u)) {
+        valid = 0;
+    }
+    if (!collision_probe(case_name, 0u, 1u, 0x03u, 250u, 250u, 250u, 250u, 0u)) {
+        valid = 0;
+    }
+    return valid ? 0 : 1;
+}
+
+static void setup_audio_guest(av_guest_program *program, uint8_t a7,
+                              uint8_t a8, uint8_t a9, uint8_t control)
+{
+    set_p1(program, 0xB7u);
+    write_vdc(program, 0xA7u, a7);
+    write_vdc(program, 0xA8u, a8);
+    write_vdc(program, 0xA9u, a9);
+    write_vdc(program, 0xAAu, control);
+    emit_immediate(program, 0x23u, 0x5Au, 2u);
+    emit_immediate(program, 0xB8u, 0x20u, 2u);
+    emit_one(program, 0xA0u, 1u);
+}
+
+static int collect_audio_guest(const char *case_name, av_guest_program *program,
+                               uint64_t target, oddytwo_audio_sample *samples,
+                               size_t capacity, size_t *out_count,
+                               uint8_t out_ram[ODDYTWO_RAM_BYTES])
+{
+    oddytwo_machine *machine = NULL;
+    if (!create_guest_machine(program, &machine)) {
+        fprintf(stderr, "%s: guest_machine_create_failed\n", case_name);
+        return 0;
+    }
+    oddytwo_run_result run;
+    int valid = oddytwo_machine_run_until(machine, target, target, &run) ==
+                    ODDYTWO_STATUS_OK &&
+                run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                run.guest_ticks == target && run.work_units == target;
+    if (!valid) {
+        fprintf(stderr, "%s: audio_guest_progress_mismatch target=%llu ticks=%llu stop=%u\n",
+                case_name, (unsigned long long)target,
+                (unsigned long long)run.guest_ticks, (unsigned)run.stop_reason);
+    }
+    *out_count = 0u;
+    oddytwo_status audio_status = oddytwo_machine_read_audio(
+        machine, samples, capacity, out_count);
+    valid &= (audio_status == ODDYTWO_STATUS_OK && *out_count > 0u) ||
+             (audio_status == ODDYTWO_STATUS_NO_DATA && *out_count == 0u);
+    if (out_ram != NULL) {
+        size_t ram_capacity = ODDYTWO_RAM_BYTES;
+        valid &= oddytwo_machine_read_ram(machine, out_ram, &ram_capacity) ==
+                     ODDYTWO_STATUS_OK &&
+                 ram_capacity == ODDYTWO_RAM_BYTES && out_ram[0x20u] == 0x5Au;
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int expect_reload_bits(const char *case_name,
+                               const oddytwo_audio_sample *samples,
+                               size_t count, const char *bits)
+{
+    size_t expected_count = strlen(bits);
+    if (!expect(case_name, count == expected_count, "reload vector sample count")) return 0;
+    for (size_t i = 0u; i < expected_count; ++i) {
+        int16_t expected = bits[i] == '1' ? 32767 : 0;
+        if (samples[i].sequence != i + 1u || samples[i].guest_tick != (i + 1u) * 91u ||
+            samples[i].value != expected) {
+            fprintf(stderr, "%s: reload_literal_mismatch index=%zu expected=%d actual=%d\n",
+                    case_name, i, (int)expected, (int)samples[i].value);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int case_guest_audio_pattern(void)
+{
+    const char *case_name = "guest_audio_pattern";
+    int valid = 1;
+
+    /* Forty-eight literal LSB-first samples prove two full rotations and FIFO drains. */
+    av_guest_program pattern;
+    memset(&pattern, 0, sizeof(pattern));
+    setup_audio_guest(&pattern, 0x01u, 0x02u, 0x03u, 0xAFu);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_guest_machine(&pattern, &machine),
+                "literal sound guest must create")) return 1;
+    static const uint8_t one_bits[24] = {
+        1u, 1u, 0u, 0u, 0u, 0u, 0u, 0u,
+        0u, 1u, 0u, 0u, 0u, 0u, 0u, 0u,
+        1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+    };
+    oddytwo_audio_sample samples[48];
+    size_t copied = 0u;
+    oddytwo_run_result run;
+    if (oddytwo_machine_run_until(machine, 2184u, 2184u, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || run.guest_ticks != 2184u ||
+        oddytwo_machine_read_audio(machine, samples, 24u, &copied) != ODDYTWO_STATUS_OK ||
+        copied != 24u) {
+        valid &= expect(case_name, 0, "first 24 audio samples must be independently drainable");
+    }
+    if (oddytwo_machine_run_until(machine, 4368u, 2184u, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || run.guest_ticks != 2184u ||
+        oddytwo_machine_read_audio(machine, samples + 24u, 24u, &copied) != ODDYTWO_STATUS_OK ||
+        copied != 24u) {
+        valid &= expect(case_name, 0, "second 24 samples must follow the first drained batch");
+    }
+    for (size_t index = 0u; index < 48u; ++index) {
+        size_t bit_index = index % 24u;
+        int16_t expected = one_bits[bit_index] != 0u ? 32767 : 0;
+        if (samples[index].sequence != index + 1u ||
+            samples[index].guest_tick != (index + 1u) * 91u ||
+            samples[index].value != expected) {
+            fprintf(stderr,
+                    "%s: literal_sample_mismatch index=%zu sequence=%llu tick=%llu value=%d expected_tick=%zu expected_value=%d\n",
+                    case_name, index, (unsigned long long)samples[index].sequence,
+                    (unsigned long long)samples[index].guest_tick, (int)samples[index].value,
+                    (index + 1u) * 91u, (int)expected);
+            valid = 0;
+        }
+    }
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (!expect(case_name,
+                oddytwo_machine_read_ram(machine, ram, &ram_capacity) == ODDYTWO_STATUS_OK &&
+                    ram_capacity == sizeof(ram) && ram[0x20u] == 0x5Au,
+                "guest RAM marker must prove tone setup completed")) valid = 0;
+    size_t empty_count = 7u;
+    if (!expect(case_name,
+                oddytwo_machine_read_audio(machine, NULL, 0u, &empty_count) ==
+                        ODDYTWO_STATUS_NO_DATA && empty_count == 0u,
+                "an empty audio queue must remain distinct from valid zero samples")) valid = 0;
+    oddytwo_machine_destroy(machine);
+
+    /* Samples are scheduled at the fixed tick boundary, independent of call partition. */
+    av_guest_program edge;
+    memset(&edge, 0, sizeof(edge));
+    setup_audio_guest(&edge, 0u, 0u, 1u, 0xAFu);
+    if (!expect(case_name, create_guest_machine(&edge, &machine),
+                "sample-edge guest must create")) return 1;
+    size_t edge_count = 99u;
+    if (oddytwo_machine_run_until(machine, 90u, 90u, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || run.guest_ticks != 90u ||
+        oddytwo_machine_read_audio(machine, NULL, 0u, &edge_count) != ODDYTWO_STATUS_NO_DATA ||
+        edge_count != 0u) {
+        valid &= expect(case_name, 0, "tick 90 must precede the first audio record");
+    }
+    if (oddytwo_machine_run_until(machine, 91u, 1u, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || run.guest_ticks != 1u ||
+        oddytwo_machine_read_audio(machine, samples, 1u, &edge_count) != ODDYTWO_STATUS_OK ||
+        edge_count != 1u || samples[0].sequence != 1u || samples[0].guest_tick != 91u ||
+        samples[0].value != 32767) {
+        valid &= expect(case_name, 0, "tick 91 must publish the first audible record");
+    }
+    if (oddytwo_machine_run_until(machine, 92u, 1u, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED || run.guest_ticks != 1u ||
+        oddytwo_machine_read_audio(machine, NULL, 0u, &edge_count) != ODDYTWO_STATUS_NO_DATA ||
+        edge_count != 0u) {
+        valid &= expect(case_name, 0, "tick 92 must not publish a duplicate record");
+    }
+    oddytwo_machine_destroy(machine);
+
+    /* All sixteen levels use exact integer floor normalization. */
+    for (uint8_t volume = 0u; volume < 16u; ++volume) {
+        av_guest_program level;
+        memset(&level, 0, sizeof(level));
+        setup_audio_guest(&level, 0u, 0u, 1u,
+                          (uint8_t)(0xE0u | volume));
+        oddytwo_audio_sample level_sample;
+        size_t level_count = 0u;
+        if (!collect_audio_guest(case_name, &level, 91u, &level_sample, 1u,
+                                 &level_count, NULL) ||
+            level_count != 1u || level_sample.sequence != 1u ||
+            level_sample.guest_tick != 91u ||
+            level_sample.value != (int16_t)(((uint32_t)volume * 32767u) / 15u)) {
+            fprintf(stderr,
+                    "%s: volume_literal_mismatch volume=%u count=%zu tick=%llu value=%d\n",
+                    case_name, (unsigned)volume, level_count,
+                    level_count == 0u ? 0u : (unsigned long long)level_sample.guest_tick,
+                    level_count == 0u ? 0 : (int)level_sample.value);
+            valid = 0;
+        }
+    }
+
+    /* AA bit 5 clear selects low rate: shift at 364, 728, ... */
+    av_guest_program low_rate;
+    memset(&low_rate, 0, sizeof(low_rate));
+    setup_audio_guest(&low_rate, 0u, 0u, 1u, 0x8Fu);
+    if (!expect(case_name, create_guest_machine(&low_rate, &machine),
+                "low-rate guest must create")) return 1;
+    oddytwo_audio_sample low_samples[5];
+    size_t low_count = 0u;
+    static const uint64_t low_ticks[5] = {91u, 182u, 273u, 364u, 455u};
+    if (oddytwo_machine_run_until(machine, 363u, 363u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 363u ||
+        oddytwo_machine_read_audio(machine, low_samples, 5u, &low_count) !=
+            ODDYTWO_STATUS_OK || low_count != 3u) {
+        valid &= expect(case_name, 0, "tick 363 must contain exactly three low-rate records");
+    }
+    for (size_t index = 0u; index < 3u; ++index) {
+        if (low_samples[index].guest_tick != low_ticks[index] ||
+            low_samples[index].value != 0) valid = 0;
+    }
+    if (oddytwo_machine_run_until(machine, 364u, 1u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 1u ||
+        oddytwo_machine_read_audio(machine, low_samples, 1u, &low_count) !=
+            ODDYTWO_STATUS_OK || low_count != 1u || low_samples[0].sequence != 4u ||
+        low_samples[0].guest_tick != 364u || low_samples[0].value != 32767) {
+        valid &= expect(case_name, 0, "fourth low-rate shift must occur at tick 364");
+    }
+    if (oddytwo_machine_run_until(machine, 455u, 91u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 91u ||
+        oddytwo_machine_read_audio(machine, low_samples, 1u, &low_count) !=
+            ODDYTWO_STATUS_OK || low_count != 1u || low_samples[0].sequence != 5u ||
+        low_samples[0].guest_tick != 455u || low_samples[0].value != 32767) {
+        valid &= expect(case_name, 0, "low-rate samples must hold the previous shifted bit");
+    }
+    if (oddytwo_machine_run_until(machine, 456u, 1u, &run) != ODDYTWO_STATUS_OK ||
+        run.guest_ticks != 1u ||
+        oddytwo_machine_read_audio(machine, NULL, 0u, &low_count) != ODDYTWO_STATUS_NO_DATA ||
+        low_count != 0u) {
+        valid &= expect(case_name, 0, "tick 456 must not add a low-rate sample");
+    }
+    oddytwo_machine_destroy(machine);
+
+    /* Rate changes keep the global four-opportunity phase established at tick zero. */
+    av_guest_program rate_switch;
+    memset(&rate_switch, 0, sizeof(rate_switch));
+    setup_audio_guest(&rate_switch, 0u, 0u, 1u, 0xAFu);
+    delay_to_register_write(&rate_switch, 100u, 0xAAu, 0x8Fu);
+    oddytwo_audio_sample switched_samples[5];
+    size_t switched_count = 0u;
+    if (!collect_audio_guest(case_name, &rate_switch, 455u, switched_samples, 5u,
+                             &switched_count, NULL) || switched_count != 5u ||
+        switched_samples[0].guest_tick != 91u || switched_samples[0].value != 32767 ||
+        switched_samples[1].guest_tick != 182u || switched_samples[1].value != 32767 ||
+        switched_samples[2].guest_tick != 273u || switched_samples[2].value != 32767 ||
+        switched_samples[3].guest_tick != 364u || switched_samples[3].value != 0 ||
+        switched_samples[4].guest_tick != 455u || switched_samples[4].value != 0) {
+        valid &= expect(case_name, 0,
+                        "high-to-low switch at tick 100 must shift on global opportunity four at tick 364");
+    }
+
+    /* Disabled shifts continue; bit 6 is ignored when output is re-enabled. */
+    av_guest_program disabled;
+    memset(&disabled, 0, sizeof(disabled));
+    setup_audio_guest(&disabled, 0u, 0u, 0x03u, 0x6Fu);
+    delay_to_register_write(&disabled, 200u, 0xAAu, 0xEFu);
+    oddytwo_audio_sample resumed[3];
+    size_t resumed_count = 0u;
+    if (!collect_audio_guest(case_name, &disabled, 273u, resumed, 3u,
+                             &resumed_count, NULL) || resumed_count != 3u ||
+        resumed[0].guest_tick != 91u || resumed[0].value != 0 ||
+        resumed[1].guest_tick != 182u || resumed[1].value != 0 ||
+        resumed[2].guest_tick != 273u || resumed[2].value != 0) {
+        valid &= expect(case_name, 0,
+                        "disabled tone must shift twice before enable and retain valid zero samples");
+    }
+
+    av_guest_program noise;
+    memset(&noise, 0, sizeof(noise));
+    setup_audio_guest(&noise, 0u, 0u, 1u, 0xBFu);
+    oddytwo_audio_sample muted;
+    size_t muted_count = 0u;
+    if (!collect_audio_guest(case_name, &noise, 91u, &muted, 1u,
+                             &muted_count, NULL) || muted_count != 1u ||
+        muted.guest_tick != 91u || muted.value != 0) {
+        valid &= expect(case_name, 0, "noise mode must emit a valid muted sample");
+    }
+
+    /* Replacing the low byte retains the other two byte latches. */
+    av_guest_program reload;
+    memset(&reload, 0, sizeof(reload));
+    setup_audio_guest(&reload, 0x01u, 0x02u, 0x03u, 0xAFu);
+    delay_to_register_write(&reload, 100u, 0xA9u, 0x00u);
+    oddytwo_audio_sample reload_samples[26];
+    size_t reload_count = 0u;
+    if (!collect_audio_guest(case_name, &reload, 2366u, reload_samples, 26u,
+                             &reload_count, NULL) || reload_count != 26u ||
+        reload_samples[0].guest_tick != 91u || reload_samples[0].value != 32767 ||
+        reload_samples[1].guest_tick != 182u || reload_samples[1].value != 0 ||
+        reload_samples[9].guest_tick != 910u || reload_samples[9].value != 32767 ||
+        reload_samples[16].guest_tick != 1547u || reload_samples[16].value != 32767 ||
+        reload_samples[24].guest_tick != 2275u || reload_samples[24].value != 32767 ||
+        reload_samples[25].guest_tick != 2366u || reload_samples[25].value != 0) {
+        valid &= expect(case_name, 0,
+                        "A9 reload must replace only A9 and retain A8/A7 pattern bits");
+    }
+
+    /* After first rotation: 808101h; replace A9 with00h =>808100h. */
+    valid &= expect_reload_bits(case_name, reload_samples, reload_count,
+                                "10000000010000001000000010");
+    av_guest_program reload_a8;
+    memset(&reload_a8, 0, sizeof(reload_a8));
+    setup_audio_guest(&reload_a8, 0x01u, 0x02u, 0x01u, 0xAFu);
+    delay_to_register_write(&reload_a8, 100u, 0xA8u, 0x04u);
+    oddytwo_audio_sample reload_a8_samples[26];
+    size_t reload_a8_count = 0u;
+    if (!collect_audio_guest(case_name, &reload_a8, 2366u, reload_a8_samples, 26u,
+                             &reload_a8_count, NULL) || reload_a8_count != 26u ||
+        reload_a8_samples[0].guest_tick != 91u || reload_a8_samples[0].value != 32767 ||
+        reload_a8_samples[1].guest_tick != 182u || reload_a8_samples[1].value != 0 ||
+        reload_a8_samples[11].guest_tick != 1092u || reload_a8_samples[11].value != 32767 ||
+        reload_a8_samples[12].guest_tick != 1183u || reload_a8_samples[12].value != 0 ||
+        reload_a8_samples[24].guest_tick != 2275u || reload_a8_samples[24].value != 32767 ||
+        reload_a8_samples[25].guest_tick != 2366u || reload_a8_samples[25].value != 0) {
+        valid &= expect(case_name, 0,
+                        "A8 reload must retain A9 and replace only the selected middle byte");
+    }
+
+    /* 010201h rotates to808100h; A8=04h =>800400h. */
+    valid &= expect_reload_bits(case_name, reload_a8_samples, reload_a8_count,
+                                "10000000000100000000000010");
+    av_guest_program reload_a7;
+    memset(&reload_a7, 0, sizeof(reload_a7));
+    setup_audio_guest(&reload_a7, 0u, 0x01u, 0x01u, 0xAFu);
+    delay_to_register_write(&reload_a7, 100u, 0xA7u, 0x02u);
+    oddytwo_audio_sample reload_a7_samples[26];
+    size_t reload_a7_count = 0u;
+    if (!collect_audio_guest(case_name, &reload_a7, 2366u, reload_a7_samples, 26u,
+                             &reload_a7_count, NULL) || reload_a7_count != 26u ||
+        reload_a7_samples[0].guest_tick != 91u || reload_a7_samples[0].value != 32767 ||
+        reload_a7_samples[1].guest_tick != 182u || reload_a7_samples[1].value != 0 ||
+        reload_a7_samples[8].guest_tick != 819u || reload_a7_samples[8].value != 32767 ||
+        reload_a7_samples[16].guest_tick != 1547u || reload_a7_samples[16].value != 0 ||
+        reload_a7_samples[18].guest_tick != 1729u || reload_a7_samples[18].value != 32767 ||
+        reload_a7_samples[24].guest_tick != 2275u || reload_a7_samples[24].value != 0) {
+        valid &= expect(case_name, 0,
+                        "A7 reload must retain A8/A9 and replace only the high byte");
+    }
+    /* 000101h rotates to800080h; A7=02h =>020080h. */
+    valid &= expect_reload_bits(case_name, reload_a7_samples, reload_a7_count,
+                                "10000000100000000010000000");
+    return valid ? 0 : 1;
+}
+
+static void build_sound_service_shim(uint8_t shim[ODDYTWO_SHIM_BYTES])
+{
+    memset(shim, 0, ODDYTWO_SHIM_BYTES);
+    shim[0] = 0x84u;
+    shim[1] = 0x00u;
+    shim[3] = 0x04u;
+    shim[4] = 0x40u;
+    shim[0x40u] = 0x15u; /* DIS I: return once, leaving the device level asserted. */
+    shim[0x41u] = 0xB8u;
+    shim[0x42u] = 0x21u;
+    shim[0x43u] = 0xF0u;
+    shim[0x44u] = 0x17u;
+    shim[0x45u] = 0xB8u;
+    shim[0x46u] = 0x21u;
+    shim[0x47u] = 0xA0u;
+    shim[0x48u] = 0x93u; /* RETR does not read or acknowledge A1. */
+}
+
+static void build_sound_timer_priority_shim(uint8_t shim[ODDYTWO_SHIM_BYTES])
+{
+    memset(shim, 0, ODDYTWO_SHIM_BYTES);
+    shim[0] = 0x84u;
+    shim[1] = 0x00u;
+    shim[3] = 0x04u;
+    shim[4] = 0x40u;
+    shim[7] = 0x04u;
+    shim[8] = 0x60u;
+
+    /* External VDC handler snapshots and acknowledges A1, then leaves a marker. */
+    shim[0x40u] = 0xB8u; shim[0x41u] = 0xA1u;
+    shim[0x42u] = 0x80u;
+    shim[0x43u] = 0xB8u; shim[0x44u] = 0x22u;
+    shim[0x45u] = 0xA0u;
+    shim[0x46u] = 0xB8u; shim[0x47u] = 0x30u;
+    shim[0x48u] = 0x23u; shim[0x49u] = 0x5Au;
+    shim[0x4Au] = 0xB8u; shim[0x4Bu] = 0x30u;
+    shim[0x4Cu] = 0xA0u;
+    shim[0x4Du] = 0x93u;
+
+    /* Timer handler copies the external marker before leaving its own marker. */
+    shim[0x60u] = 0xB8u; shim[0x61u] = 0x30u;
+    shim[0x62u] = 0xF0u;
+    shim[0x63u] = 0xB8u; shim[0x64u] = 0x32u;
+    shim[0x65u] = 0xA0u;
+    shim[0x66u] = 0xB8u; shim[0x67u] = 0x31u;
+    shim[0x68u] = 0x23u; shim[0x69u] = 0x71u;
+    shim[0x6Au] = 0xB8u; shim[0x6Bu] = 0x31u;
+    shim[0x6Cu] = 0xA0u;
+    shim[0x6Du] = 0x93u;
+}
+
+static void begin_sound_service_guest(av_guest_program *program,
+                                     uint8_t device_control)
+{
+    setup_audio_guest(program, 0u, 0u, 0x01u, 0xAFu);
+    write_vdc(program, 0xA0u, device_control);
+}
+
+static void append_sound_service_guest_loop(av_guest_program *program)
+{
+    uint8_t loop_address = (uint8_t)(7u + program->count);
+    size_t interrupt_branch_operand = program->count + 1u;
+    emit_immediate(program, 0x86u, 0u, 2u); /* JNI to the A1 acknowledgement path. */
+    emit_immediate(program, 0x84u, loop_address, 2u);
+    uint8_t acknowledge_address = (uint8_t)(7u + program->count);
+    program->bytes[interrupt_branch_operand] = acknowledge_address;
+    read_vdc_to_ram(program, 0xA1u, 0x22u);
+    read_vdc_to_ram(program, 0xA2u, 0x23u);
+    emit_one(program, 0x05u, 1u); /* Re-enable only after the explicit A1 read. */
+    emit_immediate(program, 0x84u, loop_address, 2u);
+}
+
+static void build_sound_service_guest(av_guest_program *program)
+{
+    static const uint8_t collision_shape[8] = {
+        0x80u, 0u, 0u, 0u, 0u, 0u, 0u, 0u
+    };
+    begin_sound_service_guest(program, 0x24u);
+    write_vdc(program, 0xA2u, 0x03u);
+    write_sprite(program, 0u, 24u, 8u, 0x08u, collision_shape);
+    write_sprite(program, 1u, 24u, 8u, 0x10u, collision_shape);
+    emit_one(program, 0x05u, 1u); /* EN I */
+    append_sound_service_guest_loop(program);
+}
+
+static int read_guest_ram(const char *case_name, oddytwo_machine *machine,
+                          uint8_t ram[ODDYTWO_RAM_BYTES])
+{
+    size_t capacity = ODDYTWO_RAM_BYTES;
+    int valid = oddytwo_machine_read_ram(machine, ram, &capacity) ==
+                    ODDYTWO_STATUS_OK && capacity == ODDYTWO_RAM_BYTES;
+    if (!valid) fprintf(stderr, "%s: guest_ram_read_failed\n", case_name);
+    return valid;
+}
+
+static int advance_irq_guest(const char *case_name, oddytwo_machine *machine,
+                             uint64_t target, uint64_t work)
+{
+    oddytwo_run_result run;
+    if (oddytwo_machine_run_until(machine, target, work, &run) != ODDYTWO_STATUS_OK ||
+        run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+        run.guest_ticks != work) {
+        fprintf(stderr,
+                "%s: irq_timeline_mismatch target=%llu delta=%llu stop=%u\n",
+                case_name, (unsigned long long)target,
+                (unsigned long long)run.guest_ticks, (unsigned)run.stop_reason);
+        return 0;
+    }
+    return 1;
+}
+
+static int expect_service_ram(const char *case_name, oddytwo_machine *machine,
+                              uint64_t target, uint8_t expected_count,
+                              uint8_t expected_status)
+{
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    if (!read_guest_ram(case_name, machine, ram)) return 0;
+    if (ram[0x21u] == expected_count && ram[0x22u] == expected_status) return 1;
+    fprintf(stderr,
+            "%s: service_ram_mismatch target=%llu count expected=%u actual=%u status expected=%02Xh actual=%02Xh\n",
+            case_name, (unsigned long long)target, (unsigned)expected_count,
+            (unsigned)ram[0x21u], (unsigned)expected_status, (unsigned)ram[0x22u]);
+    return 0;
+}
+
+static int service_checkpoint(const char *case_name, oddytwo_machine *machine,
+                              uint64_t target, uint64_t work,
+                              uint8_t expected_count, uint8_t expected_status)
+{
+    return advance_irq_guest(case_name, machine, target, work) &&
+           expect_service_ram(case_name, machine, target, expected_count,
+                              expected_status);
+}
+
+static int case_guest_sound_service_irq(void)
+{
+    const char *case_name = "guest_sound_service_irq";
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    build_sound_service_guest(&program);
+    uint8_t shim[ODDYTWO_SHIM_BYTES];
+    build_sound_service_shim(shim);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    oddytwo_machine *machine = NULL;
+    if (!create_guest_machine_with_shim(&program, shim, &machine)) {
+        fprintf(stderr, "%s: guest_machine_create_failed\n", case_name);
+        return 1;
+    }
+
+    int valid = advance_irq_guest(case_name, machine, 2183u, 2183u);
+    valid &= expect_service_ram(case_name, machine, 2183u, 0u, 0u);
+    valid &= advance_irq_guest(case_name, machine, 2184u, 1u);
+    valid &= expect_service_ram(case_name, machine, 2184u, 0u, 0u);
+    valid &= advance_irq_guest(case_name, machine, 2186u, 2u);
+    valid &= expect_service_ram(case_name, machine, 2186u, 0u, 0u);
+    valid &= advance_irq_guest(case_name, machine, 2220u, 34u);
+    valid &= expect_service_ram(case_name, machine, 2220u, 1u, 0x06u);
+    valid &= read_guest_ram(case_name, machine, ram) && ram[0x23u] == 0x03u;
+
+    valid &= advance_irq_guest(case_name, machine, 4367u, 2147u);
+    valid &= expect_service_ram(case_name, machine, 4367u, 1u, 0x06u);
+    valid &= advance_irq_guest(case_name, machine, 4368u, 1u);
+    valid &= expect_service_ram(case_name, machine, 4368u, 1u, 0x06u);
+    valid &= read_guest_ram(case_name, machine, ram) && ram[0x23u] == 0x03u;
+    valid &= advance_irq_guest(case_name, machine, 4420u, 52u);
+    valid &= expect_service_ram(case_name, machine, 4420u, 2u, 0x07u);
+    valid &= read_guest_ram(case_name, machine, ram) && ram[0x23u] == 0u;
+    oddytwo_machine_destroy(machine);
+
+    /* A disabled service counter still reaches 23, so enabling before shift 24 works. */
+    av_guest_program enable_at_23;
+    memset(&enable_at_23, 0, sizeof(enable_at_23));
+    begin_sound_service_guest(&enable_at_23, 0u);
+    emit_one(&enable_at_23, 0x05u, 1u);
+    delay_to_register_write(&enable_at_23, 2100u, 0xA0u, 0x04u);
+    append_sound_service_guest_loop(&enable_at_23);
+    if (!create_guest_machine_with_shim(&enable_at_23, shim, &machine)) return 1;
+    valid &= service_checkpoint(case_name, machine, 2093u, 2093u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2184u, 91u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2220u, 36u, 1u, 0x07u);
+    oddytwo_machine_destroy(machine);
+
+    /* Enabling just after a missed wrap does not request service retroactively. */
+    av_guest_program enable_after_wrap;
+    memset(&enable_after_wrap, 0, sizeof(enable_after_wrap));
+    begin_sound_service_guest(&enable_after_wrap, 0u);
+    emit_one(&enable_after_wrap, 0x05u, 1u);
+    delay_to_register_write(&enable_after_wrap, 2200u, 0xA0u, 0x04u);
+    append_sound_service_guest_loop(&enable_after_wrap);
+    if (!create_guest_machine_with_shim(&enable_after_wrap, shim, &machine)) return 1;
+    valid &= service_checkpoint(case_name, machine, 2184u, 2184u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2200u, 16u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4367u, 2167u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4368u, 1u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4420u, 52u, 1u, 0x07u);
+    oddytwo_machine_destroy(machine);
+
+    /* A byte reload at count 23 restarts the modulo-24 count, not the global cadence. */
+    av_guest_program reload_count;
+    memset(&reload_count, 0, sizeof(reload_count));
+    begin_sound_service_guest(&reload_count, 0x04u);
+    emit_one(&reload_count, 0x05u, 1u);
+    delay_to_register_write(&reload_count, 2100u, 0xA7u, 0x02u);
+    append_sound_service_guest_loop(&reload_count);
+    if (!create_guest_machine_with_shim(&reload_count, shim, &machine)) return 1;
+    valid &= service_checkpoint(case_name, machine, 2184u, 2184u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4276u, 2092u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4277u, 1u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 4320u, 43u, 1u, 0x07u);
+    oddytwo_machine_destroy(machine);
+
+    /* AA rate changes preserve count and global phase; the next opportunity wraps. */
+    av_guest_program control_change;
+    memset(&control_change, 0, sizeof(control_change));
+    begin_sound_service_guest(&control_change, 0x04u);
+    emit_one(&control_change, 0x05u, 1u);
+    delay_to_register_write(&control_change, 2100u, 0xAAu, 0x8Fu);
+    append_sound_service_guest_loop(&control_change);
+    if (!create_guest_machine_with_shim(&control_change, shim, &machine)) return 1;
+    valid &= service_checkpoint(case_name, machine, 2183u, 2183u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2184u, 1u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2220u, 36u, 1u, 0x07u);
+    oddytwo_machine_destroy(machine);
+
+    /* A pending request survives a byte reload while CPU acceptance is disabled. */
+    av_guest_program pending_reload;
+    memset(&pending_reload, 0, sizeof(pending_reload));
+    begin_sound_service_guest(&pending_reload, 0x04u);
+    delay_to_register_write(&pending_reload, 2200u, 0xA7u, 0x02u);
+    emit_delay(&pending_reload, 8u); /* MOVX write ends at 2202; EN I dispatches at 2210. */
+    emit_one(&pending_reload, 0x05u, 1u);
+    emit_immediate(&pending_reload, 0x23u, 0xA5u, 2u);
+    emit_immediate(&pending_reload, 0xB8u, 0x24u, 2u);
+    emit_one(&pending_reload, 0xA0u, 1u);
+    append_sound_service_guest_loop(&pending_reload);
+    if (!create_guest_machine_with_shim(&pending_reload, shim, &machine)) return 1;
+    valid &= service_checkpoint(case_name, machine, 2184u, 2184u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2210u, 26u, 0u, 0u);
+    valid &= service_checkpoint(case_name, machine, 2250u, 40u, 1u, 0x06u);
+    if (read_guest_ram(case_name, machine, ram) && ram[0x24u] != 0xA5u) {
+        fprintf(stderr, "%s: delayed_enable_marker expected=A5h actual=%02Xh\n",
+                case_name, (unsigned)ram[0x24u]);
+        valid = 0;
+    }
+    oddytwo_machine_destroy(machine);
+
+    /* The VDC external request wins over a timer overflow on the same guest tick. */
+    av_guest_program priority;
+    memset(&priority, 0, sizeof(priority));
+    begin_sound_service_guest(&priority, 0x04u);
+    emit_immediate(&priority, 0x23u, 0xFEu, 2u);
+    emit_one(&priority, 0x62u, 1u); /* MOV T,A */
+    emit_one(&priority, 0x05u, 1u); /* EN I */
+    uint64_t start_dispatch = 9u + priority.cycles;
+    if (start_dispatch > 2120u) priority.overflow = 1;
+    else emit_delay(&priority, (uint32_t)(2120u - start_dispatch));
+    emit_one(&priority, 0x55u, 1u); /* STRT T: 64 timer ticks to overflow at 2184. */
+    emit_one(&priority, 0x25u, 1u); /* EN TCNTI */
+    uint8_t priority_loop = (uint8_t)(7u + priority.count);
+    emit_immediate(&priority, 0x84u, priority_loop, 2u);
+    uint8_t priority_shim[ODDYTWO_SHIM_BYTES];
+    build_sound_timer_priority_shim(priority_shim);
+    if (!create_guest_machine_with_shim(&priority, priority_shim, &machine)) {
+        fprintf(stderr, "%s: priority_guest_machine_create_failed\n", case_name);
+        return 1;
+    }
+    valid &= advance_irq_guest(case_name, machine, 2183u, 2183u);
+    valid &= read_guest_ram(case_name, machine, ram) && ram[0x30u] == 0u && ram[0x31u] == 0u;
+    valid &= advance_irq_guest(case_name, machine, 2184u, 1u);
+    valid &= read_guest_ram(case_name, machine, ram) && ram[0x30u] == 0u && ram[0x31u] == 0u;
+    valid &= advance_irq_guest(case_name, machine, 2260u, 76u);
+    if (!read_guest_ram(case_name, machine, ram) || ram[0x22u] != 0x06u ||
+        ram[0x30u] != 0x5Au || ram[0x31u] != 0x71u || ram[0x32u] != 0x5Au) {
+        fprintf(stderr,
+                "%s: external_over_timer_mismatch status=%02X marker=%02X timer=%02X observed=%02X\n",
+                case_name, (unsigned)ram[0x22u], (unsigned)ram[0x30u],
+                (unsigned)ram[0x31u], (unsigned)ram[0x32u]);
+        valid = 0;
+    }
+    oddytwo_machine_destroy(machine);
+
+    if (!valid) {
+        fprintf(stderr,
+                "%s: literal_service_mismatch expected count=1/status=06h after tick 2220 and count=2/status=07h after tick 4420\n",
+                case_name);
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    static const char *const cases[] = {
+        "guest_av_tracer", "guest_raster_grid", "guest_raster_status",
+        "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq"
+    };
+    if (argc == 2 && strcmp(argv[1], "--list-cases") == 0) {
+        for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
+            puts(cases[index]);
+        }
+        return 0;
+    }
+    if (argc == 3 && strcmp(argv[1], cases[0]) == 0) {
+        if (strcmp(argv[2], "wrong_pixel") == 0 ||
+            strcmp(argv[2], "wrong_sample") == 0 ||
+            strcmp(argv[2], "missing_video") == 0 ||
+            strcmp(argv[2], "missing_audio") == 0) {
+            return case_guest_av_tracer(argv[2]);
+        }
+        fprintf(stderr, "unknown A/V control: %s\n", argv[2]);
+        return 2;
+    }
+    if (argc != 2) {
+        fprintf(stderr, "usage: oddytwo_av_tests CASE|--list-cases [CONTROL]\n");
+        return 2;
+    }
+    if (strcmp(argv[1], cases[0]) == 0) return case_guest_av_tracer(NULL);
+    if (strcmp(argv[1], cases[1]) == 0) return case_guest_raster_grid();
+    if (strcmp(argv[1], cases[2]) == 0) return case_guest_raster_status();
+    if (strcmp(argv[1], cases[3]) == 0) return case_guest_vdc_collision();
+    if (strcmp(argv[1], cases[4]) == 0) return case_guest_audio_pattern();
+    if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
+    fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
+    return 2;
+}

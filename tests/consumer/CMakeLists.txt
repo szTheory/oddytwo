@@ -1,0 +1,107 @@
+cmake_minimum_required(VERSION 3.21)
+project(OddyTwoInstalledConsumer LANGUAGES C)
+
+include(CTest)
+if(NOT DEFINED ODDYTWO_INSTALL_PREFIX OR ODDYTWO_INSTALL_PREFIX STREQUAL "")
+  message(FATAL_ERROR "installed consumer requires ODDYTWO_INSTALL_PREFIX")
+endif()
+if(NOT DEFINED ODDYTWO_CONSUMER_BENCHMARK OR
+   NOT ODDYTWO_CONSUMER_BENCHMARK MATCHES "^(timed|semantic)$")
+  message(FATAL_ERROR "installed consumer requires ODDYTWO_CONSUMER_BENCHMARK=timed or semantic")
+endif()
+file(REAL_PATH "${ODDYTWO_INSTALL_PREFIX}" oddytwo_expected_prefix)
+find_package(OddyTwo CONFIG REQUIRED PATHS "${oddytwo_expected_prefix}" NO_DEFAULT_PATH)
+
+file(REAL_PATH "${OddyTwo_CONFIG}" oddytwo_loaded_config)
+file(REAL_PATH "${oddytwo_expected_prefix}/lib/cmake/OddyTwo/OddyTwoConfig.cmake"
+  oddytwo_expected_config)
+if(NOT oddytwo_loaded_config STREQUAL oddytwo_expected_config)
+  message(FATAL_ERROR "OddyTwo_CONFIG did not resolve from ODDYTWO_INSTALL_PREFIX")
+endif()
+if(NOT TARGET OddyTwo::oddytwo)
+  message(FATAL_ERROR "relocated package did not provide OddyTwo::oddytwo")
+endif()
+
+get_target_property(oddytwo_includes OddyTwo::oddytwo INTERFACE_INCLUDE_DIRECTORIES)
+if(NOT oddytwo_includes)
+  message(FATAL_ERROR "installed target does not publish an include directory")
+endif()
+foreach(include_dir IN LISTS oddytwo_includes)
+  if(NOT IS_ABSOLUTE "${include_dir}")
+    message(FATAL_ERROR "installed target include directory is not an absolute imported path")
+  endif()
+  file(REAL_PATH "${include_dir}" include_real)
+  cmake_path(IS_PREFIX oddytwo_expected_prefix "${include_real}" NORMALIZE include_is_relocated)
+  if(NOT include_is_relocated)
+    message(FATAL_ERROR "installed target include directory is outside the relocated prefix")
+  endif()
+endforeach()
+
+get_target_property(oddytwo_imported_configs OddyTwo::oddytwo IMPORTED_CONFIGURATIONS)
+set(oddytwo_imported_locations)
+foreach(imported_config IN LISTS oddytwo_imported_configs)
+  string(TOUPPER "${imported_config}" imported_config_upper)
+  get_target_property(imported_location OddyTwo::oddytwo "IMPORTED_LOCATION_${imported_config_upper}")
+  if(imported_location)
+    list(APPEND oddytwo_imported_locations "${imported_location}")
+  endif()
+endforeach()
+get_target_property(imported_location_noconfig OddyTwo::oddytwo IMPORTED_LOCATION)
+if(imported_location_noconfig)
+  list(APPEND oddytwo_imported_locations "${imported_location_noconfig}")
+endif()
+list(REMOVE_DUPLICATES oddytwo_imported_locations)
+if(NOT oddytwo_imported_locations)
+  message(FATAL_ERROR "installed target has no configuration-specific imported library location")
+endif()
+foreach(imported_location IN LISTS oddytwo_imported_locations)
+  if(NOT IS_ABSOLUTE "${imported_location}" OR NOT EXISTS "${imported_location}")
+    message(FATAL_ERROR "installed target imported library location is absent or non-absolute")
+  endif()
+  file(REAL_PATH "${imported_location}" imported_location_real)
+  cmake_path(IS_PREFIX oddytwo_expected_prefix "${imported_location_real}" NORMALIZE library_is_relocated)
+  if(NOT library_is_relocated)
+    message(FATAL_ERROR "installed target imported library is outside the relocated prefix")
+  endif()
+endforeach()
+
+if(NOT DEFINED ODDYTWO_SHIM_PATH OR ODDYTWO_SHIM_PATH STREQUAL "" OR
+   NOT DEFINED ODDYTWO_CARTRIDGE_PATH OR ODDYTWO_CARTRIDGE_PATH STREQUAL "")
+  message(FATAL_ERROR "installed consumer needs generated shim and cartridge paths")
+endif()
+
+add_executable(oddytwo_installed_consumer main.c)
+target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
+set_target_properties(oddytwo_installed_consumer PROPERTIES
+  C_STANDARD 17
+  C_STANDARD_REQUIRED ON
+  C_EXTENSIONS OFF
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  set(oddytwo_darwin_measurement 1)
+else()
+  set(oddytwo_darwin_measurement 0)
+endif()
+target_compile_definitions(oddytwo_installed_consumer PRIVATE
+  "ODDYTWO_CONSUMER_DARWIN_MEASUREMENT=${oddytwo_darwin_measurement}"
+  "ODDYTWO_CONSUMER_COMPILER_ID=\"${CMAKE_C_COMPILER_ID}\""
+  "ODDYTWO_CONSUMER_COMPILER_VERSION=\"${CMAKE_C_COMPILER_VERSION}\""
+  "ODDYTWO_CONSUMER_HOST_OS=\"${CMAKE_SYSTEM_NAME}\""
+  "ODDYTWO_CONSUMER_HOST_ARCH=\"${CMAKE_SYSTEM_PROCESSOR}\""
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  target_compile_definitions(oddytwo_installed_consumer PRIVATE _DARWIN_C_SOURCE=1)
+endif()
+if(MSVC)
+  target_compile_options(oddytwo_installed_consumer PRIVATE /W4 /WX)
+else()
+  target_compile_options(oddytwo_installed_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+
+if(BUILD_TESTING)
+  add_test(NAME installed_consumer_smoke
+    COMMAND oddytwo_installed_consumer
+      "${ODDYTWO_SHIM_PATH}" "${ODDYTWO_CARTRIDGE_PATH}"
+      "--benchmark=${ODDYTWO_CONSUMER_BENCHMARK}")
+  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 10)
+endif()

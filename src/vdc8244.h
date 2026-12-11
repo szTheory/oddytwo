@@ -1,0 +1,64 @@
+#ifndef ODDYTWO_VDC8244_H
+#define ODDYTWO_VDC8244_H
+
+#include "oddytwo/machine.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    ODDYTWO_VDC_DOTS_PER_TICK = 20,
+    ODDYTWO_VDC_DOTS_PER_LINE = 455,
+    ODDYTWO_VDC_LINES_PER_FRAME = 263,
+    ODDYTWO_VDC_SHAPE_BYTES = 32,
+    ODDYTWO_VDC_SPRITES = 4
+};
+
+typedef struct oddytwo_vdc {
+    uint8_t sprite_y[ODDYTWO_VDC_SPRITES];
+    uint8_t sprite_x[ODDYTWO_VDC_SPRITES];
+    uint8_t sprite_attribute[ODDYTWO_VDC_SPRITES];
+    uint8_t sprite_shape[ODDYTWO_VDC_SHAPE_BYTES];
+    uint8_t grid_horizontal[9];
+    uint8_t grid_horizontal_ninth[9];
+    uint8_t grid_vertical[10];
+    uint8_t display_control;
+    uint8_t color_latch;
+    uint8_t overlap_enable;
+    uint8_t overlap_status;
+    uint8_t position_frozen;
+    uint8_t sound_service_pending;
+    uint8_t latched_beam_x;
+    uint8_t latched_beam_y;
+    uint8_t sound_control;
+    uint32_t tone_shift;
+    uint8_t shifted_bit;
+    uint8_t sound_service_count;
+    uint8_t sample_phase;
+    uint8_t low_rate_phase;
+    uint16_t raster_line;
+    uint16_t raster_dot;
+    uint8_t working[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t completed[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info completed_info;
+    uint8_t completed_valid;
+    uint64_t frame_sequence;
+    oddytwo_audio_sample audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t audio_head;
+    size_t audio_count;
+    uint64_t audio_sequence;
+} oddytwo_vdc;
+
+void oddytwo_vdc_init(oddytwo_vdc *vdc);
+uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address);
+void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value);
+int oddytwo_vdc_would_block_next_tick(const oddytwo_vdc *vdc);
+void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick);
+oddytwo_status oddytwo_vdc_copy_video(oddytwo_vdc *vdc, uint8_t *pixels,
+                                      size_t *capacity,
+                                      oddytwo_video_frame_info *frame_info);
+oddytwo_status oddytwo_vdc_read_audio(oddytwo_vdc *vdc,
+                                      oddytwo_audio_sample *samples,
+                                      size_t capacity, size_t *out_count);
+
+#endif
