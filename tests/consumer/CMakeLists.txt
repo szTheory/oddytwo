@@ -82,6 +82,23 @@ else()
   set(ODDYTWO_CHARACTER_INPUTS_CONFIGURED FALSE)
 endif()
 
+if(DEFINED ODDYTWO_HELLO_FIRMWARE_PATH OR
+   DEFINED ODDYTWO_HELLO_CARTRIDGE_PATH OR
+   DEFINED ODDYTWO_HELLO_GLYPHS_PATH)
+  if(NOT DEFINED ODDYTWO_HELLO_FIRMWARE_PATH OR
+     ODDYTWO_HELLO_FIRMWARE_PATH STREQUAL "" OR
+     NOT DEFINED ODDYTWO_HELLO_CARTRIDGE_PATH OR
+     ODDYTWO_HELLO_CARTRIDGE_PATH STREQUAL "" OR
+     NOT DEFINED ODDYTWO_HELLO_GLYPHS_PATH OR
+     ODDYTWO_HELLO_GLYPHS_PATH STREQUAL "")
+    message(FATAL_ERROR
+      "installed consumer Hello mode requires firmware, cartridge, and glyph paths")
+  endif()
+  set(ODDYTWO_HELLO_INPUTS_CONFIGURED TRUE)
+else()
+  set(ODDYTWO_HELLO_INPUTS_CONFIGURED FALSE)
+endif()
+
 add_executable(oddytwo_installed_consumer main.c)
 target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
 set_target_properties(oddytwo_installed_consumer PROPERTIES
@@ -124,5 +141,14 @@ if(BUILD_TESTING)
         "${ODDYTWO_CHARACTER_CARTRIDGE_PATH}"
         "${ODDYTWO_CHARACTER_TABLE_PATH}")
     set_tests_properties(installed_consumer_character PROPERTIES TIMEOUT 10)
+  endif()
+  if(ODDYTWO_HELLO_INPUTS_CONFIGURED)
+    add_test(NAME installed_consumer_hello
+      COMMAND oddytwo_installed_consumer
+        --hello
+        "${ODDYTWO_HELLO_FIRMWARE_PATH}"
+        "${ODDYTWO_HELLO_CARTRIDGE_PATH}"
+        "${ODDYTWO_HELLO_GLYPHS_PATH}")
+    set_tests_properties(installed_consumer_hello PROPERTIES TIMEOUT 10)
   endif()
 endif()

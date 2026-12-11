@@ -1,6 +1,6 @@
 # Native machine API contract
 
-This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions and Phase 3 bounded synthetic A/V. It records implemented behavior without promising a stable ABI or public release.
+This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, and Phase 10 media routes. It records implemented behavior without promising a stable ABI or public release.
 
 ## Build and package use
 
@@ -27,6 +27,26 @@ The core contains no filesystem, wall clock, host input device, presentation, or
 | Copy identity | Copies the explicit profile, board, route IDs, label lengths, and copied label bytes into a caller-owned buffer. The caller supplies a capacity; null output queries `sizeof(oddytwo_identity)`. A short buffer returns `BUFFER_TOO_SMALL`, reports the required size, and remains untouched. It does not return or infer a content digest. |
 
 The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 KiB board. The guest address map is the 1 KiB reset shim at `000h–3FFh`, the cartridge at `400h–BFFh`, and a mirror of the cartridge's upper 1 KiB at `C00h–FFFh`. The shim executes a real jump into the cartridge.
+
+### Admitted media tuples
+
+Route IDs are descriptive type labels. They do not identify or authenticate
+asset bytes; the caller or qualification layer owns provenance and digests.
+
+| Firmware route | Cartridge route | Character route | Result |
+|---|---|---|---|
+| `ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM` (1) | `ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE` (2) | absent or `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3) | Existing synthetic diagnostic route |
+| `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` (4) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Project-authored Hello replacement route |
+| Any unknown, mixed, or incomplete combination | — | — | `UNSUPPORTED` before span validation |
+
+Both accepted tuples use the same synthetic NTSC/8244 profile, unbanked 2 KiB
+board, and fixed 1,024-byte firmware and 2,048-byte cartridge spans. The Hello
+tuple additionally requires the exact 512-byte character table. The legacy
+tuple continues to accept character-aware create and replace calls, while the
+new tuple is only admitted through the character-aware entry points. On an
+admitted tuple, null, wrong-sized, or malformed-label spans return
+`INVALID_MEDIA`. A refused replacement leaves the current identity, CPU,
+guest-time epoch, raster, and pending outputs available for continuation.
 
 For both RAM and identity reads, `inout_capacity` must point to writable `size_t` storage that does not overlap the output buffer. Overlapping destinations cannot simultaneously retain a size value and the promised output bytes, so disjoint storage is a caller precondition. A null output still requires a valid capacity pointer.
 
@@ -67,6 +87,38 @@ documents the specific pixels and guest times covered. The verified
 scope uses synthetic timing and original character data. Quad objects,
 character collision behavior and stock software compatibility remain
 outside that scope.
+
+## Hello replacement guest ABI
+
+`ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` is an original project-authored
+replacement image, not the Odyssey² stock BIOS. It is admitted with the
+unmodified Sören Gust Hello v1.2 cartridge and an independently authored glyph
+table. The reset vector jumps to cartridge address `0400h`; that cartridge
+vector jumps to firmware setup at `02C3h`. Setup disables interrupts, selects
+the VDC-only P1 path (`B7h`), enables foreground output through a real `MOVX`
+write to `A0h`, and returns execution to cartridge entry `0408h`. The guest
+starts automatically and has no menu or key-scan dependency.
+
+The firmware supplies the documented guest calls `gfxoff` at `011Ch`, `gfxon`
+at `0127h`, and `printchar` at `03EAh`. The display calls change A0 bit 5 through
+guest VDC bus writes. `printchar` accepts `R0` as the first character-register
+address, X in `R3`, Y in `R4`, character index in `R5`, and color in `R6`. It
+writes Y, X, pointer-low, and pointer-high/color to the four VDC character
+registers; returns `R0 + 4`, `R3 + 8`, and the transmitted pointer/color bytes in
+`R5/R6`; and preserves `R1`, `R2`, and `R4`. The nine-bit table address is
+`(character_index × 8 − (Y >> 1)) mod 512`; its low byte is register 2 and its
+high bit occupies bit 0 of register 3 alongside the color bits. The authored
+table uses MSB-first row masks for only the seven letters in `HELLO WORLD` and
+a zero blank glyph. Guest instructions and `MOVX` perform these services; the
+machine has no cartridge-specific rendering or dispatch path.
+
+This guest ABI follows Gust's guide sections 2.5–2.7 (startup and the Hello
+cartridge), 17.15–17.16 (graphics control), and 17.34–17.37 (`printchar` and
+`selectgame`): [Videopac G7000 / Odyssey² BIOS guide](https://www.videopac.nl/g7kbios.pdf).
+The source-backed call contract and headless checks qualify this named
+replacement route only. They do not establish normal BIOS startup, menu/key
+behavior, stock glyph compatibility, physical hardware timing, or general game
+compatibility.
 
 ## Guest time and bounded execution
 

@@ -1477,8 +1477,346 @@ static int run_installed_character(int argc, char **argv)
     return 0;
 }
 
+#define HELLO_TARGET_TICKS 11967u
+#define HELLO_SAMPLE_COUNT \
+    (HELLO_TARGET_TICKS / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS)
+
+typedef enum hello_raster_result {
+    HELLO_RASTER_INVALID,
+    HELLO_RASTER_MATCH,
+    HELLO_RASTER_DISABLED_PRINTCHAR
+} hello_raster_result;
+
+static const uint8_t hello_firmware_label[] = "installed Hello firmware";
+static const uint8_t hello_cartridge_label[] = "installed Hello cartridge";
+static const uint8_t hello_glyphs_label[] = "installed Hello glyphs";
+
+static int hello_failure(const char *message)
+{
+    fprintf(stderr, "installed_consumer_hello: %s\n", message);
+    return 1;
+}
+
+static int hello_identity_matches(oddytwo_machine *machine)
+{
+    oddytwo_identity route_identity;
+    oddytwo_character_identity character_identity;
+    size_t route_capacity = sizeof(route_identity);
+    size_t character_capacity = sizeof(character_identity);
+    return oddytwo_machine_copy_identity(machine, &route_identity,
+                                          &route_capacity) == ODDYTWO_STATUS_OK &&
+        route_capacity == sizeof(route_identity) &&
+        route_identity.profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 &&
+        route_identity.board_id == ODDYTWO_BOARD_UNBANKED_2K &&
+        route_identity.shim_route_id == ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE &&
+        route_identity.cartridge_route_id ==
+            ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE &&
+        route_identity.shim_label_size == sizeof(hello_firmware_label) - 1u &&
+        memcmp(route_identity.shim_label, hello_firmware_label,
+               sizeof(hello_firmware_label) - 1u) == 0 &&
+        route_identity.cartridge_label_size == sizeof(hello_cartridge_label) - 1u &&
+        memcmp(route_identity.cartridge_label, hello_cartridge_label,
+               sizeof(hello_cartridge_label) - 1u) == 0 &&
+        oddytwo_machine_copy_character_identity(
+            machine, &character_identity, &character_capacity) == ODDYTWO_STATUS_OK &&
+        character_capacity == sizeof(character_identity) &&
+        character_identity.route_id == ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE &&
+        character_identity.label_size == sizeof(hello_glyphs_label) - 1u &&
+        memcmp(character_identity.label, hello_glyphs_label,
+               sizeof(hello_glyphs_label) - 1u) == 0;
+}
+
+static int create_hello_machine(const uint8_t *firmware,
+                                const uint8_t *cartridge,
+                                const uint8_t *glyphs,
+                                oddytwo_machine **out_machine)
+{
+    oddytwo_machine_config config;
+    oddytwo_character_descriptor characters;
+    memset(&config, 0, sizeof(config));
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE;
+    config.cartridge_route_id = ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    config.shim.data = firmware;
+    config.shim.size = ODDYTWO_SHIM_BYTES;
+    config.cartridge.data = cartridge;
+    config.cartridge.size = ODDYTWO_CARTRIDGE_BYTES;
+    config.shim_label = hello_firmware_label;
+    config.shim_label_size = sizeof(hello_firmware_label) - 1u;
+    config.cartridge_label = hello_cartridge_label;
+    config.cartridge_label_size = sizeof(hello_cartridge_label) - 1u;
+    memset(&characters, 0, sizeof(characters));
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = glyphs;
+    characters.table.size = ODDYTWO_CHARACTER_BYTES;
+    characters.label = hello_glyphs_label;
+    characters.label_size = sizeof(hello_glyphs_label) - 1u;
+
+    *out_machine = NULL;
+    if (oddytwo_machine_create_with_characters(
+            &config, &characters, out_machine) != ODDYTWO_STATUS_OK ||
+        *out_machine == NULL || !hello_identity_matches(*out_machine)) {
+        oddytwo_machine_destroy(*out_machine);
+        *out_machine = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+static int hello_firmware_preimage_is_expected(const uint8_t *firmware)
+{
+    static const uint8_t reset_vector[2] = {0x84u, 0x00u};
+    static const uint8_t printchar_entry[2] = {0x24u, 0x80u};
+    return memcmp(firmware, reset_vector, sizeof(reset_vector)) == 0 &&
+        memcmp(firmware + 0x03EAu, printchar_entry,
+               sizeof(printchar_entry)) == 0;
+}
+
+static int hello_cartridge_literals_are_expected(const uint8_t *cartridge)
+{
+    /* Byte addresses and operands are copied from the pinned Hello v1.2 listing. */
+    static const uint8_t reset_vector[2] = {0x44u, 0xC3u};
+    static const uint8_t start_vector[2] = {0x84u, 0x0Du};
+    static const uint8_t hello_text[11] = {
+        0x1Du, 0x12u, 0x0Eu, 0x0Eu, 0x17u, 0x0Cu,
+        0x11u, 0x17u, 0x13u, 0x0Eu, 0x1Au
+    };
+    return memcmp(cartridge, reset_vector, sizeof(reset_vector)) == 0 &&
+        memcmp(cartridge + 8u, start_vector, sizeof(start_vector)) == 0 &&
+        cartridge[0x0Du] == 0x34u && cartridge[0x0Eu] == 0x1Cu &&
+        cartridge[0x1Fu] == 0x74u && cartridge[0x20u] == 0xEAu &&
+        cartridge[0x23u] == 0x34u && cartridge[0x24u] == 0x27u &&
+        memcmp(cartridge + 0x27u, hello_text, sizeof(hello_text)) == 0;
+}
+
+static int hello_service_entries_trap_as_expected(
+    const uint8_t *firmware,
+    const uint8_t *cartridge,
+    const uint8_t *glyphs)
+{
+    static const uint16_t service_entries[4] = {
+        0x02C3u, 0x011Cu, 0x03EAu, 0x0127u
+    };
+    for (size_t index = 0u;
+         index < sizeof(service_entries) / sizeof(service_entries[0]);
+         ++index) {
+        uint16_t entry = service_entries[index];
+        uint8_t probe_firmware[ODDYTWO_SHIM_BYTES];
+        memcpy(probe_firmware, firmware, sizeof(probe_firmware));
+        probe_firmware[entry] = 0x06u;
+
+        oddytwo_machine *machine = NULL;
+        if (!create_hello_machine(probe_firmware, cartridge, glyphs, &machine)) {
+            return 0;
+        }
+        oddytwo_run_result run;
+        oddytwo_status status = oddytwo_machine_run_until(
+            machine, HELLO_TARGET_TICKS, HELLO_TARGET_TICKS, &run);
+        oddytwo_machine_destroy(machine);
+        if (status != ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_UNSUPPORTED_OPCODE ||
+            run.trap_pc != entry || run.trap_opcode != 0x06u ||
+            run.work_units != run.guest_ticks || run.applied_input_events != 0u) {
+            return 0;
+        }
+        if (entry == 0x02C3u) {
+            if (run.guest_ticks != 4u || run.work_units != 4u ||
+                run.instructions != 2u) return 0;
+        } else if (run.guest_ticks <= 4u ||
+                   run.guest_ticks >= HELLO_TARGET_TICKS ||
+                   run.instructions <= 2u) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int check_hello_capture_schedule(const av_capture *capture)
+{
+    static const uint64_t frame_ticks[2] = {5984u, 11967u};
+    if (capture == NULL || capture->guest_ticks != HELLO_TARGET_TICKS ||
+        capture->work_units != HELLO_TARGET_TICKS || capture->instructions == 0u ||
+        capture->applied_events != 0u || capture->frame_count != 2u ||
+        capture->sample_count != HELLO_SAMPLE_COUNT) {
+        return 0;
+    }
+    for (size_t frame = 0u; frame < 2u; ++frame) {
+        if (capture->frame_info[frame].sequence != frame + 1u ||
+            capture->frame_info[frame].completion_guest_tick != frame_ticks[frame]) {
+            return 0;
+        }
+    }
+    for (size_t sample = 0u; sample < capture->sample_count; ++sample) {
+        if (capture->samples[sample].sequence != sample + 1u ||
+            capture->samples[sample].guest_tick !=
+                (uint64_t)(sample + 1u) * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS ||
+            capture->samples[sample].value != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static uint8_t hello_pixel(const uint8_t *pixels, size_t x, size_t y)
+{
+    return pixels[y * ODDYTWO_VIDEO_STRIDE_BYTES + x];
+}
+
+static hello_raster_result observe_hello_raster(const uint8_t *pixels,
+                                                int disabled_printchar)
+{
+    static const uint8_t expected_glyphs[11][7] = {
+        {0x44u, 0x44u, 0x44u, 0x7Cu, 0x44u, 0x44u, 0x44u},
+        {0x7Cu, 0x40u, 0x40u, 0x78u, 0x40u, 0x40u, 0x7Cu},
+        {0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x7Cu},
+        {0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x7Cu},
+        {0x38u, 0x44u, 0x44u, 0x44u, 0x44u, 0x44u, 0x38u},
+        {0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u},
+        {0x44u, 0x44u, 0x44u, 0x54u, 0x54u, 0x54u, 0x28u},
+        {0x38u, 0x44u, 0x44u, 0x44u, 0x44u, 0x44u, 0x38u},
+        {0x78u, 0x44u, 0x44u, 0x78u, 0x50u, 0x48u, 0x44u},
+        {0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x7Cu},
+        {0x78u, 0x44u, 0x44u, 0x44u, 0x44u, 0x44u, 0x78u}
+    };
+    static const size_t cell_origins_x[11] = {
+        74u, 90u, 106u, 122u, 138u, 154u, 170u, 186u, 202u, 218u, 234u
+    };
+    if (pixels == NULL) return HELLO_RASTER_INVALID;
+
+    for (size_t cell = 0u; cell < 11u; ++cell) {
+        for (size_t y = 0u; y < 14u; ++y) {
+            size_t glyph_row = y / 2u;
+            for (size_t x = 0u; x < 16u; ++x) {
+                size_t glyph_column = x / 2u;
+                int lit = (expected_glyphs[cell][glyph_row] &
+                           (uint8_t)(0x80u >> glyph_column)) != 0u;
+                uint8_t expected = disabled_printchar != 0 ? 0u :
+                    (lit != 0 ? 15u : 0u);
+                if (hello_pixel(pixels, cell_origins_x[cell] + x, 32u + y) !=
+                    expected) {
+                    return HELLO_RASTER_INVALID;
+                }
+            }
+        }
+    }
+    for (size_t y = 32u; y < 46u; ++y) {
+        if (hello_pixel(pixels, 73u, y) != 0u ||
+            hello_pixel(pixels, 250u, y) != 0u) return HELLO_RASTER_INVALID;
+    }
+    for (size_t x = 74u; x < 250u; ++x) {
+        if (hello_pixel(pixels, x, 31u) != 0u ||
+            hello_pixel(pixels, x, 46u) != 0u) return HELLO_RASTER_INVALID;
+    }
+    if (disabled_printchar != 0) {
+        /* The first lit H dot is x=76,y=32; the disabled service leaves it blank. */
+        return hello_pixel(pixels, 76u, 32u) == 0u ?
+            HELLO_RASTER_DISABLED_PRINTCHAR : HELLO_RASTER_INVALID;
+    }
+    return HELLO_RASTER_MATCH;
+}
+
+static int hello_registers_are_expected(oddytwo_machine *machine)
+{
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t capacity = sizeof(ram);
+    return oddytwo_machine_read_ram(machine, ram, &capacity) == ODDYTWO_STATUS_OK &&
+        capacity == sizeof(ram) && ram[0u] == 0x3Cu && ram[2u] == 0x00u &&
+        ram[3u] == 0x78u && ram[4u] == 0x20u && ram[5u] == 0xC0u &&
+        ram[6u] == 0x0Eu;
+}
+
+static int run_installed_hello(int argc, char **argv)
+{
+    if (argc != 5 && argc != 6) {
+        return hello_failure("expected --hello firmware, cartridge, glyphs, and optional control");
+    }
+    int disabled_printchar = 0;
+    if (argc == 6) {
+        if (strcmp(argv[5], "--hello-control=disabled-printchar") != 0) {
+            return hello_failure("unknown Hello control");
+        }
+        disabled_printchar = 1;
+    }
+
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t glyphs[ODDYTWO_CHARACTER_BYTES];
+    if (!read_exact_file(argv[2], firmware, sizeof(firmware))) {
+        return hello_failure("firmware input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[3], cartridge, sizeof(cartridge))) {
+        return hello_failure("cartridge input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[4], glyphs, sizeof(glyphs))) {
+        return hello_failure("glyph input is missing, truncated, or oversized");
+    }
+    if (!hello_firmware_preimage_is_expected(firmware)) {
+        return hello_failure("firmware reset or service preimage differs from the independent listing");
+    }
+    if (!hello_cartridge_literals_are_expected(cartridge)) {
+        return hello_failure("cartridge reset/start vectors or call operands differ from the pinned listing");
+    }
+    if (!hello_service_entries_trap_as_expected(firmware, cartridge, glyphs)) {
+        return hello_failure("fresh-machine service probe did not trap at its named PC and opcode");
+    }
+
+    oddytwo_machine *machine = NULL;
+    if (!create_hello_machine(firmware, cartridge, glyphs, &machine)) {
+        return hello_failure("public media tuple creation or copied identities failed");
+    }
+    static av_capture positive_capture;
+    if (!run_av_capture(machine, 0u, HELLO_TARGET_TICKS, 0, &positive_capture) ||
+        !check_hello_capture_schedule(&positive_capture)) {
+        oddytwo_machine_destroy(machine);
+        return hello_failure("bounded Hello run did not drain the expected frames and audio");
+    }
+    if (observe_hello_raster(positive_capture.frames[1], 0) != HELLO_RASTER_MATCH) {
+        oddytwo_machine_destroy(machine);
+        return hello_failure("completed frame differs from the literal Hello raster");
+    }
+    if (!hello_registers_are_expected(machine)) {
+        oddytwo_machine_destroy(machine);
+        return hello_failure("final Hello register values differ from the guest ABI literals");
+    }
+    oddytwo_machine_destroy(machine);
+    if (disabled_printchar == 0) {
+        puts("consumer_hello_route: PASS");
+        return 0;
+    }
+
+    uint8_t disabled_firmware[ODDYTWO_SHIM_BYTES];
+    memcpy(disabled_firmware, firmware, sizeof(disabled_firmware));
+    if (disabled_firmware[0x03EAu] != 0x24u ||
+        disabled_firmware[0x03EBu] != 0x80u) {
+        return hello_failure("disabled printchar control preimage differs from JMP 0180h");
+    }
+    disabled_firmware[0x03EAu] = 0x83u;
+    if (!create_hello_machine(disabled_firmware, cartridge, glyphs, &machine)) {
+        return hello_failure("disabled printchar machine creation or copied identities failed");
+    }
+    static av_capture disabled_capture;
+    if (!run_av_capture(machine, 0u, HELLO_TARGET_TICKS, 0, &disabled_capture) ||
+        !check_hello_capture_schedule(&disabled_capture)) {
+        oddytwo_machine_destroy(machine);
+        return hello_failure("disabled printchar did not reach and drain the same bounded frames");
+    }
+    hello_raster_result control_observation =
+        observe_hello_raster(disabled_capture.frames[1], 1);
+    oddytwo_machine_destroy(machine);
+    if (control_observation != HELLO_RASTER_DISABLED_PRINTCHAR) {
+        return hello_failure("disabled printchar did not produce the exact absent foreground pixel");
+    }
+    fputs("consumer_hello_control_rejected: disabled-printchar; cause=printchar-raster\n",
+          stderr);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc >= 2 && strcmp(argv[1], "--hello") == 0) {
+        return run_installed_hello(argc, argv);
+    }
     if (argc >= 2 && strcmp(argv[1], "--character") == 0) {
         return run_installed_character(argc, argv);
     }

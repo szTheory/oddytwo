@@ -147,6 +147,69 @@ function(qualify_validate_character_fixture report_json artifact_root installed_
   endif()
 endfunction()
 
+function(qualify_validate_hello_fixture report_json artifact_root installed_digest)
+  qualify_json_get(hello "${report_json}" hello_fixture)
+  foreach(field IN ITEMS firmware_route_id cartridge_route_id character_route_id test_case
+      result disabled_printchar installed_library_sha256)
+    qualify_json_get(${field} "${hello}" "${field}")
+  endforeach()
+  if(NOT firmware_route_id STREQUAL "original_hello_firmware" OR
+     NOT cartridge_route_id STREQUAL "third_party_homebrew_cartridge" OR
+     NOT character_route_id STREQUAL "original_character_table" OR
+     NOT test_case STREQUAL "installed_consumer_hello" OR NOT result STREQUAL "passed" OR
+     NOT installed_library_sha256 STREQUAL installed_digest)
+    qualify_fail("Hello execution evidence differs from the required case, media route, or relocated library")
+  endif()
+  if(NOT disabled_printchar STREQUAL "printchar-raster")
+    qualify_fail("Hello control cause differs from the required pixel failure")
+  endif()
+  foreach(asset IN ITEMS firmware cartridge glyphs)
+    if(asset STREQUAL "cartridge")
+      set(expected_extent 2048)
+      set(paths "${artifact_root}/hello-input/hello.rom")
+    else()
+      if(asset STREQUAL "firmware")
+        set(expected_extent 1024)
+      else()
+        set(expected_extent 512)
+      endif()
+      set(paths "${artifact_root}/hello-fixture/hello-${asset}.bin"
+        "${artifact_root}/hello-fixture-rebuilt/hello-${asset}.bin")
+    endif()
+    qualify_json_type(extent_type "${hello}" assets "${asset}" extent_bytes)
+    qualify_json_get(extent "${hello}" assets "${asset}" extent_bytes)
+    qualify_json_get(digest "${hello}" assets "${asset}" sha256)
+    if(NOT extent_type STREQUAL "NUMBER" OR NOT extent STREQUAL "${expected_extent}")
+      qualify_fail("Hello fixture reported extent differs: ${asset}")
+    endif()
+    if(asset STREQUAL "cartridge" AND
+       NOT digest STREQUAL "64e20d93495c76545f841547a6d6daba1bc584d0c53f114a0897469448b60975")
+      qualify_fail("Hello cartridge digest differs from the pinned image")
+    endif()
+    foreach(path IN LISTS paths)
+      if(NOT EXISTS "${path}" OR IS_DIRECTORY "${path}")
+        qualify_fail("Hello fixture input is missing: ${asset}")
+      endif()
+      file(SIZE "${path}" actual_extent)
+      if(NOT actual_extent EQUAL expected_extent)
+        qualify_fail("Hello fixture extent differs: ${asset}")
+      endif()
+      file(SHA256 "${path}" actual_digest)
+      if(NOT actual_digest STREQUAL digest)
+        qualify_fail("Hello fixture bytes differ: ${asset}")
+      endif()
+    endforeach()
+  endforeach()
+  if(NOT EXISTS "${artifact_root}/hello-route-report.json")
+    qualify_fail("executed installed Hello report is missing")
+  endif()
+  file(READ "${artifact_root}/hello-route-report.json" executed_hello)
+  string(STRIP "${executed_hello}" executed_hello)
+  if(NOT executed_hello STREQUAL hello)
+    qualify_fail("Hello evidence differs from the executed consumer report")
+  endif()
+endfunction()
+
 function(qualify_validate_lane lane_report artifact_root expected_mode expected_run expected_source expected_base)
   if(NOT EXISTS "${lane_report}")
     qualify_fail("lane report missing for ${expected_mode}")
@@ -239,7 +302,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
       qualify_fail("unavailable sanitizer was presented as executed")
     endif()
     foreach(field IN ITEMS installed_library inventory controls control_causes benchmark
-        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture)
+        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture hello_fixture)
       string(JSON unused_type ERROR_VARIABLE execution_error TYPE "${report_json}" "${field}")
       if(execution_error STREQUAL "NOTFOUND")
         qualify_fail("unavailable sanitizer lane claims execution evidence")
@@ -373,7 +436,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_positive_route: PASS" "consumer_refusal_input: PASS"
     "consumer_refusal_past_target: PASS" "consumer_refusal_video: PASS"
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
-    "consumer_refusal_continuation: PASS" "consumer_character_route: PASS"
+    "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
     "package_source_denied: PASS"
     "package_missing_config: PASS" "package_missing_header: PASS"
     "package_missing_library: PASS" "package_noop_rejected: PASS"
@@ -641,6 +704,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     qualify_fail("fixture reproduction recipe is empty or contains a private locator")
   endif()
   qualify_validate_character_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
+  qualify_validate_hello_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_json_get(denial_result "${report_json}" source_denial result)
   if(NOT denial_result STREQUAL "verified")
     qualify_fail("actual source-denial result is missing")
@@ -659,7 +723,8 @@ function(qualify_report_control_names output)
     missing_control missing_benchmark missing_driver_control wrong_source wrong_artifact wrong_mode
     wrong_base stale_run duplicate_marker malformed_marker)
   list(APPEND control_names wrong_source_input invented_inventory wrong_fixture_digest
-    wrong_fixture_extent fixture_bytes_tampered wrong_character_control)
+    wrong_fixture_extent fixture_bytes_tampered wrong_character_control
+    missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -719,6 +784,22 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_character_control")
       string(JSON mutated SET "${mutated}" character_fixture controls wrong-row "\"missing-frame\"")
       set(expected_text "character control cause differs")
+    elseif(control STREQUAL "missing_hello_evidence")
+      string(JSON mutated REMOVE "${mutated}" hello_fixture)
+      set(expected_text "invalid report field hello_fixture")
+    elseif(control STREQUAL "wrong_hello_case")
+      string(JSON mutated SET "${mutated}" hello_fixture test_case "\"installed_consumer_smoke\"")
+      set(expected_text "Hello execution evidence differs from the required case")
+    elseif(control STREQUAL "wrong_hello_extent")
+      string(JSON mutated SET "${mutated}" hello_fixture assets firmware extent_bytes 1023)
+      set(expected_text "Hello fixture reported extent differs")
+    elseif(control STREQUAL "wrong_hello_digest")
+      string(REPEAT "0" 64 forged_digest)
+      string(JSON mutated SET "${mutated}" hello_fixture assets cartridge sha256 "\"${forged_digest}\"")
+      set(expected_text "Hello cartridge digest differs from the pinned image")
+    elseif(control STREQUAL "wrong_hello_control")
+      string(JSON mutated SET "${mutated}" hello_fixture disabled_printchar "\"unexpected-pass\"")
+      set(expected_text "Hello control cause differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")
@@ -1027,6 +1108,21 @@ function(qualify_validate_candidate output json expected_run expected_source exp
     qualify_json_get(actual_${field} "${projected}" "${field}")
   endforeach()
   qualify_json_get(actual_source "${projected}" source_snapshot sha256)
+  qualify_json_type(hello_seconds_type "${projected}" hello_build_seconds)
+  qualify_json_get(hello_seconds "${projected}" hello_build_seconds)
+  if(NOT hello_seconds_type STREQUAL "NUMBER" OR NOT hello_seconds GREATER 0)
+    qualify_fail("candidate Hello source build duration invalid")
+  endif()
+  qualify_json_get(hello_assembler_commit "${projected}" hello_assembler_commit)
+  set(hello_provenance "${QUALIFY_DIR}/hello-source-build/hello-provenance.txt")
+  if(NOT EXISTS "${hello_provenance}")
+    qualify_fail("Hello source build provenance is missing")
+  endif()
+  file(STRINGS "${hello_provenance}" assembler_record REGEX "^assembler_commit=")
+  if(NOT hello_assembler_commit STREQUAL "c7155b4fd3d33110f0eb098dede4295a8c008772" OR
+     NOT assembler_record STREQUAL "assembler_commit=${hello_assembler_commit}")
+    qualify_fail("Hello source build differs from the pinned assembler revision")
+  endif()
   if(NOT actual_schema STREQUAL "oddytwo-qualification-candidate-v1" OR
      NOT actual_run_id STREQUAL expected_run OR NOT actual_source STREQUAL expected_source OR
      NOT actual_source_base_revision STREQUAL expected_base OR NOT actual_result STREQUAL "passed")
@@ -1246,6 +1342,22 @@ if(QUALIFY_MODE STREQUAL "contracts")
 endif()
 
 if(QUALIFY_WORKER)
+  set(hello_build_dir "${QUALIFY_DIR}/hello-source-build")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E time "${CMAKE_COMMAND}"
+      "-DHELLO_BUILD_DIR=${hello_build_dir}" -P "${SOURCE_DIR}/tools/build-hello.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 160 RESULT_VARIABLE hello_build_result
+    OUTPUT_VARIABLE hello_build_output ERROR_VARIABLE hello_build_error)
+  if(NOT hello_build_result EQUAL 0 OR NOT EXISTS "${hello_build_dir}/hello.rom")
+    qualify_fail("Hello source build failed: ${hello_build_result}; ${hello_build_output}${hello_build_error}")
+  endif()
+  qualify_timed_span(hello_build_seconds "${hello_build_output}${hello_build_error}" "Hello source build")
+  file(STRINGS "${hello_build_dir}/hello-provenance.txt" assembler_record REGEX "^assembler_commit=")
+  if(NOT assembler_record MATCHES "^assembler_commit=([0-9a-f]+)$")
+    qualify_fail("Hello source build did not record its assembler revision")
+  endif()
+  set(hello_assembler_commit "${CMAKE_MATCH_1}")
   set(_lane_names ordinary)
   if(SANITIZERS)
     list(APPEND _lane_names sanitized)
@@ -1254,7 +1366,9 @@ if(QUALIFY_WORKER)
   set(_lane_summaries "{}")
   foreach(lane IN LISTS _lane_names)
     set(lane_root "${QUALIFY_DIR}/${lane}")
-    file(MAKE_DIRECTORY "${lane_root}")
+    file(MAKE_DIRECTORY "${lane_root}/hello-input")
+    set(lane_hello_cartridge "${lane_root}/hello-input/hello.rom")
+    file(COPY_FILE "${hello_build_dir}/hello.rom" "${lane_hello_cartridge}")
     if(lane STREQUAL "ordinary")
       set(lane_sanitizers OFF)
     else()
@@ -1266,6 +1380,7 @@ if(QUALIFY_WORKER)
         "-DBUILD_DIR=${lane_root}"
         "-DSANITIZERS=${lane_sanitizers}"
         "-DQUALIFICATION_RUN_ID=${_qualify_run_id}"
+        "-DODDYTWO_HELLO_CARTRIDGE_PATH=${lane_hello_cartridge}"
         -P "${_qualify_checker}"
       WORKING_DIRECTORY "${SOURCE_DIR}"
       TIMEOUT 120
@@ -1309,6 +1424,8 @@ if(QUALIFY_WORKER)
   string(JSON _worker_source_snapshot SET "${_worker_source_snapshot}" sha256 "\"${_source_digest}\"")
   string(JSON _worker_source_snapshot SET "${_worker_source_snapshot}" inputs "${_source_inputs_json}")
   string(JSON _worker_report SET "${_worker_report}" source_snapshot "${_worker_source_snapshot}")
+  string(JSON _worker_report SET "${_worker_report}" hello_build_seconds "${hello_build_seconds}")
+  string(JSON _worker_report SET "${_worker_report}" hello_assembler_commit "\"${hello_assembler_commit}\"")
   string(JSON _worker_report SET "${_worker_report}" lanes "${_lane_summaries}")
   string(JSON _worker_report SET "${_worker_report}" aggregate_controls "${_aggregate_control_json}")
   if(SANITIZERS)
@@ -1371,5 +1488,7 @@ if(NOT rename_result EQUAL 0)
   qualify_fail("atomic final report publication failed: ${rename_result}")
 endif()
 file(REMOVE "${_qualify_candidate}")
+qualify_json_get(hello_build_seconds "${final_json}" hello_build_seconds)
+message(STATUS "installed Hello homebrew: PASS; pinned source build ${hello_build_seconds}s")
 message(STATUS "qualification report: ${_qualify_final}")
 message(STATUS "qualification result: PASS; outer worker ${_outer_worker_seconds}s; report publication excluded")

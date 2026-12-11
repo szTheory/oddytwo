@@ -38,6 +38,7 @@ function(qualify_project_node output json path)
   if(type STREQUAL "OBJECT")
     if(path STREQUAL "candidate")
       set(allowed schema run_id result source_base_revision source_snapshot lanes
+        hello_assembler_commit hello_build_seconds
         aggregate_controls qualification_mode timing_scope differential_status
         hardware_status stock_firmware_status)
     elseif(path STREQUAL "candidate.lanes")
@@ -54,7 +55,7 @@ function(qualify_project_node output json path)
       set(allowed file sha256)
     elseif(path STREQUAL "root")
       set(allowed schema run_id result mode source_base_revision source_snapshot
-        toolchain sanitizers installed_library source_denial route fixtures character_fixture inventory
+        toolchain sanitizers installed_library source_denial route fixtures character_fixture hello_fixture inventory
         controls control_causes qualification_markers consumer_markers package_markers
         benchmark benchmark_controls nested_stage_timings)
       if(candidate_lane)
@@ -89,6 +90,13 @@ function(qualify_project_node output json path)
       set(allowed extent_bytes sha256)
     elseif(path STREQUAL "root.character_fixture.controls")
       set(allowed wrong-row reversed-bits missing-output)
+    elseif(path STREQUAL "root.hello_fixture")
+      set(allowed firmware_route_id cartridge_route_id character_route_id assets test_case result
+        disabled_printchar installed_library_sha256)
+    elseif(path STREQUAL "root.hello_fixture.assets")
+      set(allowed firmware cartridge glyphs)
+    elseif(path MATCHES "^root[.]hello_fixture[.]assets[.](firmware|cartridge|glyphs)$")
+      set(allowed extent_bytes sha256)
     elseif(path STREQUAL "root.inventory")
       set(allowed discovered_cases discovered_count executed_cases executed_count
         required_cases required_count skipped_count)

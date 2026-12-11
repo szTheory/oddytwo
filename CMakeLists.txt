@@ -148,6 +148,47 @@ if(BUILD_TESTING)
   )
   add_dependencies(oddytwo_character_fixture oddytwo_fixture_images)
 
+  set(ODDYTWO_HELLO_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture")
+  set(ODDYTWO_HELLO_FIXTURE_REBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture-rebuilt")
+  set(ODDYTWO_HELLO_FIXTURE_FILES
+    "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-firmware.bin"
+    "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-glyphs.bin")
+  set(ODDYTWO_HELLO_FIXTURE_REBUILT_FILES
+    "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}/hello-firmware.bin"
+    "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}/hello-glyphs.bin")
+  add_executable(oddytwo_emit_hello_firmware tools/emit_hello_firmware.c)
+  set_target_properties(oddytwo_emit_hello_firmware PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_HELLO_FIXTURE_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_HELLO_FIXTURE_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_HELLO_FIXTURE_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_hello_firmware> "${ODDYTWO_HELLO_FIXTURE_DIR}"
+    DEPENDS oddytwo_emit_hello_firmware tools/emit_hello_firmware.c
+    VERBATIM
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_HELLO_FIXTURE_REBUILT_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_HELLO_FIXTURE_REBUILT_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_hello_firmware> "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}"
+    DEPENDS oddytwo_emit_hello_firmware tools/emit_hello_firmware.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_hello_firmware
+    COMMAND "${CMAKE_COMMAND}" -E compare_files
+      "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-firmware.bin"
+      "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}/hello-firmware.bin"
+    COMMAND "${CMAKE_COMMAND}" -E compare_files
+      "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-glyphs.bin"
+      "${ODDYTWO_HELLO_FIXTURE_REBUILT_DIR}/hello-glyphs.bin"
+    DEPENDS ${ODDYTWO_HELLO_FIXTURE_FILES} ${ODDYTWO_HELLO_FIXTURE_REBUILT_FILES}
+    VERBATIM
+  )
+
   set(ODDYTWO_DOCKING_BEACON_DIR "${CMAKE_CURRENT_BINARY_DIR}/docking-beacon")
   set(ODDYTWO_DOCKING_BEACON_SHIM "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon-shim.bin")
   set(ODDYTWO_DOCKING_BEACON_CART "${ODDYTWO_DOCKING_BEACON_DIR}/docking-beacon.bin")
@@ -209,6 +250,7 @@ if(BUILD_TESTING)
     C_STANDARD_REQUIRED ON
     C_EXTENSIONS OFF
   )
+  add_dependencies(oddytwo_api_tests oddytwo_hello_firmware)
 
   add_executable(oddytwo_av_tests tests/av.c)
   target_link_libraries(oddytwo_av_tests PRIVATE OddyTwo::oddytwo)
@@ -235,6 +277,7 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_docking_beacon PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_hello_firmware PRIVATE /W4 /WX)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE /W4 /WX)
   else()
     target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -245,6 +288,7 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_diagnostic PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_docking_beacon PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_hello_firmware PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
 
@@ -302,11 +346,15 @@ if(BUILD_TESTING)
       api_av_pressure
       api_av_coincident
       api_av_time_edges
-      api_av_lifecycle
       api_av_partition)
     add_test(NAME "${case_name}" COMMAND oddytwo_api_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 15)
   endforeach()
+
+  add_test(NAME api_av_lifecycle COMMAND oddytwo_api_tests api_av_lifecycle
+    "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-firmware.bin"
+    "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-glyphs.bin")
+  set_tests_properties(api_av_lifecycle PROPERTIES TIMEOUT 15)
 
   add_test(NAME api_av_output COMMAND oddytwo_api_tests api_av_output)
   set_tests_properties(api_av_output PROPERTIES TIMEOUT 10)
@@ -353,6 +401,7 @@ if(BUILD_TESTING)
     "-DFIXTURE_TEST_MODE=installed_consumer_smoke"
     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
     "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
   set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
 endif()

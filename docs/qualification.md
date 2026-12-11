@@ -160,6 +160,20 @@ and checked literals. Register behavior is grounded in [Boris's
 technical notes](https://atarihq.com/danb/files/o2doc.pdf) and the
 [pinned MAME character model](https://github.com/mamedev/mame/blob/6791b703df25abfee13d3c4973a98a148584d066/src/devices/video/i8244.cpp#L621-L646).
 
+## Hello homebrew cartridge
+
+The canonical qualifier builds the [pinned Hello source](hello-homebrew.md)
+once and checks the resulting cartridge in every executed lane. The detached
+consumer observes the original replacement firmware boot the cartridge and
+draw `HELLO WORLD` from separate authored glyphs. Its paired `printchar` control
+reaches the same frame and fails at the expected foreground pixel.
+
+The `hello_fixture` lane record binds the installed test and disabled-service
+result to the relocated library and the three exact input images. The report
+records the assembler revision and cartridge build time. The outer worker
+span includes that time. A regular build and the Linux portable checks use
+their existing offline path. The macOS CI job runs the full qualification.
+
 ## Accuracy, host, and rights limits
 
 The fixture is an authored synthetic NTSC/8244 route. Its expected instruction

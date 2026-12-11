@@ -49,6 +49,9 @@ static const uint8_t cartridge_image[ODDYTWO_CARTRIDGE_BYTES] = {
     0xB8u, 0x20u, 0x23u, 0x5Au, 0xA0u, 0x84u, 0x05u
 };
 
+static const char *hello_firmware_path;
+static const char *hello_glyphs_path;
+
 static int expect_true(const char *case_name, int condition, const char *message)
 {
     if (condition) return 1;
@@ -57,6 +60,8 @@ static int expect_true(const char *case_name, int condition, const char *message
 }
 
 static int api_av_character_media_and_render(const char *case_name);
+static int api_audio_sample_equal(const oddytwo_audio_sample *left,
+                                  const oddytwo_audio_sample *right);
 
 #define EXPECT_CLEAN(case_name, condition, message) \
     do { \
@@ -119,6 +124,42 @@ static int label_equals(const uint8_t *actual,
 {
     return actual_size == expected_size &&
            (expected_size == 0u || memcmp(actual, expected, expected_size) == 0);
+}
+
+static int read_exact_file(const char *path, uint8_t *destination, size_t extent)
+{
+    if (path == NULL || destination == NULL || extent == 0u) return 0;
+    FILE *input = fopen(path, "rb");
+    if (input == NULL) return 0;
+    int ok = fread(destination, 1u, extent, input) == extent &&
+             fgetc(input) == EOF && ferror(input) == 0;
+    if (fclose(input) != 0) ok = 0;
+    return ok;
+}
+
+static int build_hello_focus_cartridge(
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES], int borrow_probe)
+{
+    static const uint8_t hello_program[] = {
+        0xB8u, 0x10u, 0xBBu, 0x4Au, 0xBCu, 0x20u, 0xBDu, 0x1Du,
+        0xBEu, 0x0Eu, 0x34u, 0x1Cu, 0x74u, 0xEAu, 0x34u, 0x27u,
+        0x84u, 0x18u
+    };
+    static const uint8_t borrow_program[] = {
+        0xB8u, 0x10u, 0xBBu, 0x4Au, 0xBCu, 0xE0u, 0xBDu, 0x0Cu,
+        0xBEu, 0x0Eu, 0x34u, 0x1Cu, 0xB9u, 0x55u, 0xBAu, 0x66u,
+        0x74u, 0xEAu, 0x84u, 0x1Au
+    };
+    static const uint8_t reset_vector[] = {0x44u, 0xC3u}; /* JMP 02C3h */
+    const uint8_t *program = borrow_probe != 0 ? borrow_program : hello_program;
+    size_t program_size = borrow_probe != 0 ? sizeof(borrow_program)
+                                             : sizeof(hello_program);
+    size_t loop_offset = borrow_probe != 0 ? 26u : 24u;
+
+    memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
+    memcpy(cartridge, reset_vector, sizeof(reset_vector));
+    memcpy(&cartridge[8u], program, program_size);
+    return cartridge[loop_offset] == 0x84u;
 }
 
 static int read_ram_exact(const oddytwo_machine *machine,
@@ -3344,6 +3385,492 @@ cleanup:
     return failed;
 }
 
+static int hello_route_refusal_preserves_pair(
+    const char *case_name,
+    oddytwo_machine *candidate,
+    oddytwo_machine *control,
+    const oddytwo_machine_config *replacement,
+    const oddytwo_character_descriptor *characters,
+    oddytwo_status expected,
+    const char *message)
+{
+    oddytwo_machine_test_state candidate_before;
+    oddytwo_machine_test_state candidate_after;
+    oddytwo_machine_test_state control_before;
+    oddytwo_machine_test_state control_after;
+    oddytwo_identity candidate_identity_before;
+    oddytwo_identity candidate_identity_after;
+    oddytwo_identity control_identity_before;
+    oddytwo_identity control_identity_after;
+
+    copy_test_state(candidate, &candidate_before);
+    copy_test_state(control, &control_before);
+    if (copy_identity(candidate, &candidate_identity_before) != ODDYTWO_STATUS_OK ||
+        copy_identity(control, &control_identity_before) != ODDYTWO_STATUS_OK) return 0;
+    oddytwo_status actual = characters != NULL
+        ? oddytwo_machine_replace_routes_with_characters(
+              candidate, replacement, characters)
+        : oddytwo_machine_replace_routes(candidate, replacement);
+    copy_test_state(candidate, &candidate_after);
+    copy_test_state(control, &control_after);
+    int preserved = actual == expected &&
+        states_equal(&candidate_before, &candidate_after) &&
+        states_equal(&control_before, &control_after) &&
+        copy_identity(candidate, &candidate_identity_after) == ODDYTWO_STATUS_OK &&
+        copy_identity(control, &control_identity_after) == ODDYTWO_STATUS_OK &&
+        memcmp(&candidate_identity_before, &candidate_identity_after,
+               sizeof(candidate_identity_before)) == 0 &&
+        memcmp(&control_identity_before, &control_identity_after,
+               sizeof(control_identity_before)) == 0;
+    return expect_true(case_name, preserved, message);
+}
+
+static int api_av_hello_firmware(const char *case_name)
+{
+    int failed = 0;
+    oddytwo_machine *candidate = NULL;
+    oddytwo_machine *control = NULL;
+    oddytwo_machine *borrow = NULL;
+    oddytwo_machine_config legacy_config;
+    oddytwo_machine_config hello_config;
+    oddytwo_machine_config disabled_config;
+    oddytwo_machine_config borrow_config;
+    oddytwo_machine_config invalid;
+    oddytwo_character_descriptor characters;
+    oddytwo_character_descriptor invalid_characters;
+    oddytwo_identity identity;
+    oddytwo_identity control_identity;
+    oddytwo_character_identity character_identity;
+    oddytwo_machine_test_state state;
+    oddytwo_run_result run;
+    uint8_t firmware_template[ODDYTWO_SHIM_BYTES];
+    uint8_t firmware_source[ODDYTWO_SHIM_BYTES];
+    uint8_t disabled_firmware[ODDYTWO_SHIM_BYTES];
+    uint8_t glyph_source[ODDYTWO_CHARACTER_BYTES];
+    uint8_t oversized_glyphs[ODDYTWO_CHARACTER_BYTES + 1u];
+    uint8_t expected_glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    uint8_t cartridge_source[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t borrow_cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t oversized_label[ODDYTWO_ID_LABEL_CAPACITY];
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t disabled_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_audio_sample candidate_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    oddytwo_audio_sample control_audio[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t candidate_audio_count = 0u;
+    size_t control_audio_count = 0u;
+    size_t character_identity_capacity = sizeof(character_identity);
+    static const uint8_t firmware_label_expected[] = "hello firmware";
+    static const uint8_t disabled_label_expected[] = "disabled gfxoff";
+    static const uint8_t cartridge_label_expected[] = "focused hello";
+    static const uint8_t glyph_label_expected[] = "authored glyphs";
+    static const uint8_t expected_h[] = {
+        0x44u, 0x44u, 0x44u, 0x7Cu, 0x44u, 0x44u, 0x44u
+    };
+    static const uint8_t expected_e[] = {
+        0x7Cu, 0x40u, 0x40u, 0x78u, 0x40u, 0x40u, 0x7Cu
+    };
+    static const uint8_t expected_l[] = {
+        0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x40u, 0x7Cu
+    };
+    static const uint8_t expected_o[] = {
+        0x38u, 0x44u, 0x44u, 0x44u, 0x44u, 0x44u, 0x38u
+    };
+    static const uint8_t expected_w[] = {
+        0x44u, 0x44u, 0x44u, 0x54u, 0x54u, 0x54u, 0x28u
+    };
+    static const uint8_t expected_r[] = {
+        0x78u, 0x44u, 0x44u, 0x78u, 0x50u, 0x48u, 0x44u
+    };
+    static const uint8_t expected_d[] = {
+        0x78u, 0x44u, 0x44u, 0x44u, 0x44u, 0x44u, 0x78u
+    };
+    uint8_t firmware_label[] = "hello firmware";
+    uint8_t disabled_label[] = "disabled gfxoff";
+    uint8_t cartridge_label[] = "focused hello";
+    uint8_t glyph_label[] = "authored glyphs";
+
+    if (hello_firmware_path == NULL || hello_glyphs_path == NULL) {
+        return expect_true(case_name, 0,
+                           "api_av_lifecycle requires the generated firmware and glyph paths");
+    }
+    EXPECT_CLEAN(case_name,
+                 read_exact_file(hello_firmware_path, firmware_template,
+                                 sizeof(firmware_template)) &&
+                     read_exact_file(hello_glyphs_path, glyph_source,
+                                     sizeof(glyph_source)),
+                 "generated firmware and glyph files must have exact independent extents");
+    memcpy(&expected_glyphs[0x1Du * 8u], expected_h, sizeof(expected_h));
+    memcpy(&expected_glyphs[0x12u * 8u], expected_e, sizeof(expected_e));
+    memcpy(&expected_glyphs[0x0Eu * 8u], expected_l, sizeof(expected_l));
+    memcpy(&expected_glyphs[0x17u * 8u], expected_o, sizeof(expected_o));
+    memcpy(&expected_glyphs[0x11u * 8u], expected_w, sizeof(expected_w));
+    memcpy(&expected_glyphs[0x13u * 8u], expected_r, sizeof(expected_r));
+    memcpy(&expected_glyphs[0x1Au * 8u], expected_d, sizeof(expected_d));
+    EXPECT_CLEAN(case_name,
+                 memcmp(glyph_source, expected_glyphs, sizeof(glyph_source)) == 0 &&
+                     firmware_template[0u] == 0x84u && firmware_template[1u] == 0x00u &&
+                     memcmp(&firmware_template[0x011Cu],
+                            (const uint8_t[]){0x23u, 0xB7u, 0x39u, 0xB9u,
+                                             0xA0u, 0x23u, 0x00u, 0x91u, 0x83u},
+                            9u) == 0 &&
+                     memcmp(&firmware_template[0x0127u],
+                            (const uint8_t[]){0x23u, 0xB7u, 0x39u, 0xB9u,
+                                             0xA0u, 0x23u, 0x20u, 0x91u, 0x83u},
+                            9u) == 0 &&
+                     firmware_template[0x03EAu] == 0x24u &&
+                     firmware_template[0x03EBu] == 0x80u,
+                 "literal glyph table and documented firmware entry vectors must match independent expectations");
+    EXPECT_CLEAN(case_name,
+                 ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE == 4 &&
+                     ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE == 5,
+                 "new descriptive route IDs must retain their stable values");
+
+    make_standard_config(&legacy_config, shim_image, cartridge_image);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&legacy_config, &candidate) ==
+                         ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_create(&legacy_config, &control) ==
+                         ODDYTWO_STATUS_OK,
+                 "paired legacy machines must exist for refusal continuation");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(candidate, 200u, 200u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     oddytwo_machine_run_until(control, 200u, 200u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED,
+                 "paired legacy machines must hold equivalent guest and output progress before refusal probes");
+
+    make_config(&hello_config, firmware_template, sizeof(firmware_template),
+                cartridge_image, sizeof(cartridge_image),
+                firmware_label, sizeof(firmware_label) - 1u,
+                cartridge_label, sizeof(cartridge_label) - 1u);
+    hello_config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE;
+    hello_config.cartridge_route_id =
+        ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = glyph_source;
+    characters.table.size = sizeof(glyph_source);
+    characters.label = glyph_label;
+    characters.label_size = sizeof(glyph_label) - 1u;
+
+    invalid = hello_config;
+    invalid.shim_route_id = UINT32_MAX;
+    invalid.shim.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_UNSUPPORTED,
+                     "unknown route IDs must be rejected before span validation"),
+                 "unknown route ID refusal must preserve both machines");
+    invalid = hello_config;
+    invalid.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE;
+    invalid.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    invalid.shim.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_UNSUPPORTED,
+                     "mixed firmware and cartridge routes must be rejected before span validation"),
+                 "mixed route tuple refusal must preserve both machines");
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &hello_config, NULL,
+                     ODDYTWO_STATUS_UNSUPPORTED,
+                     "replacement firmware and homebrew cartridge require the character-aware route"),
+                 "incomplete route tuple refusal must preserve both machines");
+
+    invalid = hello_config;
+    invalid.shim.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "null firmware span on the admitted route must be invalid media"),
+                 "null firmware span refusal must preserve both machines");
+    invalid = hello_config;
+    invalid.shim.size = ODDYTWO_SHIM_BYTES - 1u;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "short firmware span on the admitted route must be invalid media"),
+                 "short firmware span refusal must preserve both machines");
+    invalid = hello_config;
+    invalid.cartridge.size = ODDYTWO_CARTRIDGE_BYTES - 1u;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "short cartridge span on the admitted route must be invalid media"),
+                 "short cartridge span refusal must preserve both machines");
+    memcpy(oversized_glyphs, glyph_source, sizeof(glyph_source));
+    oversized_glyphs[ODDYTWO_CHARACTER_BYTES] = 0xA5u;
+    invalid_characters = characters;
+    invalid_characters.table.data = oversized_glyphs;
+    invalid_characters.table.size = ODDYTWO_CHARACTER_BYTES + 1u;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &hello_config,
+                     &invalid_characters, ODDYTWO_STATUS_INVALID_MEDIA,
+                     "oversized glyph table on the admitted route must be invalid media"),
+                 "oversized glyph table refusal must preserve both machines");
+    memset(oversized_label, 0x41, sizeof(oversized_label));
+    invalid = hello_config;
+    invalid.shim_label = oversized_label;
+    invalid.shim_label_size = sizeof(oversized_label);
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &invalid, &characters,
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                     "oversized firmware label must be invalid media"),
+                 "oversized firmware label refusal must preserve both machines");
+    invalid_characters = characters;
+    invalid_characters.label = NULL;
+    invalid_characters.label_size = 1u;
+    EXPECT_CLEAN(case_name,
+                 hello_route_refusal_preserves_pair(
+                     case_name, candidate, control, &hello_config,
+                     &invalid_characters, ODDYTWO_STATUS_INVALID_MEDIA,
+                     "positive character label length requires readable storage"),
+                 "null character label refusal must preserve both machines");
+
+    uint8_t legacy_candidate_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t legacy_control_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(candidate, 5984u, 5984u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     oddytwo_machine_run_until(control, 5984u, 5984u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     consume_api_av_frame(case_name, candidate, 1u, 5984u,
+                                          legacy_candidate_pixels) &&
+                     consume_api_av_frame(case_name, control, 1u, 5984u,
+                                          legacy_control_pixels) &&
+                     memcmp(legacy_candidate_pixels, legacy_control_pixels,
+                            sizeof(legacy_candidate_pixels)) == 0,
+                 "both legacy routes must complete the same frame after every refused replacement");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_read_audio(candidate, candidate_audio,
+                                            ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                            &candidate_audio_count) == ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_read_audio(control, control_audio,
+                                                ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                                &control_audio_count) == ODDYTWO_STATUS_OK &&
+                     candidate_audio_count == control_audio_count,
+                 "legacy route audio continuation must remain readable after refusal");
+    for (size_t index = 0u; index < candidate_audio_count; ++index) {
+        EXPECT_CLEAN(case_name,
+                     api_audio_sample_equal(&candidate_audio[index],
+                                            &control_audio[index]),
+                     "paired legacy audio must remain identical after refusal");
+    }
+
+    memcpy(firmware_source, firmware_template, sizeof(firmware_template));
+    memcpy(disabled_firmware, firmware_template, sizeof(firmware_template));
+    EXPECT_CLEAN(case_name, disabled_firmware[0x011Cu] == 0x23u,
+                 "gfxoff control preimage must be the original MOV A immediate");
+    disabled_firmware[0x011Cu] = 0x83u; /* RET skips the real display-off writes. */
+    EXPECT_CLEAN(case_name,
+                 build_hello_focus_cartridge(cartridge_source, 0) &&
+                     build_hello_focus_cartridge(borrow_cartridge, 1),
+                 "focused cartridge reset/start vectors and bounded loops must compose");
+    make_config(&hello_config, firmware_source, sizeof(firmware_source),
+                cartridge_source, sizeof(cartridge_source),
+                firmware_label, sizeof(firmware_label) - 1u,
+                cartridge_label, sizeof(cartridge_label) - 1u);
+    hello_config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE;
+    hello_config.cartridge_route_id =
+        ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    disabled_config = hello_config;
+    disabled_config.shim.data = disabled_firmware;
+    disabled_config.shim_label = disabled_label;
+    disabled_config.shim_label_size = sizeof(disabled_label) - 1u;
+    characters.table.data = glyph_source;
+    characters.table.size = sizeof(glyph_source);
+    characters.label = glyph_label;
+    characters.label_size = sizeof(glyph_label) - 1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(
+                     candidate, &hello_config, &characters) == ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_replace_routes_with_characters(
+                         control, &disabled_config, &characters) == ODDYTWO_STATUS_OK,
+                 "successful replacement with each complete new media tuple must be accepted");
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.guest_ticks == 0u && state.cpu.pc == 0u &&
+                     state.vdc.character_table != NULL &&
+                     state.vdc.display_control == 0u &&
+                     copy_identity(candidate, &identity) == ODDYTWO_STATUS_OK &&
+                     identity.shim_route_id == ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE &&
+                     identity.cartridge_route_id ==
+                         ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE &&
+                     label_equals(identity.shim_label, identity.shim_label_size,
+                                  firmware_label_expected,
+                                  sizeof(firmware_label_expected) - 1u) &&
+                     label_equals(identity.cartridge_label,
+                                  identity.cartridge_label_size,
+                                  cartridge_label_expected,
+                                  sizeof(cartridge_label_expected) - 1u) &&
+                     oddytwo_machine_copy_character_identity(
+                         candidate, &character_identity,
+                         &character_identity_capacity) == ODDYTWO_STATUS_OK &&
+                     character_identity.route_id ==
+                         ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE &&
+                     label_equals(character_identity.label,
+                                  character_identity.label_size,
+                                  glyph_label_expected,
+                                  sizeof(glyph_label_expected) - 1u),
+                 "replacement must start at tick zero and expose the copied complete media identity");
+
+    make_config(&borrow_config, firmware_source, sizeof(firmware_source),
+                borrow_cartridge, sizeof(borrow_cartridge),
+                firmware_label, sizeof(firmware_label) - 1u,
+                cartridge_label, sizeof(cartridge_label) - 1u);
+    borrow_config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE;
+    borrow_config.cartridge_route_id =
+        ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(
+                     &borrow_config, &characters, &borrow) == ODDYTWO_STATUS_OK &&
+                     borrow != NULL,
+                 "borrow guest must use the same complete public route");
+
+    /* Mutate every caller-owned asset and label after the successful copies. */
+    memset(firmware_source, 0xD1, sizeof(firmware_source));
+    memset(disabled_firmware, 0xD2, sizeof(disabled_firmware));
+    memset(cartridge_source, 0xD3, sizeof(cartridge_source));
+    memset(borrow_cartridge, 0xD9, sizeof(borrow_cartridge));
+    memset(glyph_source, 0xD4, sizeof(glyph_source));
+    memset(firmware_label, 0xD5, sizeof(firmware_label) - 1u);
+    memset(disabled_label, 0xD6, sizeof(disabled_label) - 1u);
+    memset(cartridge_label, 0xD7, sizeof(cartridge_label) - 1u);
+    memset(glyph_label, 0xD8, sizeof(glyph_label) - 1u);
+    character_identity_capacity = sizeof(character_identity);
+    EXPECT_CLEAN(case_name,
+                 copy_identity(candidate, &identity) == ODDYTWO_STATUS_OK &&
+                     copy_identity(control, &control_identity) == ODDYTWO_STATUS_OK &&
+                     identity.shim_label_size == sizeof(firmware_label_expected) - 1u &&
+                     label_equals(identity.shim_label, identity.shim_label_size,
+                                  firmware_label_expected,
+                                  sizeof(firmware_label_expected) - 1u) &&
+                     label_equals(identity.cartridge_label,
+                                  identity.cartridge_label_size,
+                                  cartridge_label_expected,
+                                  sizeof(cartridge_label_expected) - 1u) &&
+                     label_equals(control_identity.shim_label,
+                                  control_identity.shim_label_size,
+                                  disabled_label_expected,
+                                  sizeof(disabled_label_expected) - 1u) &&
+                     label_equals(control_identity.cartridge_label,
+                                  control_identity.cartridge_label_size,
+                                  cartridge_label_expected,
+                                  sizeof(cartridge_label_expected) - 1u) &&
+                     oddytwo_machine_copy_character_identity(
+                         candidate, &character_identity,
+                         &character_identity_capacity) == ODDYTWO_STATUS_OK &&
+                     label_equals(character_identity.label,
+                                  character_identity.label_size,
+                                  glyph_label_expected,
+                                  sizeof(glyph_label_expected) - 1u),
+                 "caller asset and label mutations must not change copied media identities");
+
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.cpu.pc == 0u &&
+                     oddytwo_machine_run_until(candidate, 2u, 2u, &run) ==
+                         ODDYTWO_STATUS_OK,
+                 "machine must begin at reset before executing the first vector");
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.cpu.pc == 0x0400u,
+                 "reset must charge two ticks before entering the cartridge vector at 0400h");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(candidate, 4u, 2u, &run) ==
+                         ODDYTWO_STATUS_OK,
+                 "first cartridge vector must finish its bounded two-tick dispatch");
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.cpu.pc == 0x02C3u,
+                 "the cartridge's first real jump must reach firmware startup at 02C3h");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(candidate, 18u, 14u, &run) ==
+                         ODDYTWO_STATUS_OK,
+                 "firmware startup must complete its bounded initialization sequence");
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.cpu.pc == 0x0408u,
+                 "firmware startup must initialize the VDC then enter cartridge code at 0408h");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(candidate, 5984u, 5966u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     run.guest_ticks == 5966u &&
+                     oddytwo_machine_run_until(control, 5984u, 5984u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED,
+                 "positive and skipped-gfxoff guests must follow the same bounded frame run");
+    copy_test_state(candidate, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.display_control == 0x20u &&
+                     state.vdc.regular_character[0][0] == 0x20u &&
+                     state.vdc.regular_character[0][1] == 0x4Au &&
+                     state.vdc.regular_character[0][2] == 0xD8u &&
+                     state.vdc.regular_character[0][3] == 0x0Eu &&
+                     state.cpu.ram[0] == 0x14u && state.cpu.ram[3] == 0x52u &&
+                     state.cpu.ram[4] == 0x20u && state.cpu.ram[5] == 0xD8u &&
+                     state.cpu.ram[6] == 0x0Eu,
+                 "printchar must transmit Y/X/pointer/color, preserve guest Y, and return adjusted registers");
+    EXPECT_CLEAN(case_name,
+                 consume_api_av_frame(case_name, candidate, 1u, 5984u, pixels) &&
+                     consume_api_av_frame(case_name, control, 1u, 5984u,
+                                          disabled_pixels),
+                 "positive and negative guest runs must publish their completed frame");
+    EXPECT_CLEAN(case_name,
+                 pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 160u] == 15u &&
+                     pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 161u] == 15u &&
+                     pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 168u] == 15u &&
+                     pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 169u] == 15u &&
+                     pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 158u] == 0u &&
+                     pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 162u] == 0u &&
+                     pixels[33u * ODDYTWO_VIDEO_STRIDE_BYTES + 160u] == 15u,
+                 "independent H glyph bits must render at the literal row, column, color, and neighboring background");
+    copy_test_state(control, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.display_control == 0x20u &&
+                     state.vdc.regular_character[0][0] == 0u &&
+                     disabled_pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 160u] == 0u &&
+                     disabled_pixels[32u * ODDYTWO_VIDEO_STRIDE_BYTES + 168u] == 0u,
+                 "RET at gfxoff must leave foreground writes gated and the literal H pixels absent");
+    puts("api_av_hello_gfxoff_control: PASS");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(borrow, 512u, 512u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED,
+                 "borrow vector must reach printchar and remain bounded");
+    copy_test_state(borrow, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.regular_character[0][0] == 0xE0u &&
+                     state.vdc.regular_character[0][1] == 0x4Au &&
+                     state.vdc.regular_character[0][2] == 0xF0u &&
+                     state.vdc.regular_character[0][3] == 0x0Fu &&
+                     state.cpu.ram[0] == 0x14u && state.cpu.ram[1] == 0x55u &&
+                     state.cpu.ram[2] == 0x66u && state.cpu.ram[3] == 0x52u &&
+                     state.cpu.ram[4] == 0xE0u && state.cpu.ram[5] == 0xF0u &&
+                     state.cpu.ram[6] == 0x0Fu,
+                 "nine-bit borrow must wrap to F0h/bit 8 while preserving R1, R2, and R4");
+    puts("api_av_hello_pointer_borrow: PASS");
+    puts("api_av_hello_guest: PASS");
+
+cleanup:
+    oddytwo_machine_destroy(borrow);
+    oddytwo_machine_destroy(control);
+    oddytwo_machine_destroy(candidate);
+    return failed == 0;
+}
+
 static int case_api_av_lifecycle(void)
 {
     const char *case_name = "api_av_lifecycle";
@@ -3582,6 +4109,9 @@ static int case_api_av_lifecycle(void)
     EXPECT_CLEAN(case_name,
                  api_av_character_media_and_render(case_name),
                  "character route admission, rendering, and lifecycle checks failed");
+    EXPECT_CLEAN(case_name,
+                 api_av_hello_firmware(case_name),
+                 "Hello media admission, startup, service execution, and raster checks failed");
 
 cleanup:
     oddytwo_machine_destroy(machine);
@@ -4668,8 +5198,11 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc != 2) {
-        fprintf(stderr, "expected one named API case or --list-cases\n");
+    if (argc == 4 && strcmp(argv[1], "api_av_lifecycle") == 0) {
+        hello_firmware_path = argv[2];
+        hello_glyphs_path = argv[3];
+    } else if (argc != 2) {
+        fprintf(stderr, "expected one named API case or api_av_lifecycle with firmware and glyph paths\n");
         return 2;
     }
     for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {

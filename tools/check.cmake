@@ -73,6 +73,11 @@ set(_oddytwo_required_consumer_markers
   "consumer_refusal_continuation: PASS"
   "consumer_character_route: PASS"
 )
+if(ODDYTWO_HELLO_CARTRIDGE_PATH)
+  list(APPEND _oddytwo_required_consumer_markers "consumer_hello_route: PASS")
+elseif(QUALIFICATION_RUN_ID)
+  message(FATAL_ERROR "full qualification requires the rebuilt Hello cartridge input")
+endif()
 set(_oddytwo_required_package_markers
   "package_source_denied: PASS"
   "package_missing_config: PASS"
@@ -597,6 +602,7 @@ if(DEFINED FIXTURE_TEST_MODE AND NOT FIXTURE_TEST_MODE STREQUAL "")
       "-DODDYTWO_STAGE_DIR=${stage_dir}"
       "-DODDYTWO_CTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
       "-DODDYTWO_SANITIZER_STATUS=${consumer_sanitizer_status}"
+      "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
       "-DSANITIZERS=${SANITIZERS}"
       -P "${SOURCE_DIR}/tools/check-installed-consumer.cmake")
     foreach(marker IN LISTS _oddytwo_required_consumer_markers _oddytwo_required_package_markers)
@@ -1091,6 +1097,13 @@ function(write_lane_report lane_status)
   string(JSON fixtures_object SET "${fixtures_object}" recipe "${reproduction}")
   string(JSON report SET "${report}" fixtures "${fixtures_object}")
   string(JSON report SET "${report}" character_fixture "${character_report}")
+  if(ODDYTWO_HELLO_CARTRIDGE_PATH)
+    if(NOT EXISTS "${BUILD_DIR}/hello-route-report.json")
+      message(FATAL_ERROR "completed lane lacks installed Hello execution evidence")
+    endif()
+    file(READ "${BUILD_DIR}/hello-route-report.json" hello_report)
+    string(JSON report SET "${report}" hello_fixture "${hello_report}")
+  endif()
 
   list(LENGTH _oddytwo_required_cases required_case_count)
   list(LENGTH discovered_cases discovered_case_count)
@@ -1270,6 +1283,7 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
     "API test build: compiles a private core copy so seeded guest-time hooks stay out of the installed library\n")
   run_timed("configure" "${CMAKE_COMMAND}" -S "${SOURCE_DIR}" -B "${BUILD_DIR}"
     -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+    "-DODDYTWO_HELLO_CARTRIDGE_PATH:FILEPATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
     "-DODDYTWO_SANITIZERS=${sanitizer_option}")
   if(SANITIZERS)
     if(NOT EXISTS "${BUILD_DIR}/sanitizer-status.txt")
@@ -1339,13 +1353,16 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
 
   set(stage_dir "${BUILD_DIR}/stage")
   run_timed("install" "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config Release --prefix "${stage_dir}")
-  file(GLOB_RECURSE installed_character_fixtures LIST_DIRECTORIES FALSE
+  file(GLOB_RECURSE installed_test_assets LIST_DIRECTORIES FALSE
     "${stage_dir}/character-cartridge.bin"
     "${stage_dir}/character-table.bin"
     "${stage_dir}/oddytwo_emit_character_cartridge"
-    "${stage_dir}/oddytwo_emit_character_cartridge.exe")
-  if(installed_character_fixtures)
-    message(FATAL_ERROR "native package staging contains character test inputs or their emitter")
+    "${stage_dir}/oddytwo_emit_character_cartridge.exe"
+    "${stage_dir}/hello.rom"
+    "${stage_dir}/hello-*.bin"
+    "${stage_dir}/oddytwo_emit_hello_firmware*")
+  if(installed_test_assets)
+    message(FATAL_ERROR "native package staging contains test inputs or their emitters")
   endif()
   if(NOT EXISTS "${stage_dir}/include/oddytwo/machine.h")
     message(FATAL_ERROR "installed native header is missing")

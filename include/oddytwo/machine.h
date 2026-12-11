@@ -47,7 +47,9 @@ typedef enum oddytwo_board_id {
 typedef enum oddytwo_asset_route_id {
     ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM = 1,
     ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE = 2,
-    ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE = 3
+    ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE = 3,
+    ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE = 4,
+    ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE = 5
 } oddytwo_asset_route_id;
 
 typedef struct oddytwo_span {

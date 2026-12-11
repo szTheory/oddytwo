@@ -6,6 +6,9 @@ OddyTwo requires CMake 3.21 or newer and a C compiler supporting strict C17.
 The installed library has no third-party runtime dependency. The local route
 qualification also uses Git for its base revision and sorted source-input
 fingerprint. Git is not used by the installed library or consumer at runtime.
+The canonical qualification also uses Git, Make and the host C compiler to
+build the pinned Macroassembler AS snapshot for the Hello homebrew test. That
+step needs GitHub access. Plain configure, build, and install stay offline.
 
 ## Configure, build, and qualify
 
@@ -49,8 +52,8 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and eight consumer markers. These are distinct from the required case inventory and
-from disposable report-mutation, lock, and interruption controls. The
+and nine consumer markers in a full qualification, alongside the required case
+inventory and disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 
 The source denial observed here uses Darwin `sandbox-exec`, which is deprecated
@@ -73,6 +76,10 @@ playable guest on the same native profile. The qualification runs its scripted
 steering, docking, audio and restart check through the public API.
 It also runs the [original character cartridge](qualification.md#original-character-cartridge)
 through the relocated installed package.
+The [Hello homebrew check](hello-homebrew.md) uses the same relocated library
+to boot a third-party cartridge with original replacement firmware and authored
+glyphs. Its paired control disables `printchar` and verifies the expected pixel
+failure.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed
