@@ -80,9 +80,11 @@ The [Hello homebrew check](hello-homebrew.md) uses the same relocated library
 to boot a third-party cartridge with original replacement firmware and authored
 glyphs. Its paired control disables `printchar` and verifies the expected pixel
 failure. The [Joystick Demonstration check](joystick-homebrew.md) uses
-the same installed library to prove one scripted joystick movement. It checks
-the neutral dot, the shifted right arrow, the unaffected wrong-port run, and the
-failure when the firmware stops arming its graphics table.
+the same installed library to verify eight directional inputs and Fire.
+It checks the exact arrow and position for each direction, the larger sprite
+while Fire is held, and the normal size after release. The wrong-port run
+retains the neutral result. The graphics-table control verifies the expected
+failure when the firmware stops arming the table.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed

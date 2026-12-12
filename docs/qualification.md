@@ -179,10 +179,11 @@ their existing offline path. The macOS CI job runs the full qualification.
 The canonical qualifier uses the same pinned assembler to assemble the
 [Joystick Demonstration v1.3 source and original firmware](joystick-homebrew.md)
 twice each. Both lanes use the verified bytes. The detached consumer checks
-the idle dot and one step to the right, including the arrow silhouette and the
-guest's coordinate values. Neutral and wrong-port runs keep the idle raster.
-A separate run disables `tableend` and requires a specific raster failure after
-the guest advances.
+the idle dot and all eight directions, including each authored arrow and the
+guest's coordinate values. Fire tests cover doubling, release, and Fire while
+moving. Neutral and wrong-port runs keep the idle raster. A separate run
+disables `tableend` and requires a specific raster failure after the guest
+advances.
 
 The `joystick_fixture` lane record ties the executed child case, its disabled
 service result, and the cartridge and firmware digests to the relocated

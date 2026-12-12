@@ -22,7 +22,9 @@ saved_a		equ	039h
 saved_p1	equ	03Ah
 saved_p2	equ	03Bh
 saved_port	equ	03Ch
-joystick_right_flag	equ	03Dh
+joystick_x_delta	equ	03Ch
+joystick_y_delta	equ	03Dh
+joystick_inputs	equ	03Eh
 
 ; Enable external RAM for the guest's descending VDC update table.
 	org	extramenable
@@ -90,8 +92,8 @@ selectgame_service:
 	JMP	0408h
 
 ; Sample the electrical BUS using the guest-selected joystick port in R1.
-; The demo's horizontal scope requires neutral and right offsets. Fire is
-; returned through F0 to preserve the cartridge's documented call convention.
+; Return signed unit offsets in R2/R3 and the fire contact in F0. Opposing
+; contacts on one axis cancel that axis, matching neutral center behavior.
 	org	getjoystick
 getjoystick_service:
 	JMP	getjoystick_body
@@ -113,30 +115,59 @@ getjoystick_body:
 	MOV	R0,#saved_p2
 	IN	A,P2
 	MOV	@R0,A
-	MOV	A,#0
-	MOV	R0,#joystick_right_flag
-	MOV	@R0,A
 	MOV	R0,#saved_port
 	MOV	A,@R0
 	OUTL	P2,A
 	MOV	A,#0FBh
 	OUTL	P1,A
 	INS	A,BUS
-	MOV	R7,A
 	CPL	A
-	JB1	joystick_right
-	JMP	joystick_fire
-joystick_right:
-	MOV	R0,#joystick_right_flag
-	MOV	A,#1
+	MOV	R0,#joystick_inputs
 	MOV	@R0,A
-joystick_fire:
-	MOV	A,R7
-	CPL	A
+	MOV	R0,#joystick_x_delta
+	CLR	A
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	MOV	R0,#joystick_inputs
+	MOV	A,@R0
 	JB4	joystick_fire_pressed
-	JMP	joystick_restore_ports
+	JMP	joystick_read_horizontal
 joystick_fire_pressed:
 	CPL	F0
+joystick_read_horizontal:
+	MOV	R0,#joystick_inputs
+	MOV	A,@R0
+	JB1	joystick_right_or_conflict
+	JB3	joystick_set_left
+	JMP	joystick_read_vertical
+joystick_right_or_conflict:
+	JB3	joystick_read_vertical
+	MOV	R0,#joystick_x_delta
+	MOV	A,#1
+	MOV	@R0,A
+	JMP	joystick_read_vertical
+joystick_set_left:
+	MOV	R0,#joystick_x_delta
+	MOV	A,#0FFh
+	MOV	@R0,A
+	JMP	joystick_read_vertical
+joystick_read_vertical:
+	MOV	R0,#joystick_inputs
+	MOV	A,@R0
+	JB0	joystick_check_up_only
+	JB2	joystick_set_down
+	JMP	joystick_restore_ports
+joystick_check_up_only:
+	JB2	joystick_restore_ports
+	MOV	R0,#joystick_y_delta
+	MOV	A,#0FFh
+	MOV	@R0,A
+	JMP	joystick_restore_ports
+joystick_set_down:
+	MOV	R0,#joystick_y_delta
+	MOV	A,#1
+	MOV	@R0,A
 joystick_restore_ports:
 	MOV	R0,#saved_p2
 	MOV	A,@R0
@@ -145,27 +176,59 @@ joystick_restore_ports:
 	MOV	A,@R0
 	OUTL	P1,A
 	SEL	RB1
-	MOV	R0,#joystick_right_flag
+	MOV	R0,#joystick_x_delta
 	MOV	A,@R0
-	JZ	joystick_done
-	MOV	R2,#1
-joystick_done:
+	MOV	R2,A
+	INC	R0
+	MOV	A,@R0
+	MOV	R3,A
 	EN	I
 	RET
 
-; The demo uses direction zero for right. The neutral case is handled by the
-; cartridge after it observes zero X and Y offsets.
+; Map signed unit deltas to the guest's eight arrow indices. Neutral maps to
+; right; the guest assigns its separate neutral-dot shape after this call.
 	org	decodejoystick
 decodejoystick_service:
 	MOV	A,R2
-	JZ	decode_vertical
-	JB7	decode_left
-	MOV	R1,#0
+	JZ	decode_x_neutral
+	JB7	decode_x_negative
+	MOV	A,R3
+	JZ	decode_right
+	JB7	decode_up_right
+	MOV	R1,#7
 	RET
+
+decode_up_right:
+	MOV	R1,#1
+	RET
+
+decode_x_negative:
+	MOV	A,R3
+	JZ	decode_left
+	JB7	decode_up_left
+	MOV	R1,#5
+	RET
+
+decode_up_left:
+	MOV	R1,#3
+	RET
+
 decode_left:
 	MOV	R1,#4
 	RET
-decode_vertical:
+
+decode_x_neutral:
+	MOV	A,R3
+	JZ	decode_right
+	JB7	decode_up
+	MOV	R1,#6
+	RET
+
+decode_up:
+	MOV	R1,#2
+	RET
+
+decode_right:
 	MOV	R1,#0
 	RET
 

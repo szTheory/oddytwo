@@ -1908,27 +1908,29 @@ static int check_joystick_capture_schedule(const av_capture *capture,
 }
 
 static int create_joystick_input_events(oddytwo_input_event events[2],
-                                        int right_port)
+                                        int joystick_port, uint8_t buttons)
 {
-    if (events == NULL || (right_port != 0 && right_port != 1)) return 0;
+    if (events == NULL || (joystick_port != 0 && joystick_port != 1) ||
+        (buttons & (uint8_t)~0x1Fu) != 0u) return 0;
     memset(events, 0, sizeof(oddytwo_input_event) * 2u);
     events[0].guest_tick = 6000u;
-    events[0].state.joystick_ports[right_port] = ODDYTWO_JOYSTICK_RIGHT;
+    events[0].state.joystick_ports[joystick_port] = buttons;
     events[1].guest_tick = 12000u;
     return 1;
 }
 
 static int run_joystick_capture(const uint8_t *firmware,
                                 const uint8_t *cartridge,
-                                int right_port,
+                                int joystick_port,
+                                uint8_t buttons,
                                 av_capture *capture,
                                 uint8_t guest_ram[ODDYTWO_RAM_BYTES])
 {
     oddytwo_machine *machine = NULL;
     oddytwo_input_event events[2];
     if (!create_joystick_machine(firmware, cartridge, &machine)) return 0;
-    if (right_port >= 0) {
-        if (!create_joystick_input_events(events, right_port) ||
+    if (joystick_port >= 0) {
+        if (!create_joystick_input_events(events, joystick_port, buttons) ||
             oddytwo_machine_enqueue_input(machine, events, 2u) != ODDYTWO_STATUS_OK) {
             oddytwo_machine_destroy(machine);
             return 0;
@@ -1943,7 +1945,7 @@ static int run_joystick_capture(const uint8_t *firmware,
         ram_capacity == ODDYTWO_RAM_BYTES;
     oddytwo_machine_destroy(machine);
     return ram_read && check_joystick_capture_schedule(
-        capture, right_port < 0 ? 0u : 2u);
+        capture, joystick_port < 0 ? 0u : 2u);
 }
 
 static uint8_t joystick_pixel(const uint8_t *pixels, size_t x, size_t y)
@@ -1952,56 +1954,71 @@ static uint8_t joystick_pixel(const uint8_t *pixels, size_t x, size_t y)
 }
 
 static int joystick_sprite_pixel(size_t x, size_t y,
-                                 size_t sprite_x, unsigned shape)
+                                 size_t sprite_x, size_t sprite_y,
+                                 unsigned shape, unsigned scale)
 {
-    static const uint8_t rows[2][8] = {
-        {0u, 0u, 0u, 0x18u, 0x18u, 0u, 0u, 0u},
-        {0u, 0x30u, 0x60u, 0xFFu, 0xFFu, 0x60u, 0x30u, 0u}
+    static const uint8_t rows[9][8] = {
+        {0u, 0x30u, 0x60u, 0xFFu, 0xFFu, 0x60u, 0x30u, 0u},
+        {0xF8u, 0xE0u, 0xF0u, 0xB8u, 0x9Cu, 0x0Eu, 0x07u, 0x02u},
+        {0x18u, 0x3Cu, 0x7Eu, 0x5Au, 0x18u, 0x18u, 0x18u, 0x18u},
+        {0x1Fu, 0x07u, 0x0Fu, 0x1Du, 0x39u, 0x70u, 0xE0u, 0x40u},
+        {0u, 0x0Cu, 0x06u, 0xFFu, 0xFFu, 0x06u, 0x0Cu, 0u},
+        {0x40u, 0xE0u, 0x70u, 0x39u, 0x1Du, 0x0Fu, 0x07u, 0x1Fu},
+        {0x18u, 0x18u, 0x18u, 0x18u, 0x5Au, 0x7Eu, 0x3Cu, 0x18u},
+        {0x02u, 0x07u, 0x0Eu, 0x9Cu, 0xB8u, 0xF0u, 0xE0u, 0xF8u},
+        {0u, 0u, 0u, 0x18u, 0x18u, 0u, 0u, 0u}
     };
-    if (shape >= 2u || x < sprite_x || x >= sprite_x + 16u ||
-        y < 128u || y >= 144u) return 0;
-    size_t column = (x - sprite_x) / 2u;
-    size_t row = (y - 128u) / 2u;
+    if (shape >= 9u || (scale != 2u && scale != 4u) ||
+        x < sprite_x || x >= sprite_x + 8u * scale ||
+        y < sprite_y || y >= sprite_y + 8u * scale) return 0;
+    size_t column = (x - sprite_x) / scale;
+    size_t row = (y - sprite_y) / scale;
     return (rows[shape][row] & (uint8_t)(1u << column)) != 0u;
 }
 
 static int check_joystick_frame(const uint8_t *pixels,
                                 size_t sprite_x,
-                                unsigned shape)
+                                size_t sprite_y,
+                                unsigned shape,
+                                unsigned scale)
 {
-    if (pixels == NULL || shape >= 2u) return 0;
+    if (pixels == NULL || shape >= 9u ||
+        (scale != 2u && scale != 4u)) return 0;
     for (size_t y = 0u; y < ODDYTWO_VIDEO_HEIGHT; ++y) {
         for (size_t x = 0u; x < ODDYTWO_VIDEO_WIDTH; ++x) {
-            uint8_t expected = joystick_sprite_pixel(x, y, sprite_x, shape) ? 15u : 0u;
+            uint8_t expected = joystick_sprite_pixel(
+                x, y, sprite_x, sprite_y, shape, scale) ? 15u : 0u;
             if (joystick_pixel(pixels, x, y) != expected) return 0;
         }
     }
     return 1;
 }
 
-static int check_joystick_move(const av_capture *neutral,
-                               const av_capture *wrong_port,
-                               const av_capture *right_port)
+static int check_joystick_result(const av_capture *capture,
+                                 const av_capture *neutral,
+                                 const uint8_t guest_ram[ODDYTWO_RAM_BYTES],
+                                 uint8_t expected_x,
+                                 uint8_t expected_y,
+                                 unsigned active_shape,
+                                 unsigned active_scale)
 {
-    if (neutral == NULL || wrong_port == NULL || right_port == NULL) return 0;
-    for (size_t frame = 0u; frame < JOYSTICK_FRAME_COUNT; ++frame) {
-        if (memcmp(neutral->frames[frame], wrong_port->frames[frame],
+    if (capture == NULL || neutral == NULL || guest_ram == NULL ||
+        active_shape >= 9u ||
+        (active_scale != 2u && active_scale != 4u)) return 0;
+    for (size_t frame = 0u; frame < 3u; ++frame) {
+        if (memcmp(neutral->frames[frame], capture->frames[frame],
                    ODDYTWO_VIDEO_FRAME_BYTES) != 0) return 0;
     }
-    if (memcmp(neutral->frames[0], right_port->frames[0],
-               ODDYTWO_VIDEO_FRAME_BYTES) != 0 ||
-        memcmp(neutral->frames[1], right_port->frames[1],
-               ODDYTWO_VIDEO_FRAME_BYTES) != 0 ||
-        memcmp(neutral->frames[2], right_port->frames[2],
-               ODDYTWO_VIDEO_FRAME_BYTES) != 0 ||
-        !check_joystick_frame(neutral->frames[2], 170u, 0u) ||
-        !check_joystick_frame(neutral->frames[3], 170u, 0u) ||
-        !check_joystick_frame(neutral->frames[4], 170u, 0u) ||
-        !check_joystick_frame(right_port->frames[3], 171u, 1u) ||
-        !check_joystick_frame(right_port->frames[4], 171u, 0u)) {
+    size_t sprite_x = (size_t)expected_x + 10u;
+    size_t sprite_y = expected_y;
+    if (!check_joystick_frame(capture->frames[3], sprite_x, sprite_y,
+                              active_shape, active_scale) ||
+        !check_joystick_frame(capture->frames[4], sprite_x, sprite_y, 8u, 2u)) {
         return 0;
     }
-    return 1;
+    return guest_ram[0x20u] == expected_x && guest_ram[0x21u] == 0u &&
+        guest_ram[0x22u] == expected_y && guest_ram[0x23u] == 0x38u &&
+        guest_ram[0x24u] == 8u;
 }
 
 static int run_installed_joystick(int argc, char **argv)
@@ -2026,31 +2043,84 @@ static int run_installed_joystick(int argc, char **argv)
     }
 
     static av_capture neutral_capture;
-    static av_capture wrong_port_capture;
-    static av_capture right_port_capture;
+    static av_capture input_capture;
     uint8_t neutral_ram[ODDYTWO_RAM_BYTES];
-    uint8_t wrong_port_ram[ODDYTWO_RAM_BYTES];
-    uint8_t right_port_ram[ODDYTWO_RAM_BYTES];
-    if (!run_joystick_capture(firmware, cartridge, -1, &neutral_capture,
+    uint8_t input_ram[ODDYTWO_RAM_BYTES];
+    if (!run_joystick_capture(firmware, cartridge, -1, 0u, &neutral_capture,
                               neutral_ram) ||
-        !run_joystick_capture(firmware, cartridge, 1, &wrong_port_capture,
-                              wrong_port_ram) ||
-        !run_joystick_capture(firmware, cartridge, 0, &right_port_capture,
-                              right_port_ram)) {
-        return joystick_failure("bounded neutral, wrong-port, or scripted input run did not complete");
-    }
-    if (!check_joystick_move(&neutral_capture, &wrong_port_capture,
-                             &right_port_capture)) {
-        return joystick_failure("neutral dot, port isolation, or right-arrow movement raster differs from its literal oracle");
-    }
-    if (neutral_ram[0x20u] != 0xA0u || neutral_ram[0x21u] != 0u ||
+        !check_joystick_frame(neutral_capture.frames[2], 170u, 0x80u, 8u, 2u) ||
+        !check_joystick_frame(neutral_capture.frames[3], 170u, 0x80u, 8u, 2u) ||
+        !check_joystick_frame(neutral_capture.frames[4], 170u, 0x80u, 8u, 2u) ||
+        neutral_ram[0x20u] != 0xA0u || neutral_ram[0x21u] != 0u ||
         neutral_ram[0x22u] != 0x80u || neutral_ram[0x23u] != 0x38u ||
-        neutral_ram[0x24u] != 8u ||
-        memcmp(neutral_ram, wrong_port_ram, sizeof(neutral_ram)) != 0 ||
-        right_port_ram[0x20u] != 0xA1u || right_port_ram[0x21u] != 0u ||
-        right_port_ram[0x22u] != 0x80u || right_port_ram[0x23u] != 0x38u ||
-        right_port_ram[0x24u] != 8u) {
-        return joystick_failure("guest-owned coordinates or final neutral shape differ from the one-step input ledger");
+        neutral_ram[0x24u] != 8u) {
+        return joystick_failure("neutral run differs from the documented idle dot and coordinates");
+    }
+
+    if (!run_joystick_capture(firmware, cartridge, 1,
+                              ODDYTWO_JOYSTICK_RIGHT | ODDYTWO_JOYSTICK_FIRE,
+                              &input_capture, input_ram) ||
+        memcmp(neutral_ram, input_ram, sizeof(neutral_ram)) != 0) {
+        return joystick_failure("wrong-port direction and fire changed guest state");
+    }
+    for (size_t frame = 0u; frame < JOYSTICK_FRAME_COUNT; ++frame) {
+        if (memcmp(neutral_capture.frames[frame], input_capture.frames[frame],
+                   ODDYTWO_VIDEO_FRAME_BYTES) != 0) {
+            return joystick_failure("wrong-port direction and fire changed the idle raster");
+        }
+    }
+
+    typedef struct joystick_direction_case {
+        uint8_t buttons;
+        uint8_t guest_x;
+        uint8_t guest_y;
+        uint8_t shape;
+    } joystick_direction_case;
+    static const joystick_direction_case directions[8] = {
+        {ODDYTWO_JOYSTICK_RIGHT, 0xA1u, 0x80u, 0u},
+        {ODDYTWO_JOYSTICK_RIGHT | ODDYTWO_JOYSTICK_UP, 0xA1u, 0x7Fu, 1u},
+        {ODDYTWO_JOYSTICK_UP, 0xA0u, 0x7Fu, 2u},
+        {ODDYTWO_JOYSTICK_UP | ODDYTWO_JOYSTICK_LEFT, 0x9Fu, 0x7Fu, 3u},
+        {ODDYTWO_JOYSTICK_LEFT, 0x9Fu, 0x80u, 4u},
+        {ODDYTWO_JOYSTICK_LEFT | ODDYTWO_JOYSTICK_DOWN, 0x9Fu, 0x81u, 5u},
+        {ODDYTWO_JOYSTICK_DOWN, 0xA0u, 0x81u, 6u},
+        {ODDYTWO_JOYSTICK_DOWN | ODDYTWO_JOYSTICK_RIGHT, 0xA1u, 0x81u, 7u}
+    };
+    for (size_t direction = 0u; direction < 8u; ++direction) {
+        const joystick_direction_case *expected = &directions[direction];
+        if (!run_joystick_capture(firmware, cartridge, 0, expected->buttons,
+                                  &input_capture, input_ram) ||
+            !check_joystick_result(&input_capture, &neutral_capture, input_ram,
+                                   expected->guest_x, expected->guest_y,
+                                   expected->shape, 2u)) {
+            fprintf(stderr,
+                    "installed_consumer_joystick: directional input 0x%02x "
+                    "differs from its arrow, position, or release oracle\n",
+                    (unsigned)expected->buttons);
+            return 1;
+        }
+    }
+
+    if (!run_joystick_capture(firmware, cartridge, 0, ODDYTWO_JOYSTICK_FIRE,
+                              &input_capture, input_ram) ||
+        !check_joystick_result(&input_capture, &neutral_capture, input_ram,
+                               0xA0u, 0x80u, 8u, 4u)) {
+        return joystick_failure("fire press and release differ from the independent size and idle recovery oracle");
+    }
+    if (!run_joystick_capture(firmware, cartridge, 0,
+                              ODDYTWO_JOYSTICK_UP | ODDYTWO_JOYSTICK_FIRE,
+                              &input_capture, input_ram) ||
+        !check_joystick_result(&input_capture, &neutral_capture, input_ram,
+                               0xA0u, 0x7Fu, 2u, 4u)) {
+        return joystick_failure("simultaneous upward movement and fire differ from the arrow, position, or scaled raster oracle");
+    }
+    if (!run_joystick_capture(firmware, cartridge, 0,
+                              ODDYTWO_JOYSTICK_LEFT | ODDYTWO_JOYSTICK_RIGHT |
+                                  ODDYTWO_JOYSTICK_UP,
+                              &input_capture, input_ram) ||
+        !check_joystick_result(&input_capture, &neutral_capture, input_ram,
+                               0xA0u, 0x7Fu, 2u, 2u)) {
+        return joystick_failure("opposing horizontal contacts differ from the documented neutral-axis policy");
     }
     if (disabled_tableend == 0) {
         puts("consumer_joystick_route: PASS");
@@ -2067,12 +2137,13 @@ static int run_installed_joystick(int argc, char **argv)
     static av_capture disabled_capture;
     uint8_t disabled_ram[ODDYTWO_RAM_BYTES];
     if (!run_joystick_capture(disabled_firmware, cartridge, 0,
+                              ODDYTWO_JOYSTICK_RIGHT,
                               &disabled_capture, disabled_ram)) {
         return joystick_failure("disabled tableend control did not reach the same bounded frame schedule");
     }
-    if (check_joystick_frame(disabled_capture.frames[2], 170u, 0u) ||
-        check_joystick_frame(disabled_capture.frames[3], 170u, 0u) ||
-        check_joystick_frame(disabled_capture.frames[4], 170u, 0u)) {
+    if (check_joystick_frame(disabled_capture.frames[2], 170u, 0x80u, 8u, 2u) ||
+        check_joystick_frame(disabled_capture.frames[3], 170u, 0x80u, 8u, 2u) ||
+        check_joystick_frame(disabled_capture.frames[4], 170u, 0x80u, 8u, 2u)) {
         return joystick_failure("disabled tableend unexpectedly produced the required sprite raster");
     }
     if (disabled_ram[0x20u] != 0xA1u || disabled_ram[0x21u] != 0u ||

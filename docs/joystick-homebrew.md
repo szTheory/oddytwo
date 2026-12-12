@@ -15,9 +15,11 @@ decode, external-RAM and table-copy services. Gust documents the entry points
 and the sprite update table format. [G7000 reference guide](https://www.videopac.nl/g7kbios.pdf#page=12)
 
 OddyTwo's 8048 firmware enables the display, samples the cartridge-selected
-port, reports Right and fire, waits for a modeled frame interrupt, and copies
-the guest's bounded descending update table into VDC registers. The installed
-test verifies one rightward step. [Original firmware source](../tools/firmware/joystick.a48)
+port, returns signed X/Y steps and Fire, decodes the eight authored arrow
+directions, waits for a modeled frame interrupt, and copies the guest's bounded
+descending update table into VDC registers. Opposing contacts cancel only
+their axis. The guest changes its sprite from a dot to a directional arrow and
+doubles its size while Fire is held. [Original firmware source](../tools/firmware/joystick.a48)
 
 The test build reuses the pinned Macroassembler AS tools from the Hello
 fixture. Run these commands from the repository root to reproduce both images.
@@ -37,7 +39,7 @@ the guest and firmware in two isolated source directories, checks their
 extents, and compares the resulting images. The guest image is 2,048 bytes with
 SHA-256 `9d49fa35b9caedc89c875e975351a88333b82b940f4fc8cd0d2f28237037c044`.
 The replacement firmware is 1,024 bytes with SHA-256
-`df9c3cf602757ae5d985135e4646f0751909aec3bbec7d435b4b422904e0ebb5`.
+`6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d`.
 Build outputs and assembler tools stay in the selected ignored build directory.
 Generated images are for local and CI checks and are excluded from release
 archives.
