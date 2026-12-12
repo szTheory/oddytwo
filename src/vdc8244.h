@@ -33,6 +33,9 @@ typedef struct oddytwo_vdc {
     uint8_t overlap_status;
     uint8_t position_frozen;
     uint8_t sound_service_pending;
+    uint8_t frame_irq_enabled;
+    uint8_t frame_irq_pending;
+    uint8_t sprite_lsb_first;
     uint8_t latched_beam_x;
     uint8_t latched_beam_y;
     uint8_t sound_control;
@@ -54,7 +57,8 @@ typedef struct oddytwo_vdc {
     uint64_t audio_sequence;
 } oddytwo_vdc;
 
-void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table);
+void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table,
+                      uint32_t profile_id);
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address);
 void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value);
 int oddytwo_vdc_would_block_next_tick(const oddytwo_vdc *vdc);

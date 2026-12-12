@@ -6,9 +6,9 @@ OddyTwo requires CMake 3.21 or newer and a C compiler supporting strict C17.
 The installed library has no third-party runtime dependency. The local route
 qualification also uses Git for its base revision and sorted source-input
 fingerprint. Git is not used by the installed library or consumer at runtime.
-The canonical qualification also uses Git, Make and the host C compiler to
-build the pinned Macroassembler AS snapshot for the Hello homebrew test. That
-step needs GitHub access. Plain configure, build, and install stay offline.
+The canonical qualification uses Git, Make and the host C compiler to
+build the pinned Macroassembler AS snapshot shared by the Hello and Joystick
+Demonstration homebrew tests. That step needs GitHub access. Plain configure, build, and install stay offline.
 
 ## Configure, build, and qualify
 
@@ -38,7 +38,7 @@ qualifier or publish its aggregate report.
 
 ## What the checker proves
 
-The checker independently authors the required 50 case names, compares them
+The checker independently defines the required case names, compares them
 with the case registries and CTest discovery, and parses JUnit results to prove
 each required case executed once. Discovery alone is not treated as execution
 evidence. It rejects missing, duplicate, disabled, skipped, failed, or
@@ -52,7 +52,7 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and nine consumer markers in a full qualification, alongside the required case
+and ten consumer markers in a full qualification, alongside the required case
 inventory and disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 
@@ -79,7 +79,10 @@ through the relocated installed package.
 The [Hello homebrew check](hello-homebrew.md) uses the same relocated library
 to boot a third-party cartridge with original replacement firmware and authored
 glyphs. Its paired control disables `printchar` and verifies the expected pixel
-failure.
+failure. The [Joystick Demonstration check](joystick-homebrew.md) uses
+the same installed library to prove one scripted joystick movement. It checks
+the neutral dot, the shifted right arrow, the unaffected wrong-port run, and the
+failure when the firmware stops arming its graphics table.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed
@@ -90,10 +93,12 @@ digest.
 
 ## Scope limits
 
-The current results were produced with AppleClang 21.0.0.21000101 and CMake
-4.4.3 on Darwin 25.6.0/arm64. The declared CMake 3.21 minimum, GCC, other
-platforms, and alternate source-denial backends were not tested. The route is a
-project-authored synthetic diagnostic; it does not qualify stock firmware,
+The full source-isolated qualifier was exercised with AppleClang and CMake
+on Darwin/arm64. The portable suite and a separate extracted native package
+were also checked on Linux/x86-64. The exact CMake 3.21 minimum and alternate
+source-denial backends remain unverified. The named routes use synthetic
+machine profiles; it does not qualify stock firmware,
 retail software, physical hardware, full console compatibility, or real-time
-behavior. The test source is Apache-2.0. Generated images are excluded from release assets.
+behavior. The original test code is Apache-2.0 and the vendored fixture sources
+carry their upstream terms. Generated images are excluded from release assets.
 Qualification is local and headless; it does not provision or publish anything.

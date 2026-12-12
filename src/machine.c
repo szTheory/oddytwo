@@ -135,7 +135,10 @@ static uint8_t machine_read_test_pin(void *context, oddytwo_cpu_test_pin pin)
 {
     const oddytwo_machine *machine = context;
     if (pin == ODDYTWO_CPU_TEST_INT && machine != NULL) {
-        return machine->vdc.sound_service_pending != 0u ? 0u : 1u;
+        return machine->vdc.sound_service_pending != 0u ||
+                       machine->vdc.frame_irq_pending != 0u
+                   ? 0u
+                   : 1u;
     }
     return 1u;
 }
@@ -158,18 +161,25 @@ static oddytwo_status prepare_routes(
 {
     if (config == NULL || routes == NULL) return ODDYTWO_STATUS_INVALID_ARGUMENT;
     int original_route =
+        config->profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 &&
         config->shim_route_id == ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM &&
         config->cartridge_route_id == ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
     int hello_route =
+        config->profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 &&
         config->shim_route_id == ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE &&
         config->cartridge_route_id ==
             ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
-    if (config->profile_id != ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 ||
-        config->board_id != ODDYTWO_BOARD_UNBANKED_2K ||
-        (!original_route && !hello_route)) {
+    int joystick_route =
+        config->profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ &&
+        config->shim_route_id == ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE &&
+        config->cartridge_route_id ==
+            ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    if (config->board_id != ODDYTWO_BOARD_UNBANKED_2K ||
+        (!original_route && !hello_route && !joystick_route)) {
         return ODDYTWO_STATUS_UNSUPPORTED;
     }
     if (hello_route && characters == NULL) return ODDYTWO_STATUS_UNSUPPORTED;
+    if (joystick_route && characters != NULL) return ODDYTWO_STATUS_UNSUPPORTED;
     if (characters != NULL &&
         characters->route_id != ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE) {
         return ODDYTWO_STATUS_UNSUPPORTED;
@@ -232,7 +242,8 @@ static void power_on(oddytwo_machine *machine)
         machine->routes.character_identity.route_id ==
                 ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE
             ? machine->routes.character_table
-            : NULL);
+            : NULL,
+        machine->routes.identity.profile_id);
     memset(&machine->held_input, 0, sizeof(machine->held_input));
     memset(machine->input_queue, 0, sizeof(machine->input_queue));
     machine->input_head = 0u;

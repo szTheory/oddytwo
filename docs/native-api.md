@@ -1,6 +1,6 @@
 # Native machine API contract
 
-This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, and Phase 10 media routes. It records implemented behavior without promising a stable ABI or public release.
+This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, Phase 10 media routes, and Phase 11 frame-IRQ profile. It records implemented behavior without promising a stable ABI or public release.
 
 ## Build and package use
 
@@ -26,7 +26,7 @@ The core contains no filesystem, wall clock, host input device, presentation, or
 | Read RAM | Copies the 64-byte internal RAM into a caller buffer. A null output with a valid capacity pointer queries the required capacity. A short buffer returns `BUFFER_TOO_SMALL`, reports 64, and remains untouched. A capacity of 64 or more copies exactly 64 bytes and preserves trailing caller bytes. Invalid null combinations do not change the destination or capacity. |
 | Copy identity | Copies the explicit profile, board, route IDs, label lengths, and copied label bytes into a caller-owned buffer. The caller supplies a capacity; null output queries `sizeof(oddytwo_identity)`. A short buffer returns `BUFFER_TOO_SMALL`, reports the required size, and remains untouched. It does not return or infer a content digest. |
 
-The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 KiB board. The guest address map is the 1 KiB reset shim at `000h–3FFh`, the cartridge at `400h–BFFh`, and a mirror of the cartridge's upper 1 KiB at `C00h–FFFh`. The shim executes a real jump into the cartridge.
+The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 KiB board. The guest address map is the 1 KiB firmware image at `000h–3FFh`, the cartridge at `400h–BFFh`, and a mirror of the cartridge's upper 1 KiB at `C00h–FFFh`. The firmware executes a real jump into the cartridge. `ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ` preserves this geometry and adds a latched external interrupt at line 242, dot 365. Its A1h bit 3 reports that pending request and an A1h read acknowledges it. The existing profile retains its live VBlank bit. Sprite rows are low-bit-first only in the frame-IRQ profile.
 
 ### Admitted media tuples
 
@@ -37,14 +37,15 @@ asset bytes; the caller or qualification layer owns provenance and digests.
 |---|---|---|---|
 | `ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM` (1) | `ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE` (2) | absent or `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3) | Existing synthetic diagnostic route |
 | `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` (4) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Project-authored Hello replacement route |
+| `ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE` (6) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | absent | Synthetic frame-IRQ profile for the joystick demonstration |
 | Any unknown, mixed, or incomplete combination | — | — | `UNSUPPORTED` before span validation |
 
-Both accepted tuples use the same synthetic NTSC/8244 profile, unbanked 2 KiB
-board, and fixed 1,024-byte firmware and 2,048-byte cartridge spans. The Hello
-tuple additionally requires the exact 512-byte character table. The legacy
-tuple continues to accept character-aware create and replace calls, while the
-new tuple is only admitted through the character-aware entry points. On an
-admitted tuple, null, wrong-sized, or malformed-label spans return
+All three tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
+2,048-byte cartridge spans. The reset-shim and Hello routes use the original
+synthetic NTSC/8244 profile. Hello requires the exact 512-byte character table.
+The joystick route uses the frame-IRQ profile and has no character media. The
+legacy tuple continues to accept character-aware create and replace calls. On
+an admitted tuple, null, wrong-sized, or malformed-label spans return
 `INVALID_MEDIA`. A refused replacement leaves the current identity, CPU,
 guest-time epoch, raster, and pending outputs available for continuation.
 

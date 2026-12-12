@@ -1,0 +1,263 @@
+; Original OddyTwo replacement services for the Soren Gust Joystick demo.
+; The service entry addresses follow the public G7000 BIOS interface.
+
+	cpu	8048
+	include	"g7000.h"
+
+; The cartridge reset vectors dispatch through this low-memory shim.
+	org	0000h
+	JMP	0400h
+	org	0003h
+	JMP	0402h
+	org	0007h
+	JMP	0404h
+	org	0009h
+	JMP	0406h
+	org	001Ah
+	JMP	frame_irq
+
+; Shared IRAM used by the bounded firmware services.
+irq_wait_flag	equ	038h
+saved_a		equ	039h
+saved_p1	equ	03Ah
+saved_p2	equ	03Bh
+saved_port	equ	03Ch
+joystick_right_flag	equ	03Dh
+
+; Enable external RAM for the guest's descending VDC update table.
+	org	extramenable
+firmware_extramenable:
+	MOV	A,#0AFh
+	OUTL	P1,A
+	RET
+
+; Enable the foreground display as in the original G7000 BIOS.
+	org	gfxon
+gfxon_service:
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R1,#0A0h
+	MOV	A,#020h
+	MOVX	@R1,A
+	RET
+
+; Publish the guest's descending table and arm it for the next frame IRQ.
+	org	tableend
+tableend_service:
+	JMP	tableend_body
+
+; Wait using the guest register bank. The IRQ handler uses bank zero, so its
+; work registers cannot alter this loop's pointer during an interrupt.
+	org	waitvsync
+waitvsync_service:
+	MOV	R0,#irq_wait_flag
+	DIS	I
+	CLR	A
+	MOV	@R0,A
+	EN	I
+waitvsync_loop:
+	MOV	R0,#irq_wait_flag
+	MOV	A,@R0
+	JZ	waitvsync_loop
+	RET
+
+; selectgame is reached from the cartridge reset vector. Select guest bank one,
+; initialize the shared interrupt flags, enable frame IRQ delivery, and enter
+; the cartridge's documented start vector.
+	org	selectgame
+selectgame_service:
+	DIS	I
+	SEL	RB0
+	MOV	R0,#irq_wait_flag
+	CLR	A
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	INC	R0
+	MOV	@R0,A
+	SEL	RB1
+	EN	I
+	JMP	0408h
+
+; Sample the electrical BUS using the guest-selected joystick port in R1.
+; The demo's horizontal scope requires neutral and right offsets. Fire is
+; returned through F0 to preserve the cartridge's documented call convention.
+	org	getjoystick
+getjoystick_service:
+	JMP	getjoystick_body
+
+	org	0300h
+getjoystick_body:
+	DIS	I
+	SEL	RB1
+	MOV	R2,#0
+	MOV	R3,#0
+	CLR	F0
+	MOV	A,R1
+	SEL	RB0
+	MOV	R0,#saved_port
+	MOV	@R0,A
+	MOV	R0,#saved_p1
+	IN	A,P1
+	MOV	@R0,A
+	MOV	R0,#saved_p2
+	IN	A,P2
+	MOV	@R0,A
+	MOV	A,#0
+	MOV	R0,#joystick_right_flag
+	MOV	@R0,A
+	MOV	R0,#saved_port
+	MOV	A,@R0
+	OUTL	P2,A
+	MOV	A,#0FBh
+	OUTL	P1,A
+	INS	A,BUS
+	MOV	R7,A
+	CPL	A
+	JB1	joystick_right
+	JMP	joystick_fire
+joystick_right:
+	MOV	R0,#joystick_right_flag
+	MOV	A,#1
+	MOV	@R0,A
+joystick_fire:
+	MOV	A,R7
+	CPL	A
+	JB4	joystick_fire_pressed
+	JMP	joystick_restore_ports
+joystick_fire_pressed:
+	CPL	F0
+joystick_restore_ports:
+	MOV	R0,#saved_p2
+	MOV	A,@R0
+	OUTL	P2,A
+	MOV	R0,#saved_p1
+	MOV	A,@R0
+	OUTL	P1,A
+	SEL	RB1
+	MOV	R0,#joystick_right_flag
+	MOV	A,@R0
+	JZ	joystick_done
+	MOV	R2,#1
+joystick_done:
+	EN	I
+	RET
+
+; The demo uses direction zero for right. The neutral case is handled by the
+; cartridge after it observes zero X and Y offsets.
+	org	decodejoystick
+decodejoystick_service:
+	MOV	A,R2
+	JZ	decode_vertical
+	JB7	decode_left
+	MOV	R1,#0
+	RET
+decode_left:
+	MOV	R1,#4
+	RET
+decode_vertical:
+	MOV	R1,#0
+	RET
+
+; The IRQ entered through the cartridge vector at 0402h. A1 bit 3 identifies
+; the modeled frame request and acknowledges it. The handler uses bank zero,
+; preserves A and P1, sets waitvsync's flag, and copies at most 64 guest bytes.
+	org	0200h
+frame_irq:
+	SEL	RB0
+	MOV	R0,#saved_a
+	MOV	@R0,A
+	IN	A,P1
+	MOV	R0,#saved_p1
+	MOV	@R0,A
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0A1h
+	MOVX	A,@R0
+	JB3	frame_irq_pending
+	JMP	frame_irq_restore
+frame_irq_pending:
+	MOV	R0,#irq_wait_flag
+	MOV	A,#1
+	MOV	@R0,A
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	JB7	frame_irq_copy_table
+	JMP	frame_irq_restore
+
+; tableend leaves a zero count terminator at the descending table end.
+; Counts and target addresses are guest data. R6 caps all copied bytes.
+frame_irq_copy_table:
+	MOV	R0,#07Fh
+	MOV	R6,#64
+frame_irq_table_block:
+	MOV	A,#0AFh
+	OUTL	P1,A
+	MOVX	A,@R0
+	DEC	R0
+	JZ	frame_irq_table_done
+	MOV	R2,A
+	MOVX	A,@R0
+	DEC	R0
+	MOV	R3,A
+frame_irq_table_byte:
+	MOV	A,#0AFh
+	OUTL	P1,A
+	MOVX	A,@R0
+	DEC	R0
+	MOV	R4,A
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	A,R3
+	MOV	R1,A
+	MOV	A,R4
+	MOVX	@R1,A
+	INC	R3
+	DJNZ	R6,frame_irq_budget_ok
+	JMP	frame_irq_table_done
+frame_irq_budget_ok:
+	DJNZ	R2,frame_irq_table_byte
+	JMP	frame_irq_table_block
+frame_irq_table_done:
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	ANL	A,#07Fh
+	MOV	@R0,A
+frame_irq_restore:
+	MOV	R0,#saved_p1
+	MOV	A,@R0
+	OUTL	P1,A
+	MOV	R0,#saved_a
+	MOV	A,@R0
+	RETR
+
+; Write the terminating count at the guest's current R0 and arm the table bit.
+	org	02E0h
+tableend_body:
+	DIS	I
+	MOV	A,R0
+	SEL	RB0
+	MOV	R0,A
+	MOV	A,#0AFh
+	OUTL	P1,A
+	CLR	A
+	MOVX	@R0,A
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	ORL	A,#080h
+	MOV	@R0,A
+	SEL	RB1
+	EN	I
+	RET
+
+	end

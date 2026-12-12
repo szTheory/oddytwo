@@ -37,7 +37,8 @@ typedef enum oddytwo_status {
 } oddytwo_status;
 
 typedef enum oddytwo_profile_id {
-    ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 = 1
+    ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 = 1,
+    ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ = 2
 } oddytwo_profile_id;
 
 typedef enum oddytwo_board_id {
@@ -49,7 +50,8 @@ typedef enum oddytwo_asset_route_id {
     ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE = 2,
     ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE = 3,
     ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE = 4,
-    ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE = 5
+    ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE = 5,
+    ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE = 6
 } oddytwo_asset_route_id;
 
 typedef struct oddytwo_span {

@@ -78,6 +78,11 @@ if(ODDYTWO_HELLO_CARTRIDGE_PATH)
 elseif(QUALIFICATION_RUN_ID)
   message(FATAL_ERROR "full qualification requires the rebuilt Hello cartridge input")
 endif()
+if(ODDYTWO_JOYSTICK_CARTRIDGE_PATH AND ODDYTWO_JOYSTICK_FIRMWARE_PATH)
+  list(APPEND _oddytwo_required_consumer_markers "consumer_joystick_route: PASS")
+elseif(QUALIFICATION_RUN_ID OR ODDYTWO_JOYSTICK_CARTRIDGE_PATH OR ODDYTWO_JOYSTICK_FIRMWARE_PATH)
+  message(FATAL_ERROR "joystick qualification requires both rebuilt cartridge and firmware")
+endif()
 set(_oddytwo_required_package_markers
   "package_source_denied: PASS"
   "package_missing_config: PASS"
@@ -603,6 +608,8 @@ if(DEFINED FIXTURE_TEST_MODE AND NOT FIXTURE_TEST_MODE STREQUAL "")
       "-DODDYTWO_CTEST_COMMAND=${CMAKE_CTEST_COMMAND}"
       "-DODDYTWO_SANITIZER_STATUS=${consumer_sanitizer_status}"
       "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
+      "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
+      "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
       "-DSANITIZERS=${SANITIZERS}"
       -P "${SOURCE_DIR}/tools/check-installed-consumer.cmake")
     foreach(marker IN LISTS _oddytwo_required_consumer_markers _oddytwo_required_package_markers)
@@ -1097,6 +1104,13 @@ function(write_lane_report lane_status)
   string(JSON fixtures_object SET "${fixtures_object}" recipe "${reproduction}")
   string(JSON report SET "${report}" fixtures "${fixtures_object}")
   string(JSON report SET "${report}" character_fixture "${character_report}")
+  if(ODDYTWO_JOYSTICK_CARTRIDGE_PATH)
+    if(NOT EXISTS "${BUILD_DIR}/joystick-route-report.json")
+      message(FATAL_ERROR "completed lane lacks installed joystick execution evidence")
+    endif()
+    file(READ "${BUILD_DIR}/joystick-route-report.json" joystick_report)
+    string(JSON report SET "${report}" joystick_fixture "${joystick_report}")
+  endif()
   if(ODDYTWO_HELLO_CARTRIDGE_PATH)
     if(NOT EXISTS "${BUILD_DIR}/hello-route-report.json")
       message(FATAL_ERROR "completed lane lacks installed Hello execution evidence")
@@ -1284,6 +1298,8 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
   run_timed("configure" "${CMAKE_COMMAND}" -S "${SOURCE_DIR}" -B "${BUILD_DIR}"
     -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
     "-DODDYTWO_HELLO_CARTRIDGE_PATH:FILEPATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
+    "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH:FILEPATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
+    "-DODDYTWO_JOYSTICK_FIRMWARE_PATH:FILEPATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
     "-DODDYTWO_SANITIZERS=${sanitizer_option}")
   if(SANITIZERS)
     if(NOT EXISTS "${BUILD_DIR}/sanitizer-status.txt")
@@ -1360,7 +1376,9 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
     "${stage_dir}/oddytwo_emit_character_cartridge.exe"
     "${stage_dir}/hello.rom"
     "${stage_dir}/hello-*.bin"
-    "${stage_dir}/oddytwo_emit_hello_firmware*")
+    "${stage_dir}/oddytwo_emit_hello_firmware*"
+    "${stage_dir}/joystick.rom"
+    "${stage_dir}/joystick-firmware.bin")
   if(installed_test_assets)
     message(FATAL_ERROR "native package staging contains test inputs or their emitters")
   endif()

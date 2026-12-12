@@ -55,7 +55,7 @@ function(qualify_project_node output json path)
       set(allowed file sha256)
     elseif(path STREQUAL "root")
       set(allowed schema run_id result mode source_base_revision source_snapshot
-        toolchain sanitizers installed_library source_denial route fixtures character_fixture hello_fixture inventory
+        toolchain sanitizers installed_library source_denial route fixtures character_fixture hello_fixture joystick_fixture inventory
         controls control_causes qualification_markers consumer_markers package_markers
         benchmark benchmark_controls nested_stage_timings)
       if(candidate_lane)
@@ -96,6 +96,13 @@ function(qualify_project_node output json path)
     elseif(path STREQUAL "root.hello_fixture.assets")
       set(allowed firmware cartridge glyphs)
     elseif(path MATCHES "^root[.]hello_fixture[.]assets[.](firmware|cartridge|glyphs)$")
+      set(allowed extent_bytes sha256)
+    elseif(path STREQUAL "root.joystick_fixture")
+      set(allowed profile_id firmware_route_id cartridge_route_id assets test_case result
+        disabled_tableend installed_library_sha256)
+    elseif(path STREQUAL "root.joystick_fixture.assets")
+      set(allowed firmware cartridge)
+    elseif(path MATCHES "^root[.]joystick_fixture[.]assets[.](firmware|cartridge)$")
       set(allowed extent_bytes sha256)
     elseif(path STREQUAL "root.inventory")
       set(allowed discovered_cases discovered_count executed_cases executed_count

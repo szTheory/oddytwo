@@ -346,7 +346,8 @@ if(BUILD_TESTING)
       api_av_pressure
       api_av_coincident
       api_av_time_edges
-      api_av_partition)
+      api_av_partition
+      api_av_joystick_frame_irq)
     add_test(NAME "${case_name}" COMMAND oddytwo_api_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 15)
   endforeach()
@@ -402,6 +403,8 @@ if(BUILD_TESTING)
     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
     "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
     "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
+    "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
+    "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
   set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
 endif()

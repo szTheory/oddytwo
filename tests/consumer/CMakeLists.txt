@@ -99,6 +99,20 @@ else()
   set(ODDYTWO_HELLO_INPUTS_CONFIGURED FALSE)
 endif()
 
+if(DEFINED ODDYTWO_JOYSTICK_FIRMWARE_PATH OR
+   DEFINED ODDYTWO_JOYSTICK_CARTRIDGE_PATH)
+  if(NOT DEFINED ODDYTWO_JOYSTICK_FIRMWARE_PATH OR
+     ODDYTWO_JOYSTICK_FIRMWARE_PATH STREQUAL "" OR
+     NOT DEFINED ODDYTWO_JOYSTICK_CARTRIDGE_PATH OR
+     ODDYTWO_JOYSTICK_CARTRIDGE_PATH STREQUAL "")
+    message(FATAL_ERROR
+      "installed consumer joystick mode requires firmware and cartridge paths")
+  endif()
+  set(ODDYTWO_JOYSTICK_INPUTS_CONFIGURED TRUE)
+else()
+  set(ODDYTWO_JOYSTICK_INPUTS_CONFIGURED FALSE)
+endif()
+
 add_executable(oddytwo_installed_consumer main.c)
 target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
 set_target_properties(oddytwo_installed_consumer PROPERTIES
@@ -150,5 +164,13 @@ if(BUILD_TESTING)
         "${ODDYTWO_HELLO_CARTRIDGE_PATH}"
         "${ODDYTWO_HELLO_GLYPHS_PATH}")
     set_tests_properties(installed_consumer_hello PROPERTIES TIMEOUT 10)
+  endif()
+  if(ODDYTWO_JOYSTICK_INPUTS_CONFIGURED)
+    add_test(NAME installed_consumer_joystick
+      COMMAND oddytwo_installed_consumer
+        --joystick
+        "${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
+        "${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}")
+    set_tests_properties(installed_consumer_joystick PROPERTIES TIMEOUT 10)
   endif()
 endif()

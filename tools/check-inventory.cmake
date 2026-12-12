@@ -48,6 +48,7 @@ set(_oddytwo_expected_api_cases
   api_av_time_edges
   api_av_lifecycle
   api_av_partition
+  api_av_joystick_frame_irq
 )
 set(_oddytwo_expected_av_cases
   guest_av_tracer

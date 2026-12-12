@@ -65,11 +65,15 @@ static void replace_tone_byte(oddytwo_vdc *vdc, unsigned shift, uint8_t value)
     vdc->sound_service_count = 0u;
 }
 
-void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table)
+void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table,
+                      uint32_t profile_id)
 {
     if (vdc == NULL) return;
     memset(vdc, 0, sizeof(*vdc));
     vdc->character_table = character_table;
+    vdc->frame_irq_enabled = (uint8_t)(
+        profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ);
+    vdc->sprite_lsb_first = vdc->frame_irq_enabled;
 }
 
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
@@ -84,11 +88,14 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
         if (vdc->raster_dot >= 225u && vdc->raster_dot <= 412u) status |= 0x01u;
         if (vdc->position_frozen == 0u) status |= 0x02u;
         if (vdc->sound_service_pending != 0u) status |= 0x04u;
-        if (vdc->raster_line > 242u ||
-            (vdc->raster_line == 242u && vdc->raster_dot >= 365u)) {
+        if ((vdc->frame_irq_enabled != 0u && vdc->frame_irq_pending != 0u) ||
+            (vdc->frame_irq_enabled == 0u &&
+             (vdc->raster_line > 242u ||
+              (vdc->raster_line == 242u && vdc->raster_dot >= 365u)))) {
             status |= 0x08u;
         }
         vdc->sound_service_pending = 0u;
+        vdc->frame_irq_pending = 0u;
         return status;
     }
     if (address == VDC_OVERLAP) {
@@ -191,7 +198,10 @@ static uint8_t sprite_classes_at(const oddytwo_vdc *vdc, uint16_t line,
         uint16_t column = (uint16_t)((dot - x) / scale);
         size_t shape_index = sprite * 8u + (size_t)row;
         uint8_t shape = vdc->sprite_shape[shape_index];
-        if ((shape & (uint8_t)(0x80u >> column)) != 0u) {
+        uint8_t pixel_mask = vdc->sprite_lsb_first != 0u
+            ? (uint8_t)(1u << column)
+            : (uint8_t)(0x80u >> column);
+        if ((shape & pixel_mask) != 0u) {
             classes |= (uint8_t)(1u << sprite);
         }
     }
@@ -408,6 +418,10 @@ void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
                 vdc->raster_line = 0u;
                 publish_frame(vdc, guest_tick);
             }
+        }
+        if (vdc->frame_irq_enabled != 0u && vdc->raster_line == 242u &&
+            vdc->raster_dot == 365u) {
+            vdc->frame_irq_pending = 1u;
         }
     }
 

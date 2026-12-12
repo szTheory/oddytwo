@@ -4171,6 +4171,221 @@ static void api_av_write_vdc(api_av_guest_program *program,
     api_av_emit_one(program, 0x90u); /* MOVX @R0,A */
 }
 
+static int api_av_build_frame_irq_guest(
+    uint8_t shim[ODDYTWO_SHIM_BYTES],
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    static const uint8_t shape[8] = {
+        0x00u, 0x30u, 0x60u, 0xFFu, 0xFFu, 0x60u, 0x30u, 0x00u
+    };
+    static const uint8_t irq_handler[] = {
+        0x15u,             /* DIS I */
+        0xB8u, 0xA1u,      /* MOV R0,#A1h */
+        0x80u,             /* IN A,@R0 acknowledges frame request */
+        0xB9u, 0x30u,      /* MOV R1,#30h */
+        0xA1u,             /* MOV @R1,A */
+        0xB8u, 0x31u,      /* MOV R0,#31h */
+        0xF0u, 0x17u,      /* MOV A,@R0; INC A */
+        0xB8u, 0x31u,
+        0xA0u,             /* MOV @R0,A */
+        0x05u, 0x93u       /* EN I; RETR */
+    };
+    api_av_guest_program program;
+    memset(&program, 0, sizeof(program));
+
+    memset(shim, 0, ODDYTWO_SHIM_BYTES);
+    shim[0u] = 0x84u;
+    shim[1u] = 0x00u;
+    shim[3u] = 0x04u;
+    shim[4u] = 0x40u;
+    memcpy(&shim[0x40u], irq_handler, sizeof(irq_handler));
+
+    api_av_emit_immediate(&program, 0x23u, 0xB7u);
+    api_av_emit_one(&program, 0x39u); /* Select VDC and expose external reads. */
+    api_av_write_vdc(&program, 0x00u, 80u);
+    api_av_write_vdc(&program, 0x01u, 80u);
+    api_av_write_vdc(&program, 0x02u, 0x08u);
+    for (size_t row = 0u; row < sizeof(shape); ++row) {
+        api_av_write_vdc(&program, (uint8_t)(0x80u + row), shape[row]);
+    }
+    api_av_write_vdc(&program, 0xA0u, 0x20u);
+
+    size_t loop_address = 7u + program.count;
+    if (program.overflow != 0 || loop_address > UINT8_MAX ||
+        program.count + 2u > sizeof(program.bytes)) return 0;
+    api_av_emit_one(&program, 0x05u); /* EN I */
+    api_av_emit_immediate(&program, 0x84u, (uint8_t)(loop_address + 1u));
+    if (program.overflow != 0) return 0;
+
+    memcpy(cartridge, cartridge_image, ODDYTWO_CARTRIDGE_BYTES);
+    cartridge[6u] = 0x07u;
+    memcpy(&cartridge[7u], program.bytes, program.count);
+    return 1;
+}
+
+static int api_av_frame_irq_pixel_check(
+    const char *case_name,
+    const uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES])
+{
+    static const uint8_t shape[8] = {
+        0x00u, 0x30u, 0x60u, 0xFFu, 0xFFu, 0x60u, 0x30u, 0x00u
+    };
+    for (int row = -1; row <= 8; ++row) {
+        for (int column = -1; column <= 8; ++column) {
+            uint8_t expected = 0u;
+            if (row >= 0 && row < 8 && column >= 0 && column < 8 &&
+                (shape[row] & (uint8_t)(1u << (unsigned)column)) != 0u) {
+                expected = 0x09u;
+            }
+            for (size_t y = 0u; y < 2u; ++y) {
+                for (size_t x = 0u; x < 2u; ++x) {
+                    size_t pixel_y = (size_t)(80 + row * 2) + y;
+                    size_t pixel_x = (size_t)(170 + column * 2) + x;
+                    if (pixels[pixel_y * ODDYTWO_VIDEO_STRIDE_BYTES + pixel_x] !=
+                        expected) {
+                        fprintf(stderr,
+                                "%s: frame_irq_pixel_mismatch row=%d column=%d expected=%02X actual=%02X\n",
+                                case_name, row, column, (unsigned)expected,
+                                (unsigned)pixels[pixel_y * ODDYTWO_VIDEO_STRIDE_BYTES + pixel_x]);
+                        return 0;
+                    }
+                }
+            }
+        }
+    }
+    return 1;
+}
+
+static int case_api_av_joystick_frame_irq(void)
+{
+    const char *case_name = "api_av_joystick_frame_irq";
+    int failed = 0;
+    oddytwo_machine *machine = NULL;
+    oddytwo_machine *rejected = NULL;
+    oddytwo_machine_config config;
+    oddytwo_machine_config invalid;
+    oddytwo_machine_test_state before_refusal;
+    oddytwo_machine_test_state after_refusal;
+    oddytwo_machine_test_state state;
+    uint8_t shim[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint8_t second_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    uint64_t current = 0u;
+
+    EXPECT_CLEAN(case_name,
+                 api_av_build_frame_irq_guest(shim, cartridge),
+                 "the bounded guest vectors, sprite setup and main loop must fit their image");
+    make_config(&config, shim, sizeof(shim), cartridge, sizeof(cartridge),
+                (const uint8_t *)"frame IRQ firmware", 18u,
+                (const uint8_t *)"frame IRQ guest", 15u);
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE;
+    config.cartridge_route_id = ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+
+    invalid = config;
+    invalid.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&invalid, &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "the joystick firmware route must reject the legacy profile before copying media");
+    invalid = config;
+    invalid.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    invalid.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&invalid, &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "the frame IRQ profile must reject the legacy reset tuple");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&config, &machine) == ODDYTWO_STATUS_OK &&
+                     machine != NULL,
+                 "the named joystick firmware tuple must be admitted without character media");
+
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 5523u, &current),
+                 "the guest must run to the tick before the modeled VBlank edge");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_enabled != 0u &&
+                     state.vdc.frame_irq_pending == 0u &&
+                     state.cpu.ram[0x31u] == 0u && state.cpu.trap_latched == 0u,
+                 "the frame request must remain clear through tick 5523");
+
+    copy_test_state(machine, &before_refusal);
+    invalid = config;
+    invalid.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    invalid.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes(machine, &invalid) ==
+                         ODDYTWO_STATUS_UNSUPPORTED,
+                 "a mismatched profile and firmware tuple must be refused");
+    copy_test_state(machine, &after_refusal);
+    EXPECT_CLEAN(case_name,
+                 memcmp(&before_refusal, &after_refusal, sizeof(before_refusal)) == 0,
+                 "route refusal must preserve the running guest and VDC state");
+
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 5524u, &current),
+                 "the VBlank edge must be reached at its documented guest tick");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_pending != 0u && state.cpu.ram[0x31u] == 0u,
+                 "the frame request must latch before the guest services it");
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 5600u, &current),
+                 "the guest must enter its external interrupt handler and acknowledge A1h");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_pending == 0u && state.cpu.ram[0x30u] == 0x0Au &&
+                     state.cpu.ram[0x31u] == 1u && state.cpu.irq_active == 0u &&
+                     state.cpu.trap_latched == 0u,
+                 "A1h bit 3 must report the latched frame request and clear it on read");
+
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 5984u, &current) &&
+                     consume_api_av_frame(case_name, machine, 1u, 5984u, pixels) &&
+                     api_av_frame_irq_pixel_check(case_name, pixels),
+                 "the first frame must contain the complete expected low-bit-first sprite");
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 11506u, &current),
+                 "the second frame request must remain clear before the VBlank edge");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_pending == 0u && state.cpu.ram[0x31u] == 1u,
+                 "the acknowledged frame request must not repeat before the next frame");
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 11507u, &current),
+                 "the next modeled VBlank edge must latch another request");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_pending != 0u,
+                 "each frame must raise one new request at the same raster phase");
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 11600u, &current),
+                 "the guest must acknowledge the second frame request");
+    copy_test_state(machine, &state);
+    EXPECT_CLEAN(case_name,
+                 state.vdc.frame_irq_pending == 0u && state.cpu.ram[0x30u] == 0x0Au &&
+                     state.cpu.ram[0x31u] == 2u,
+                 "the second A1h read must clear its request and count exactly once");
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, machine, 11967u, &current) &&
+                     consume_api_av_frame(case_name, machine, 2u, 11967u,
+                                          second_pixels) &&
+                     api_av_frame_irq_pixel_check(case_name, second_pixels) &&
+                     memcmp(pixels, second_pixels, sizeof(pixels)) == 0,
+                 "the next complete frame must retain the guest-owned sprite pixels");
+
+cleanup:
+    oddytwo_machine_destroy(machine);
+    if (rejected != (oddytwo_machine *)(uintptr_t)1u) {
+        oddytwo_machine_destroy(rejected);
+    }
+    return failed;
+}
+
 static int api_av_build_character_cartridge(
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
 {
@@ -5187,6 +5402,7 @@ static const struct api_case {
     {"api_av_coincident", case_api_av_coincident},
     {"api_av_time_edges", case_api_av_time_edges},
     {"api_av_lifecycle", case_api_av_lifecycle},
+    {"api_av_joystick_frame_irq", case_api_av_joystick_frame_irq},
     {"api_av_partition", case_api_av_partition}
 };
 

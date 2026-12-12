@@ -210,6 +210,60 @@ function(qualify_validate_hello_fixture report_json artifact_root installed_dige
   endif()
 endfunction()
 
+function(qualify_validate_joystick_fixture report_json artifact_root installed_digest)
+  qualify_json_get(joystick "${report_json}" joystick_fixture)
+  foreach(field IN ITEMS profile_id firmware_route_id cartridge_route_id test_case
+      result disabled_tableend installed_library_sha256)
+    qualify_json_get(${field} "${joystick}" "${field}")
+  endforeach()
+  if(NOT profile_id STREQUAL "synthetic_ntsc_8244_frame_irq" OR
+     NOT firmware_route_id STREQUAL "original_joystick_firmware" OR
+     NOT cartridge_route_id STREQUAL "third_party_homebrew_cartridge" OR
+     NOT test_case STREQUAL "installed_consumer_joystick" OR NOT result STREQUAL "passed" OR
+     NOT installed_library_sha256 STREQUAL installed_digest)
+    qualify_fail("joystick execution evidence differs from the required case, media route, or relocated library")
+  endif()
+  if(NOT disabled_tableend STREQUAL "joystick-raster")
+    qualify_fail("joystick control cause differs from the required sprite failure")
+  endif()
+  foreach(asset IN ITEMS cartridge firmware)
+    if(asset STREQUAL "cartridge")
+      set(expected_extent 2048)
+      set(basename "joystick.rom")
+    else()
+      set(expected_extent 1024)
+      set(basename "joystick-firmware.bin")
+    endif()
+    qualify_json_type(extent_type "${joystick}" assets "${asset}" extent_bytes)
+    qualify_json_get(extent "${joystick}" assets "${asset}" extent_bytes)
+    qualify_json_get(digest "${joystick}" assets "${asset}" sha256)
+    if(NOT extent_type STREQUAL "NUMBER" OR NOT extent STREQUAL "${expected_extent}")
+      qualify_fail("joystick fixture reported extent differs: ${asset}")
+    endif()
+    if(asset STREQUAL "cartridge" AND
+       NOT digest STREQUAL "9d49fa35b9caedc89c875e975351a88333b82b940f4fc8cd0d2f28237037c044")
+      qualify_fail("joystick cartridge digest differs from the pinned image")
+    endif()
+    set(path "${artifact_root}/joystick-input/${basename}")
+    if(NOT EXISTS "${path}" OR IS_DIRECTORY "${path}")
+      qualify_fail("joystick fixture input is missing: ${asset}")
+    endif()
+    file(SIZE "${path}" actual_extent)
+    file(SHA256 "${path}" actual_digest)
+    if(NOT actual_extent EQUAL expected_extent OR NOT actual_digest STREQUAL digest)
+      qualify_fail("joystick fixture bytes or extent differ: ${asset}")
+    endif()
+  endforeach()
+  if(NOT EXISTS "${artifact_root}/joystick-route-report.json")
+    qualify_fail("executed installed joystick report is missing")
+  endif()
+  file(READ "${artifact_root}/joystick-route-report.json" executed_joystick)
+  string(STRIP "${executed_joystick}" executed_joystick)
+  if(NOT executed_joystick STREQUAL joystick)
+    qualify_fail("joystick evidence differs from the executed consumer report")
+  endif()
+endfunction()
+
 function(qualify_validate_lane lane_report artifact_root expected_mode expected_run expected_source expected_base)
   if(NOT EXISTS "${lane_report}")
     qualify_fail("lane report missing for ${expected_mode}")
@@ -302,7 +356,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
       qualify_fail("unavailable sanitizer was presented as executed")
     endif()
     foreach(field IN ITEMS installed_library inventory controls control_causes benchmark
-        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture hello_fixture)
+        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture hello_fixture joystick_fixture)
       string(JSON unused_type ERROR_VARIABLE execution_error TYPE "${report_json}" "${field}")
       if(execution_error STREQUAL "NOTFOUND")
         qualify_fail("unavailable sanitizer lane claims execution evidence")
@@ -437,6 +491,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_refusal_past_target: PASS" "consumer_refusal_video: PASS"
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
     "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
+    "consumer_joystick_route: PASS"
     "package_source_denied: PASS"
     "package_missing_config: PASS" "package_missing_header: PASS"
     "package_missing_library: PASS" "package_noop_rejected: PASS"
@@ -705,6 +760,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
   endif()
   qualify_validate_character_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_validate_hello_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
+  qualify_validate_joystick_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_json_get(denial_result "${report_json}" source_denial result)
   if(NOT denial_result STREQUAL "verified")
     qualify_fail("actual source-denial result is missing")
@@ -724,7 +780,8 @@ function(qualify_report_control_names output)
     wrong_base stale_run duplicate_marker malformed_marker)
   list(APPEND control_names wrong_source_input invented_inventory wrong_fixture_digest
     wrong_fixture_extent fixture_bytes_tampered wrong_character_control
-    missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control)
+    missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
+    missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -800,6 +857,19 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_hello_control")
       string(JSON mutated SET "${mutated}" hello_fixture disabled_printchar "\"unexpected-pass\"")
       set(expected_text "Hello control cause differs")
+    elseif(control STREQUAL "missing_joystick_evidence")
+      string(JSON mutated REMOVE "${mutated}" joystick_fixture)
+      set(expected_text "invalid report field joystick_fixture")
+    elseif(control STREQUAL "wrong_joystick_case")
+      string(JSON mutated SET "${mutated}" joystick_fixture test_case "\"installed_consumer_hello\"")
+      set(expected_text "joystick execution evidence differs from the required case")
+    elseif(control STREQUAL "wrong_joystick_firmware")
+      string(REPEAT "0" 64 forged_digest)
+      string(JSON mutated SET "${mutated}" joystick_fixture assets firmware sha256 "\"${forged_digest}\"")
+      set(expected_text "joystick fixture bytes or extent differ")
+    elseif(control STREQUAL "wrong_joystick_control")
+      string(JSON mutated SET "${mutated}" joystick_fixture disabled_tableend "\"unexpected-pass\"")
+      set(expected_text "joystick control cause differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")
@@ -1358,6 +1428,19 @@ if(QUALIFY_WORKER)
     qualify_fail("Hello source build did not record its assembler revision")
   endif()
   set(hello_assembler_commit "${CMAKE_MATCH_1}")
+  set(joystick_build_dir "${QUALIFY_DIR}/joystick-source-build")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" "-DHELLO_BUILD_DIR=${hello_build_dir}"
+      "-DJOYSTICK_BUILD_DIR=${joystick_build_dir}" -P "${SOURCE_DIR}/tools/build-joystick.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 40 RESULT_VARIABLE joystick_build_result
+    OUTPUT_VARIABLE joystick_build_output ERROR_VARIABLE joystick_build_error)
+  if(NOT joystick_build_result STREQUAL "0" OR
+     NOT EXISTS "${joystick_build_dir}/joystick.rom" OR
+     NOT EXISTS "${joystick_build_dir}/joystick-firmware.bin" OR
+     NOT EXISTS "${joystick_build_dir}/joystick-provenance.txt")
+    qualify_fail("joystick source build failed: ${joystick_build_result}; ${joystick_build_output}${joystick_build_error}")
+  endif()
   set(_lane_names ordinary)
   if(SANITIZERS)
     list(APPEND _lane_names sanitized)
@@ -1369,6 +1452,11 @@ if(QUALIFY_WORKER)
     file(MAKE_DIRECTORY "${lane_root}/hello-input")
     set(lane_hello_cartridge "${lane_root}/hello-input/hello.rom")
     file(COPY_FILE "${hello_build_dir}/hello.rom" "${lane_hello_cartridge}")
+    file(MAKE_DIRECTORY "${lane_root}/joystick-input")
+    set(lane_joystick_cartridge "${lane_root}/joystick-input/joystick.rom")
+    set(lane_joystick_firmware "${lane_root}/joystick-input/joystick-firmware.bin")
+    file(COPY_FILE "${joystick_build_dir}/joystick.rom" "${lane_joystick_cartridge}")
+    file(COPY_FILE "${joystick_build_dir}/joystick-firmware.bin" "${lane_joystick_firmware}")
     if(lane STREQUAL "ordinary")
       set(lane_sanitizers OFF)
     else()
@@ -1381,6 +1469,8 @@ if(QUALIFY_WORKER)
         "-DSANITIZERS=${lane_sanitizers}"
         "-DQUALIFICATION_RUN_ID=${_qualify_run_id}"
         "-DODDYTWO_HELLO_CARTRIDGE_PATH=${lane_hello_cartridge}"
+        "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${lane_joystick_cartridge}"
+        "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${lane_joystick_firmware}"
         -P "${_qualify_checker}"
       WORKING_DIRECTORY "${SOURCE_DIR}"
       TIMEOUT 120
@@ -1490,5 +1580,6 @@ endif()
 file(REMOVE "${_qualify_candidate}")
 qualify_json_get(hello_build_seconds "${final_json}" hello_build_seconds)
 message(STATUS "installed Hello homebrew: PASS; pinned source build ${hello_build_seconds}s")
+message(STATUS "installed joystick homebrew: PASS")
 message(STATUS "qualification report: ${_qualify_final}")
 message(STATUS "qualification result: PASS; outer worker ${_outer_worker_seconds}s; report publication excluded")
