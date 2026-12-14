@@ -553,7 +553,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_refusal_past_target: PASS" "consumer_refusal_video: PASS"
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
     "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
-    "consumer_joystick_route: PASS"
+    "consumer_joystick_route: PASS" "consumer_collision_route: PASS"
     "package_source_denied: PASS"
     "package_missing_config: PASS" "package_missing_header: PASS"
     "package_missing_library: PASS" "package_noop_rejected: PASS"

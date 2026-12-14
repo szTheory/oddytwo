@@ -196,9 +196,9 @@ frame-IRQ firmware, and authored glyph table once from the pinned assembler and
 copies exactly those three images into each executed lane. The consumer admits
 the named Collision firmware route only with the original character-table
 route, then checks four independent movements against authored raster geometry
-and guest frame snapshots. The synthetic scene uses horizontal character rows
-two dots high and places each character origin ten dots apart; it does not model
-arbitrary character shapes, other video timings, stock firmware, or hardware.
+and guest frame snapshots. The synthetic raster uses two scanlines per glyph
+row, two dots per column, and a ten-dot offset from twice the character X
+register. The evidence covers the authored glyphs and this synthetic timing.
 
 The `collision_fixture` lane record identifies the NTSC/8244 frame-IRQ profile,
 unbanked 2 KiB board, original Collision firmware route, third-party homebrew

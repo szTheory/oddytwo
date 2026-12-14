@@ -53,7 +53,7 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and ten consumer markers in a full qualification, alongside the required case
+and eleven consumer markers in a full qualification, alongside the required case
 inventory and disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 
@@ -88,9 +88,10 @@ retains the neutral result. The graphics-table control verifies the expected
 failure when the firmware stops arming the table.
 The [Collision Demonstration check](collision-homebrew.md) uses the same
 relocated library with its matching firmware, cartridge, and authored glyph
-table. The installed consumer independently observes horizontal grid, triangle,
-vertical grid, and sprite contact and checks the guest's frame snapshot against
-captured raster positions. A same-binary control replaces the firmware's single
+table. The installed consumer steers the ball into a horizontal grid line,
+the triangle sprite, a vertical grid line, and a regular character. It checks
+the guest's frame snapshot and the two hex digits rendered in the next frame.
+A same-binary control replaces the firmware's single
 snapshot-store instruction with a no-op and requires the named collision-snapshot
 failure.
 
