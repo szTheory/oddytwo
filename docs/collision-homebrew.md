@@ -1,0 +1,119 @@
+# Collision Demonstration homebrew fixture
+
+Sören Gust’s unmodified Collision Demonstration v1.3 exercises the synthetic
+frame-IRQ profile with an original replacement firmware service and an
+independently authored character table. The archived guest bytes are preserved
+in [`tests/fixtures/collision/collision.a48`](../tests/fixtures/collision/collision.a48)
+and retain the author’s GPL notice.
+
+The source came from the author’s [archived Collision Demonstration](https://web.archive.org/web/20121101012720id_/http://soeren.informationstheater.de/g7000/demoprograms/collision.a48).
+The guest includes the shared [`g7000.h`](../tests/fixtures/hello/g7000.h),
+whose permissive copyright and license notice remains intact. The complete
+GPL-2.0-or-later text is in
+[`tests/fixtures/hello/COPYING`](../tests/fixtures/hello/COPYING). The source
+and generated guest image are test and local-qualification inputs; the image
+is excluded from release archives.
+
+| Asset | Extent | SHA-256 |
+|---|---:|---|
+| Original `collision.a48` source | 6,324 bytes | `99d41ef8881f20c88976a944ef0b11bd8f8102deed130deb6ced091241f9a486` |
+| Shared `g7000.h` include | 9,263 bytes | `4fb1e7c65f833386bd0d580f11f8de5b1de8e25cff5ebdaa68cc4b6fea28176d` |
+| GPL text `COPYING` | 17,984 bytes | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
+| Rebuilt cartridge | 2,048 bytes | `dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af` |
+| Collision replacement firmware | 1,024 bytes | `2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50` |
+| Authored glyph table | 512 bytes | `ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6` |
+
+## Rebuild the local images
+
+The recipe verifies the pinned Macroassembler AS commit
+`c7155b4fd3d33110f0eb098dede4295a8c008772` and both executable hashes against
+the completed Hello tool build. It verifies the archived source, shared include
+and GPL text identities, builds the guest, firmware and glyph table in two
+separate source stages, checks extents and hashes, and compares independent
+outputs byte for byte. It uses the required `asl -q` and `p2bin` guest range
+`1024-3071`.
+
+```sh
+cmake -DHELLO_BUILD_DIR=build/qualification/hello-source-build \
+  -DCOLLISION_BUILD_DIR=build/qualification/collision-source-build \
+  -P tools/build-collision.cmake
+```
+
+The output directory contains `collision.rom`,
+`collision-firmware.bin`, `collision-glyphs.bin`, a provenance record and the
+build log. Generated images stay in ignored local or CI build output and are
+excluded from release archives.
+
+The firmware recipe assembles the shared bounded joystick services with
+`COLLISION_DEMO` defined. It keeps the default `joystick.a48` output byte-identical,
+verified as SHA-256
+`6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d`,
+moves its X/Y/BUS scratch to IRAM `34h–36h`, keeps the clock slot at `3Eh`, and
+uses `3Dh` for the IRQ snapshot. At the frame IRQ it selects VDC-only P1,
+acknowledges A1 bit 3, reads A2, stores the value in IRAM `3Dh`, then services
+the wait flag and bounded descending table. The firmware also supplies the
+guest’s `vdcenable`, `gfxoff`, `gfxon`, `waitvsync`, `printchar`, joystick and
+table services. Graphics-off uses A0 `08h` and graphics-on uses `28h`, leaving
+the grid enabled while foreground characters are blanked for direct writes.
+
+The original snapshot read/store sequence begins at firmware offset `0x217`.
+The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
+cause-specific no-snapshot control replaces only that byte with `00` (`NOP`),
+keeping the A2 read/clear, IRQ and drawing code intact. The equal-width
+single-byte instruction replacement preserves timing.
+
+## Authored glyph table
+
+Rows are 8-bit, most-significant-bit first; unlisted indices are blank. The
+hexadecimal symbols occupy the indices selected by Gust’s original `hextable`:
+
+| Glyph | Index | Eight row bytes |
+|---|---:|---|
+| 0 | `00h` | `3C 66 6E 76 66 66 3C 00` |
+| 1 | `01h` | `18 38 18 18 18 18 7E 00` |
+| 2 | `02h` | `3C 66 06 0C 30 60 7E 00` |
+| 3 | `03h` | `3C 66 06 1C 06 66 3C 00` |
+| 4 | `04h` | `0C 1C 3C 6C 7E 0C 0C 00` |
+| 5 | `05h` | `7E 60 7C 06 06 66 3C 00` |
+| 6 | `06h` | `1C 30 60 7C 66 66 3C 00` |
+| 7 | `07h` | `7E 06 0C 18 30 30 30 00` |
+| 8 | `08h` | `3C 66 66 3C 66 66 3C 00` |
+| 9 | `09h` | `3C 66 66 3E 06 0C 38 00` |
+| A | `20h` | `18 3C 66 66 7E 66 66 00` |
+| B | `25h` | `7C 66 66 7C 66 66 7C 00` |
+| C | `23h` | `3C 66 60 60 60 66 3C 00` |
+| D | `1Ah` | `78 6C 66 66 66 6C 78 00` |
+| E | `12h` | `7E 60 60 7C 60 60 7E 00` |
+| F | `1Bh` | `7E 60 60 7C 60 60 60 00` |
+| Ship | `3Ch` | `1C 3E 7F 7E 7F 3E 1C 00` |
+
+The ship’s leftmost column is clear on every row, so its first column is
+transparent during approach. The static, deterministic assembler source is
+[`tools/firmware/collision-glyphs.a48`](../tools/firmware/collision-glyphs.a48).
+
+## Guest observation and limits
+
+The selected tuple is
+`ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ`,
+`ODDYTWO_BOARD_UNBANKED_2K`,
+`ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE`,
+`ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE`, and a required
+`ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` descriptor. The legacy create and
+replace entry points refuse this tuple. Character-aware create and replacement
+copy the bounded firmware, cartridge, glyph and label bytes before returning.
+
+The guest begins at `(42,56)`. A public-API probe scheduled port 0 Up at guest
+tick `5600`, drained each completed video frame and audio batch, and reached
+the first horizontal-grid contact at `(42,50)`. Frame 8 completed at tick
+`47866` with IRAM `3Dh = 20h`. The guest had already prepared the next update,
+so its current position bytes read `(42,49)`; the completed raster’s pixel at
+dot 56, line 50 was `0Fh`, confirming the independently derived contact
+position. The A2 snapshot is sampled on the IRQ before the next descending
+table update, while the displayed guest readout reflects the prior snapshot.
+
+The regular-character test uses an opaque literal pixel with sprite 0 selected
+and expects destination mask `80h`; same-bounds transparent, separated and
+foreground-disabled controls expect zero. A second A2 read after the contact
+expects zero. The source route qualifies the synthetic destination-only latch,
+not hardware ghosting, quad collisions, stock firmware, Fire-triggered sound,
+regional variants, physical hardware or general console compatibility.

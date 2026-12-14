@@ -22,9 +22,33 @@ saved_a		equ	039h
 saved_p1	equ	03Ah
 saved_p2	equ	03Bh
 saved_port	equ	03Ch
+	IFDEF	COLLISION_DEMO
+joystick_x_delta	equ	034h
+joystick_y_delta	equ	035h
+joystick_inputs	equ	036h
+	ELSE
 joystick_x_delta	equ	03Ch
 joystick_y_delta	equ	03Dh
 joystick_inputs	equ	03Eh
+	ENDIF
+
+; Direct graphics access for Collision leaves the grid enabled while blanking foreground.
+	IFDEF	COLLISION_DEMO
+	org	vdcenable
+vdcenable_service:
+	MOV	A,#0B7h
+	OUTL	P1,A
+	RET
+
+	org	gfxoff
+gfxoff_service:
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R1,#0A0h
+	MOV	A,#008h
+	MOVX	@R1,A
+	RET
+	ENDIF
 
 ; Enable external RAM for the guest's descending VDC update table.
 	org	extramenable
@@ -39,7 +63,11 @@ gfxon_service:
 	MOV	A,#0B7h
 	OUTL	P1,A
 	MOV	R1,#0A0h
+	IFDEF	COLLISION_DEMO
+	MOV	A,#028h
+	ELSE
 	MOV	A,#020h
+	ENDIF
 	MOVX	@R1,A
 	RET
 
@@ -253,6 +281,14 @@ frame_irq_pending:
 	MOV	R0,#irq_wait_flag
 	MOV	A,#1
 	MOV	@R0,A
+; The demo consumes the prior raster latch before the next table copy.
+	IFDEF	COLLISION_DEMO
+	MOV	R0,#0A2h
+	MOVX	A,@R0
+	MOV	R0,#03Dh
+collision_snapshot_store:
+	MOV	@R0,A
+	ENDIF
 	MOV	R0,#03Fh
 	MOV	A,@R0
 	JB7	frame_irq_copy_table
@@ -322,5 +358,86 @@ tableend_body:
 	SEL	RB1
 	EN	I
 	RET
+
+; The character ABI preserves the demo’s packed result in R7 across both digits.
+	IFDEF	COLLISION_DEMO
+	org	printchar
+collision_printchar_entry:
+	JMP	collision_printchar_body
+
+	org	01A0h
+collision_printchar_body:
+	MOV	A,R0
+	MOV	R2,A
+	MOV	A,R7
+	MOV	R0,#037h
+	MOV	@R0,A
+	MOV	A,R2
+	MOV	R0,A
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	A,R4
+	MOVX	@R0,A
+	INC	R0
+	MOV	A,R3
+	MOVX	@R0,A
+	INC	R0
+	MOV	A,R6
+	ANL	A,#0FEh
+	MOV	R6,A
+	MOV	A,R5
+	RL	A
+	RL	A
+	RL	A
+	ANL	A,#0F9h
+	MOV	R5,A
+	MOV	A,R4
+	CLR	C
+	RRC	A
+	MOV	R7,A
+	MOV	A,R7
+	CPL	A
+	MOV	R7,A
+	MOV	A,R5
+	ANL	A,#0F8h
+	CLR	C
+	CPL	C
+	ADDC	A,R7
+	MOV	R7,A
+	MOVX	@R0,A
+	JNC	collision_printchar_borrow
+	MOV	A,R5
+	ANL	A,#001h
+	JMP	collision_printchar_merge
+collision_printchar_borrow:
+	MOV	A,R5
+	ANL	A,#001h
+	XRL	A,#001h
+collision_printchar_merge:
+	ORL	A,R6
+	MOV	R6,A
+	INC	R0
+	MOV	A,R6
+	MOVX	@R0,A
+	INC	R0
+	MOV	A,R7
+	MOV	R5,A
+	INC	R3
+	INC	R3
+	INC	R3
+	INC	R3
+	INC	R3
+	INC	R3
+	INC	R3
+	INC	R3
+	MOV	A,R0
+	MOV	R2,A
+	MOV	R0,#037h
+	MOV	A,@R0
+	MOV	R7,A
+	MOV	A,R2
+	MOV	R0,A
+	RET
+	ENDIF
 
 	end

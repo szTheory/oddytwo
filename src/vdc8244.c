@@ -298,18 +298,15 @@ static uint8_t regular_character_color_at(const oddytwo_vdc *vdc,
 
 static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
 {
-    if (classes == 0u) return;
-    for (uint8_t source = 0u; source < 6u; ++source) {
-        uint8_t source_bit = (uint8_t)(1u << source);
-        if ((classes & source_bit) == 0u ||
-            (vdc->overlap_enable & source_bit) == 0u) continue;
-        for (uint8_t destination = 0u; destination < 6u; ++destination) {
-            uint8_t destination_bit = (uint8_t)(1u << destination);
-            if (destination != source && (classes & destination_bit) != 0u) {
-                vdc->overlap_status |= destination_bit;
-            }
-        }
-    }
+    uint8_t sources = (uint8_t)(classes & vdc->overlap_enable);
+    if (sources == 0u) return;
+
+    /* A sole source cannot report itself. With two or more sources, each
+       source is a destination for at least one other selected source. */
+    uint8_t destinations = (sources & (sources - 1u)) == 0u
+        ? (uint8_t)(classes & (uint8_t)~sources)
+        : classes;
+    vdc->overlap_status |= destinations;
 }
 
 static uint8_t vdc_pixel(const oddytwo_vdc *vdc, uint8_t sprites, uint8_t grid,
@@ -405,7 +402,11 @@ void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
             uint8_t sprites = sprite_classes_at(vdc, line, dot);
             uint8_t grid = grid_classes_at(vdc, line, dot);
             uint8_t character_color = regular_character_color_at(vdc, line, dot);
-            collect_collisions(vdc, (uint8_t)(sprites | grid));
+            /* The frame-IRQ route with glyph media opts in to character hits. */
+            uint8_t characters =
+                vdc->frame_irq_enabled != 0u && character_color != 0u
+                    ? 0x80u : 0u;
+            collect_collisions(vdc, (uint8_t)(sprites | grid | characters));
             vdc->working[pixel_index] = vdc_pixel(
                 vdc, sprites, grid, character_color);
         }

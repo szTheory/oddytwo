@@ -435,6 +435,52 @@ static int create_guest_machine_with_shim(av_guest_program *program,
            *out_machine != NULL;
 }
 
+static int create_character_guest_machine(av_guest_program *program,
+                                          const uint8_t *character_table,
+                                          int collision_route,
+                                          oddytwo_machine **out_machine)
+{
+    if (program->overflow != 0 || program->count + 2u > sizeof(program->bytes) ||
+        character_table == NULL || out_machine == NULL) return 0;
+    size_t loop_address = 7u + program->count;
+    if (loop_address > UINT8_MAX) return 0;
+    program->bytes[program->count++] = 0x84u;
+    program->bytes[program->count++] = (uint8_t)loop_address;
+    program->cycles += 2u;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    memcpy(cartridge, boot_cartridge, sizeof(cartridge));
+    memcpy(&cartridge[7u], program->bytes, program->count);
+    oddytwo_machine_config config;
+    memset(&config, 0, sizeof(config));
+    config.profile_id = collision_route ? ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ
+                                        : ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = collision_route ? ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE
+                                           : ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    config.cartridge_route_id = collision_route ? ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE
+                                                : ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    config.shim.data = shim_image;
+    config.shim.size = sizeof(shim_image);
+    config.cartridge.data = cartridge;
+    config.cartridge.size = sizeof(cartridge);
+    static const uint8_t shim_label[] = "literal collision shim";
+    static const uint8_t cartridge_label[] = "literal character collision";
+    config.shim_label = shim_label;
+    config.shim_label_size = sizeof(shim_label) - 1u;
+    config.cartridge_label = cartridge_label;
+    config.cartridge_label_size = sizeof(cartridge_label) - 1u;
+
+    oddytwo_character_descriptor characters;
+    memset(&characters, 0, sizeof(characters));
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = character_table;
+    characters.table.size = ODDYTWO_CHARACTER_BYTES;
+    return oddytwo_machine_create_with_characters(&config, &characters,
+                                                   out_machine) == ODDYTWO_STATUS_OK &&
+           *out_machine != NULL;
+}
+
 static int create_guest_machine(av_guest_program *program,
                                 oddytwo_machine **out_machine)
 {
@@ -526,6 +572,35 @@ static int run_guest_until(const char *case_name, av_guest_program *program,
              ram_capacity == ODDYTWO_RAM_BYTES;
     if (!valid) {
         fprintf(stderr, "%s: guest_timeline_mismatch target=%llu tick=%llu stop=%u\n",
+                case_name, (unsigned long long)finish,
+                (unsigned long long)run.guest_ticks, (unsigned)run.stop_reason);
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int run_character_guest_until(const char *case_name,
+                                     av_guest_program *program,
+                                     const uint8_t *character_table,
+                                     int collision_route, uint64_t target, uint8_t *ram)
+{
+    oddytwo_machine *machine = NULL;
+    if (!create_character_guest_machine(program, character_table, collision_route, &machine)) {
+        fprintf(stderr, "%s: character_guest_machine_create_failed\n", case_name);
+        return 0;
+    }
+    oddytwo_run_result run;
+    uint64_t finish = target + 32u;
+    int valid = oddytwo_machine_run_until(machine, finish, finish, &run) ==
+                    ODDYTWO_STATUS_OK &&
+                run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                run.guest_ticks == finish;
+    size_t ram_capacity = ODDYTWO_RAM_BYTES;
+    valid &= oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                 ODDYTWO_STATUS_OK &&
+             ram_capacity == ODDYTWO_RAM_BYTES;
+    if (!valid) {
+        fprintf(stderr, "%s: character_guest_timeline_mismatch target=%llu tick=%llu stop=%u\n",
                 case_name, (unsigned long long)finish,
                 (unsigned long long)run.guest_ticks, (unsigned)run.stop_reason);
     }
@@ -779,6 +854,46 @@ static int collision_probe(const char *case_name, uint8_t class_a,
     return 1;
 }
 
+static int character_collision_probe(const char *case_name, uint8_t glyph_pixel,
+                                     uint8_t sprite_x, uint8_t character_x,
+                                     uint8_t display_control, int collision_route,
+                                     uint8_t expected)
+{
+    static const uint8_t mark[8] = {0x81u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    uint8_t glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    glyphs[12u] = glyph_pixel;
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA0u, 0x08u);
+    write_vdc(&program, 0xA2u, 0x01u);
+    write_sprite(&program, 0u, 24u, sprite_x, 0x08u, mark);
+    write_vdc(&program, 0x10u, 24u);
+    write_vdc(&program, 0x11u, character_x);
+    write_vdc(&program, 0x12u, 0u);
+    write_vdc(&program, 0x13u, 0u);
+    write_vdc(&program, 0xA0u, display_control);
+    delay_to_register_read(&program, 600u);
+    read_vdc_to_ram(&program, 0xA2u, 0x20u);
+    read_vdc_to_ram(&program, 0xA2u, 0x21u);
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    if (program.overflow != 0 ||
+        !run_character_guest_until(case_name, &program, glyphs, collision_route, 618u, ram)) {
+        return 0;
+    }
+    if (ram[0x20u] != expected || ram[0x21u] != 0u) {
+        fprintf(stderr,
+                "%s: literal_character_collision_mismatch glyph=%02Xh sprite_x=%u char_x=%u control=%02Xh expected=%02Xh actual=%02Xh cleared=%02Xh\n",
+                case_name, (unsigned)glyph_pixel, (unsigned)sprite_x,
+                (unsigned)character_x, (unsigned)display_control,
+                (unsigned)expected, (unsigned)ram[0x20u],
+                (unsigned)ram[0x21u]);
+        return 0;
+    }
+    return 1;
+}
+
 static int case_guest_vdc_collision(void)
 {
     const char *case_name = "guest_vdc_collision";
@@ -813,6 +928,17 @@ static int case_guest_vdc_collision(void)
     if (!collision_probe(case_name, 0u, 1u, 0x03u, 250u, 250u, 250u, 250u, 0u)) {
         valid = 0;
     }
+
+    if (!character_collision_probe(case_name, 0x80u, 10u, 10u,
+                                   0x28u, 1, 0x80u)) valid = 0;
+    if (!character_collision_probe(case_name, 0u, 10u, 10u,
+                                   0x28u, 1, 0u)) valid = 0;
+    if (!character_collision_probe(case_name, 0x80u, 20u, 10u,
+                                   0x28u, 1, 0u)) valid = 0;
+    if (!character_collision_probe(case_name, 0x80u, 10u, 10u,
+                                   0x08u, 1, 0u)) valid = 0;
+    if (!character_collision_probe(case_name, 0x80u, 10u, 10u,
+                                   0x28u, 0, 0u)) valid = 0;
     return valid ? 0 : 1;
 }
 

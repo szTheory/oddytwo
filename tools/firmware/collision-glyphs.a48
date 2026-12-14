@@ -1,0 +1,196 @@
+; Independently authored MSB-first hexadecimal and ship glyphs for Collision.
+	cpu	8048
+	org	0000h
+; table index 00h
+	db	3Ch,66h,6Eh,76h
+	db	66h,66h,3Ch,00h
+; table index 01h
+	db	18h,38h,18h,18h
+	db	18h,18h,7Eh,00h
+; table index 02h
+	db	3Ch,66h,06h,0Ch
+	db	30h,60h,7Eh,00h
+; table index 03h
+	db	3Ch,66h,06h,1Ch
+	db	06h,66h,3Ch,00h
+; table index 04h
+	db	0Ch,1Ch,3Ch,6Ch
+	db	7Eh,0Ch,0Ch,00h
+; table index 05h
+	db	7Eh,60h,7Ch,06h
+	db	06h,66h,3Ch,00h
+; table index 06h
+	db	1Ch,30h,60h,7Ch
+	db	66h,66h,3Ch,00h
+; table index 07h
+	db	7Eh,06h,0Ch,18h
+	db	30h,30h,30h,00h
+; table index 08h
+	db	3Ch,66h,66h,3Ch
+	db	66h,66h,3Ch,00h
+; table index 09h
+	db	3Ch,66h,66h,3Eh
+	db	06h,0Ch,38h,00h
+; table index 0Ah
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 0Bh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 0Ch
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 0Dh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 0Eh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 0Fh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 10h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 11h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 12h (E)
+	db	7Eh,60h,60h,7Ch
+	db	60h,60h,7Eh,00h
+; table index 13h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 14h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 15h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 16h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 17h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 18h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 19h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 1Ah (D)
+	db	78h,6Ch,66h,66h
+	db	66h,6Ch,78h,00h
+; table index 1Bh (F)
+	db	7Eh,60h,60h,7Ch
+	db	60h,60h,60h,00h
+; table index 1Ch
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 1Dh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 1Eh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 1Fh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 20h (A)
+	db	18h,3Ch,66h,66h
+	db	7Eh,66h,66h,00h
+; table index 21h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 22h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 23h (C)
+	db	3Ch,66h,60h,60h
+	db	60h,66h,3Ch,00h
+; table index 24h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 25h (B)
+	db	7Ch,66h,66h,7Ch
+	db	66h,66h,7Ch,00h
+; table index 26h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 27h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 28h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 29h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Ah
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Bh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Ch
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Dh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Eh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 2Fh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 30h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 31h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 32h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 33h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 34h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 35h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 36h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 37h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 38h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 39h
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 3Ah
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 3Bh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 3Ch (ship) — leftmost column stays transparent
+	db	1Ch,3Eh,7Fh,7Eh
+	db	7Fh,3Eh,1Ch,00h
+; table index 3Dh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 3Eh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+; table index 3Fh
+	db	00h,00h,00h,00h
+	db	00h,00h,00h,00h
+	end

@@ -38,16 +38,19 @@ asset bytes; the caller or qualification layer owns provenance and digests.
 | `ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM` (1) | `ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE` (2) | absent or `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3) | Existing synthetic diagnostic route |
 | `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` (4) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Project-authored Hello replacement route |
 | `ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE` (6) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | absent | Synthetic frame-IRQ profile for the joystick demonstration |
+| `ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE` (7) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Synthetic frame-IRQ profile for the Collision Demonstration |
 | Any unknown, mixed, or incomplete combination | — | — | `UNSUPPORTED` before span validation |
 
-All three tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
+All four tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
 2,048-byte cartridge spans. The reset-shim and Hello routes use the original
 synthetic NTSC/8244 profile. Hello requires the exact 512-byte character table.
 The joystick route uses the frame-IRQ profile and has no character media. The
-legacy tuple continues to accept character-aware create and replace calls. On
-an admitted tuple, null, wrong-sized, or malformed-label spans return
-`INVALID_MEDIA`. A refused replacement leaves the current identity, CPU,
-guest-time epoch, raster, and pending outputs available for continuation.
+Collision route uses the same profile but requires the original character-table
+descriptor through both character-aware entry points. The legacy tuple
+continues to accept character-aware create and replace calls. On an admitted
+tuple, null, wrong-sized, or malformed-label spans return `INVALID_MEDIA`. A
+refused replacement leaves the current identity, CPU, guest-time epoch, raster,
+and pending outputs available for continuation.
 
 For both RAM and identity reads, `inout_capacity` must point to writable `size_t` storage that does not overlap the output buffer. Overlapping destinations cannot simultaneously retain a size value and the promised output bytes, so disjoint storage is a caller precondition. A null output still requires a valid capacity pointer.
 
@@ -85,9 +88,16 @@ significant bit to the least significant. Clear bits let the grid or
 background show through. Existing sprites draw over the character layer.
 The [qualification recipe](qualification.md#original-character-cartridge)
 documents the specific pixels and guest times covered. The verified
-scope uses synthetic timing and original character data. Quad objects,
-character collision behavior and stock software compatibility remain
-outside that scope.
+scope uses synthetic timing and original character data. Quad objects
+and stock software compatibility remain outside that scope.
+
+On the explicit Collision frame-IRQ route, an opaque regular-character pixel
+participates in the existing A2 overlap latch as destination bit `80h`. With
+sprite 0 selected in the source mask, an opaque overlap reads `80h`; transparent
+pixels and separated objects read zero. A2 remains read-and-clear. Character,
+sprite, and grid coverage is accumulated independently of paint priority. This
+qualifies the named synthetic pixel-overlap cases only; quads and stock console
+collision behavior are not implied.
 
 ## Hello replacement guest ABI
 

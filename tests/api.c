@@ -4262,16 +4262,28 @@ static int case_api_av_joystick_frame_irq(void)
     int failed = 0;
     oddytwo_machine *machine = NULL;
     oddytwo_machine *rejected = NULL;
+    oddytwo_machine *collision_machine = NULL;
     oddytwo_machine_config config;
     oddytwo_machine_config invalid;
+    oddytwo_machine_config collision_config;
+    oddytwo_character_descriptor collision_characters;
+    oddytwo_character_descriptor invalid_collision_characters;
+    oddytwo_character_identity collision_character_identity;
     oddytwo_machine_test_state before_refusal;
     oddytwo_machine_test_state after_refusal;
+    oddytwo_machine_test_state collision_before;
+    oddytwo_machine_test_state collision_after;
     oddytwo_machine_test_state state;
     uint8_t shim[ODDYTWO_SHIM_BYTES];
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t collision_glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    uint8_t replacement_glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    uint8_t collision_glyph_label[] = "Collision glyph table";
+    uint8_t replacement_glyph_label[] = "Replacement glyphs";
     uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
     uint8_t second_pixels[ODDYTWO_VIDEO_FRAME_BYTES];
     uint64_t current = 0u;
+    uint64_t collision_current = 0u;
 
     EXPECT_CLEAN(case_name,
                  api_av_build_frame_irq_guest(shim, cartridge),
@@ -4282,6 +4294,183 @@ static int case_api_av_joystick_frame_irq(void)
     config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ;
     config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE;
     config.cartridge_route_id = ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+
+    collision_config = config;
+    collision_config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE;
+    collision_glyphs[0] = 0x3Cu;
+    collision_characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    collision_characters.table.data = collision_glyphs;
+    collision_characters.table.size = sizeof(collision_glyphs);
+    collision_characters.label = collision_glyph_label;
+    collision_characters.label_size = sizeof(collision_glyph_label) - 1u;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create(&collision_config, &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "Collision route must require character-aware creation");
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&collision_config,
+                                                        &collision_characters,
+                                                        &collision_machine) ==
+                         ODDYTWO_STATUS_OK && collision_machine != NULL,
+                 "the explicit Collision tuple and original glyph table must be admitted");
+    oddytwo_identity collision_identity;
+    EXPECT_CLEAN(case_name,
+                 copy_identity(collision_machine, &collision_identity) == ODDYTWO_STATUS_OK &&
+                     collision_identity.profile_id ==
+                         ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ &&
+                     collision_identity.board_id == ODDYTWO_BOARD_UNBANKED_2K &&
+                     collision_identity.shim_route_id ==
+                         ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE &&
+                     collision_identity.cartridge_route_id ==
+                         ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE,
+                 "Collision identity must name the exact admitted route tuple");
+    size_t collision_identity_capacity = sizeof(collision_character_identity);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(
+                     collision_machine, &collision_character_identity,
+                     &collision_identity_capacity) == ODDYTWO_STATUS_OK &&
+                     collision_identity_capacity == sizeof(collision_character_identity) &&
+                     collision_character_identity.route_id ==
+                         ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE &&
+                     collision_character_identity.label_size ==
+                         sizeof(collision_glyph_label) - 1u &&
+                     memcmp(collision_character_identity.label, collision_glyph_label,
+                            sizeof(collision_glyph_label) - 1u) == 0,
+                 "Collision character identity must preserve the copied opaque label");
+    copy_test_state(collision_machine, &collision_after);
+    memset(collision_glyphs, 0xCC, sizeof(collision_glyphs));
+    memset(collision_glyph_label, 0xDD, sizeof(collision_glyph_label) - 1u);
+    EXPECT_CLEAN(case_name,
+                 collision_after.vdc.character_table != NULL &&
+                     collision_after.vdc.character_table[0] == 0x3Cu,
+                 "create must own a copy of the Collision glyph bytes");
+    collision_identity_capacity = sizeof(collision_character_identity);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(
+                     collision_machine, &collision_character_identity,
+                     &collision_identity_capacity) == ODDYTWO_STATUS_OK &&
+                     collision_character_identity.label[0] == 'C' &&
+                     collision_character_identity.label_size ==
+                         sizeof("Collision glyph table") - 1u,
+                 "create must own a copy of the Collision glyph label");
+
+    invalid = collision_config;
+    invalid.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&invalid,
+                                                        &collision_characters,
+                                                        &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "mixed frame IRQ firmware routes must be refused");
+    invalid = collision_config;
+    invalid.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&invalid,
+                                                        &collision_characters,
+                                                        &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "Collision route must reject the non-frame profile");
+    invalid = collision_config;
+    invalid.board_id = UINT32_MAX;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&invalid,
+                                                        &collision_characters,
+                                                        &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "Collision route must reject an unsupported board");
+    invalid = collision_config;
+    invalid.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&invalid,
+                                                        &collision_characters,
+                                                        &rejected) ==
+                         ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "Collision route must reject a mismatched cartridge tuple");
+    invalid_collision_characters = collision_characters;
+    invalid_collision_characters.route_id = UINT32_MAX;
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(
+                     &collision_config, &invalid_collision_characters,
+                     &rejected) == ODDYTWO_STATUS_UNSUPPORTED && rejected == NULL,
+                 "Collision route must reject unknown character route IDs");
+    rejected = (oddytwo_machine *)(uintptr_t)1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(&collision_config, NULL,
+                                                        &rejected) ==
+                         ODDYTWO_STATUS_INVALID_ARGUMENT && rejected == NULL,
+                 "character-aware Collision creation must distinguish a null descriptor");
+    invalid_collision_characters = collision_characters;
+    invalid_collision_characters.table.size = ODDYTWO_CHARACTER_BYTES - 1u;
+    rejected = NULL;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(
+                     &collision_config, &invalid_collision_characters,
+                     &rejected) == ODDYTWO_STATUS_INVALID_MEDIA && rejected == NULL,
+                 "malformed Collision character extents must report INVALID_MEDIA");
+    invalid_collision_characters = collision_characters;
+    invalid_collision_characters.label = NULL;
+    invalid_collision_characters.label_size = 1u;
+    rejected = NULL;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_with_characters(
+                     &collision_config, &invalid_collision_characters,
+                     &rejected) == ODDYTWO_STATUS_INVALID_MEDIA && rejected == NULL,
+                 "malformed Collision labels must report INVALID_MEDIA");
+
+    EXPECT_CLEAN(case_name,
+                 run_api_av_to(case_name, collision_machine, 100u,
+                               &collision_current),
+                 "the admitted Collision machine must advance before refusal checks");
+    copy_test_state(collision_machine, &collision_before);
+    invalid = collision_config;
+    invalid.cartridge.size = ODDYTWO_CARTRIDGE_BYTES - 1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(
+                     collision_machine, &invalid, &collision_characters) ==
+                         ODDYTWO_STATUS_INVALID_MEDIA,
+                 "malformed replacement media must be refused");
+    copy_test_state(collision_machine, &collision_after);
+    EXPECT_CLEAN(case_name,
+                 states_equal(&collision_before, &collision_after),
+                 "refused Collision replacement must preserve guest and device state");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes(collision_machine,
+                                                &collision_config) ==
+                         ODDYTWO_STATUS_UNSUPPORTED,
+                 "legacy replacement must refuse the Collision tuple without glyph media");
+
+    replacement_glyphs[0] = 0xA5u;
+    collision_characters.table.data = replacement_glyphs;
+    collision_characters.label = replacement_glyph_label;
+    collision_characters.label_size = sizeof(replacement_glyph_label) - 1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_with_characters(
+                     collision_machine, &collision_config,
+                     &collision_characters) == ODDYTWO_STATUS_OK,
+                 "character-aware replacement must admit the Collision tuple");
+    copy_test_state(collision_machine, &collision_after);
+    memset(replacement_glyphs, 0xEE, sizeof(replacement_glyphs));
+    memset(replacement_glyph_label, 0xEE,
+           sizeof(replacement_glyph_label) - 1u);
+    collision_identity_capacity = sizeof(collision_character_identity);
+    EXPECT_CLEAN(case_name,
+                 collision_after.guest_ticks == 0u &&
+                     collision_after.vdc.character_table != NULL &&
+                     collision_after.vdc.character_table[0] == 0xA5u &&
+                     oddytwo_machine_copy_character_identity(
+                         collision_machine, &collision_character_identity,
+                         &collision_identity_capacity) == ODDYTWO_STATUS_OK &&
+                     collision_character_identity.label[0] == 'R' &&
+                     collision_character_identity.label_size ==
+                         sizeof("Replacement glyphs") - 1u,
+                 "replacement must start a fresh epoch with copied glyph and label bytes");
 
     invalid = config;
     invalid.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244;

@@ -174,11 +174,18 @@ static oddytwo_status prepare_routes(
         config->shim_route_id == ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE &&
         config->cartridge_route_id ==
             ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    int collision_route =
+        config->profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ &&
+        config->shim_route_id == ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE &&
+        config->cartridge_route_id ==
+            ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
     if (config->board_id != ODDYTWO_BOARD_UNBANKED_2K ||
-        (!original_route && !hello_route && !joystick_route)) {
+        (!original_route && !hello_route && !joystick_route && !collision_route)) {
         return ODDYTWO_STATUS_UNSUPPORTED;
     }
-    if (hello_route && characters == NULL) return ODDYTWO_STATUS_UNSUPPORTED;
+    if ((hello_route || collision_route) && characters == NULL) {
+        return ODDYTWO_STATUS_UNSUPPORTED;
+    }
     if (joystick_route && characters != NULL) return ODDYTWO_STATUS_UNSUPPORTED;
     if (characters != NULL &&
         characters->route_id != ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE) {
