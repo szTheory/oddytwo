@@ -2163,6 +2163,582 @@ static int run_installed_joystick(int argc, char **argv)
     return 1;
 }
 
+#define COLLISION_AUDIO_CAPACITY 328u
+#define COLLISION_MAX_INPUT_EVENTS 8u
+#define COLLISION_MAX_ROUTE_FRAMES 152u
+
+static const uint8_t collision_firmware_label[] = "installed Collision firmware";
+static const uint8_t collision_cartridge_label[] = "installed Collision cartridge";
+static const uint8_t collision_glyphs_label[] = "installed Collision glyphs";
+
+typedef struct collision_input_change {
+    uint32_t after_frame;
+    uint8_t buttons;
+} collision_input_change;
+
+typedef struct collision_keyframe {
+    uint32_t frame;
+    uint8_t x;
+    uint8_t y;
+    uint8_t snapshot;
+    uint8_t displayed_snapshot;
+    uint8_t guest_x;
+    uint8_t guest_y;
+} collision_keyframe;
+
+typedef struct collision_route_case {
+    const char *name;
+    uint8_t initial_buttons;
+    uint32_t start_after_frame;
+    const collision_input_change *changes;
+    size_t change_count;
+    const collision_keyframe *keyframes;
+    size_t keyframe_count;
+    uint32_t last_frame;
+} collision_route_case;
+
+typedef struct collision_run_state {
+    oddytwo_machine *machine;
+    uint64_t guest_tick;
+    uint64_t instructions;
+    uint32_t applied_events;
+    uint64_t next_frame_sequence;
+    uint64_t next_sample_sequence;
+} collision_run_state;
+
+typedef struct collision_frame_output {
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info info;
+    int has_frame;
+} collision_frame_output;
+
+enum {
+    COLLISION_CONTROL_NONE,
+    COLLISION_CONTROL_DISABLED_SNAPSHOT
+};
+
+static uint64_t collision_frame_tick(uint64_t frame)
+{
+    /* 455 dots/line × 263 lines, advanced 20 dots per guest tick. */
+    return (frame * 119665u + 19u) / 20u;
+}
+
+static int collision_failure(const char *message)
+{
+    fprintf(stderr, "installed_consumer_collision: %s\n", message);
+    return 0;
+}
+
+static int collision_create_machine(const uint8_t *firmware,
+                                    const uint8_t *cartridge,
+                                    const uint8_t *glyphs,
+                                    oddytwo_machine **out_machine)
+{
+    oddytwo_machine_config config;
+    oddytwo_character_descriptor characters;
+    oddytwo_identity identity;
+    oddytwo_character_identity character_identity;
+    size_t identity_capacity = sizeof(identity);
+    size_t character_capacity = sizeof(character_identity);
+    memset(&config, 0, sizeof(config));
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE;
+    config.cartridge_route_id = ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    config.shim.data = firmware;
+    config.shim.size = ODDYTWO_SHIM_BYTES;
+    config.cartridge.data = cartridge;
+    config.cartridge.size = ODDYTWO_CARTRIDGE_BYTES;
+    config.shim_label = collision_firmware_label;
+    config.shim_label_size = sizeof(collision_firmware_label) - 1u;
+    config.cartridge_label = collision_cartridge_label;
+    config.cartridge_label_size = sizeof(collision_cartridge_label) - 1u;
+    memset(&characters, 0, sizeof(characters));
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = glyphs;
+    characters.table.size = ODDYTWO_CHARACTER_BYTES;
+    characters.label = collision_glyphs_label;
+    characters.label_size = sizeof(collision_glyphs_label) - 1u;
+    *out_machine = NULL;
+    if (oddytwo_machine_create_with_characters(&config, &characters,
+                                               out_machine) != ODDYTWO_STATUS_OK ||
+        *out_machine == NULL) {
+        oddytwo_machine_destroy(*out_machine);
+        *out_machine = NULL;
+        return 0;
+    }
+    if (oddytwo_machine_copy_identity(*out_machine, &identity,
+                                      &identity_capacity) != ODDYTWO_STATUS_OK ||
+        identity_capacity != sizeof(identity) ||
+        identity.profile_id != ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ ||
+        identity.board_id != ODDYTWO_BOARD_UNBANKED_2K ||
+        identity.shim_route_id != ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE ||
+        identity.cartridge_route_id != ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE ||
+        identity.shim_label_size != sizeof(collision_firmware_label) - 1u ||
+        memcmp(identity.shim_label, collision_firmware_label,
+               sizeof(collision_firmware_label) - 1u) != 0 ||
+        identity.cartridge_label_size != sizeof(collision_cartridge_label) - 1u ||
+        memcmp(identity.cartridge_label, collision_cartridge_label,
+               sizeof(collision_cartridge_label) - 1u) != 0 ||
+        oddytwo_machine_copy_character_identity(*out_machine,
+            &character_identity, &character_capacity) != ODDYTWO_STATUS_OK ||
+        character_capacity != sizeof(character_identity) ||
+        character_identity.route_id != ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE ||
+        character_identity.label_size != sizeof(collision_glyphs_label) - 1u ||
+        memcmp(character_identity.label, collision_glyphs_label,
+               sizeof(collision_glyphs_label) - 1u) != 0) {
+        oddytwo_machine_destroy(*out_machine);
+        *out_machine = NULL;
+        return 0;
+    }
+    return 1;
+}
+
+static int collision_drain(collision_run_state *state,
+                           collision_frame_output *frame,
+                           int *drained_output)
+{
+    *drained_output = 0;
+    size_t pixel_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+    oddytwo_video_frame_info info;
+    oddytwo_status video_status = oddytwo_machine_copy_video(
+        state->machine, NULL, &pixel_capacity, &info);
+    if (video_status == ODDYTWO_STATUS_OK) {
+        if (frame->has_frame || pixel_capacity != ODDYTWO_VIDEO_FRAME_BYTES ||
+            info.sequence != state->next_frame_sequence) {
+            return collision_failure("frame sequence or reusable-buffer bound changed");
+        }
+        size_t copied_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+        if (oddytwo_machine_copy_video(state->machine, frame->pixels,
+                &copied_capacity, &frame->info) != ODDYTWO_STATUS_OK ||
+            copied_capacity != ODDYTWO_VIDEO_FRAME_BYTES ||
+            frame->info.sequence != info.sequence ||
+            frame->info.completion_guest_tick != info.completion_guest_tick) {
+            return collision_failure("completed raster copy or metadata query changed");
+        }
+        frame->has_frame = 1;
+        ++state->next_frame_sequence;
+        *drained_output = 1;
+    } else if (video_status != ODDYTWO_STATUS_NO_DATA ||
+               pixel_capacity != ODDYTWO_VIDEO_FRAME_BYTES) {
+        return collision_failure("video query returned an unexpected status or extent");
+    }
+
+    size_t available = 0u;
+    oddytwo_status audio_status = oddytwo_machine_read_audio(
+        state->machine, NULL, 0u, &available);
+    if ((audio_status != ODDYTWO_STATUS_OK &&
+         audio_status != ODDYTWO_STATUS_NO_DATA) ||
+        available > COLLISION_AUDIO_CAPACITY) {
+        return collision_failure("audio query returned an invalid bounded batch");
+    }
+    if (available != 0u) {
+        oddytwo_audio_sample samples[COLLISION_AUDIO_CAPACITY];
+        size_t copied = 0u;
+        if (oddytwo_machine_read_audio(state->machine, samples, available,
+                                       &copied) != ODDYTWO_STATUS_OK ||
+            copied != available) {
+            return collision_failure("audio drain was incomplete");
+        }
+        for (size_t index = 0u; index < copied; ++index) {
+            ++state->next_sample_sequence;
+            if (samples[index].sequence != state->next_sample_sequence ||
+                samples[index].guest_tick != state->next_sample_sequence * 91u ||
+                samples[index].value != 0) {
+                return collision_failure("audio sequence, guest tick, or quiet level changed");
+            }
+        }
+        *drained_output = 1;
+    }
+    return 1;
+}
+
+static int collision_run_to_frame(collision_run_state *state,
+                                  uint64_t frame_number,
+                                  collision_frame_output *frame,
+                                  uint8_t guest_ram[ODDYTWO_RAM_BYTES])
+{
+    uint64_t target = collision_frame_tick(frame_number);
+    memset(frame, 0, sizeof(*frame));
+    while (state->guest_tick < target) {
+        uint64_t call_target = target - state->guest_tick > 128u
+            ? state->guest_tick + 128u : target;
+        oddytwo_run_result run;
+        oddytwo_status status = oddytwo_machine_run_until(
+            state->machine, call_target, call_target - state->guest_tick, &run);
+        if (status != ODDYTWO_STATUS_OK || run.guest_ticks == 0u ||
+            run.guest_ticks > call_target - state->guest_tick ||
+            run.work_units != run.guest_ticks) {
+            return collision_failure("bounded guest call returned invalid progress");
+        }
+        state->guest_tick += run.guest_ticks;
+        state->instructions += run.instructions;
+        state->applied_events += run.applied_input_events;
+        if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            int drained = 0;
+            if (!collision_drain(state, frame, &drained) || drained == 0) {
+                return collision_failure("output pressure exposed no bounded A/V output");
+            }
+        } else if (run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+                   state->guest_tick != call_target) {
+            return collision_failure("guest stopped before the exact frame boundary");
+        }
+    }
+    int drained = 0;
+    if (!collision_drain(state, frame, &drained) || frame->has_frame == 0 ||
+        frame->info.sequence != frame_number ||
+        frame->info.completion_guest_tick != target) {
+        return collision_failure("completed frame sequence or tick differs from the raster ledger");
+    }
+    size_t ram_capacity = ODDYTWO_RAM_BYTES;
+    if (oddytwo_machine_read_ram(state->machine, guest_ram, &ram_capacity) !=
+            ODDYTWO_STATUS_OK || ram_capacity != ODDYTWO_RAM_BYTES) {
+        return collision_failure("guest RAM snapshot was not an exact bounded read");
+    }
+    return 1;
+}
+
+static int collision_pixel_is(const uint8_t *pixels, size_t x, size_t y,
+                              uint8_t expected)
+{
+    return pixels[y * ODDYTWO_VIDEO_STRIDE_BYTES + x] == expected;
+}
+
+static int collision_grid_pixel(size_t x, size_t y)
+{
+    return ((y >= 48u && y < 51u && x >= 26u && x < 94u) ||
+            (y >= 24u && y < 48u && x >= 58u && x < 62u));
+}
+
+static int collision_ball_pixel(size_t x, size_t y,
+                                uint8_t ball_x, uint8_t ball_y)
+{
+    static const uint8_t rows[8] = {
+        0x3Cu, 0x7Eu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x7Eu, 0x3Cu
+    };
+    if (x < (size_t)ball_x + 10u || x >= (size_t)ball_x + 26u ||
+        y < ball_y || y >= (size_t)ball_y + 16u) return 0;
+    size_t column = (x - ((size_t)ball_x + 10u)) / 2u;
+    size_t row = (y - ball_y) / 2u;
+    return (rows[row] & (uint8_t)(1u << column)) != 0u;
+}
+
+static int collision_triangle_pixel(size_t x, size_t y)
+{
+    static const uint8_t rows[8] = {
+        0x01u, 0x03u, 0x07u, 0x0Fu, 0x1Fu, 0x3Fu, 0x7Fu, 0xFFu
+    };
+    if (x < 66u || x >= 82u || y < 28u || y >= 44u) return 0;
+    size_t column = (x - 66u) / 2u;
+    size_t row = (y - 28u) / 2u;
+    return (rows[row] & (uint8_t)(1u << column)) != 0u;
+}
+
+static uint8_t collision_glyph_row(uint8_t glyph, size_t row)
+{
+    static const uint8_t rows[0x3Du][8] = {
+        [0x00] = {0x3Cu,0x66u,0x6Eu,0x76u,0x66u,0x66u,0x3Cu,0x00u},
+        [0x01] = {0x18u,0x38u,0x18u,0x18u,0x18u,0x18u,0x7Eu,0x00u},
+        [0x02] = {0x3Cu,0x66u,0x06u,0x0Cu,0x30u,0x60u,0x7Eu,0x00u},
+        [0x03] = {0x3Cu,0x66u,0x06u,0x1Cu,0x06u,0x66u,0x3Cu,0x00u},
+        [0x04] = {0x0Cu,0x1Cu,0x3Cu,0x6Cu,0x7Eu,0x0Cu,0x0Cu,0x00u},
+        [0x05] = {0x7Eu,0x60u,0x7Cu,0x06u,0x06u,0x66u,0x3Cu,0x00u},
+        [0x06] = {0x1Cu,0x30u,0x60u,0x7Cu,0x66u,0x66u,0x3Cu,0x00u},
+        [0x07] = {0x7Eu,0x06u,0x0Cu,0x18u,0x30u,0x30u,0x30u,0x00u},
+        [0x08] = {0x3Cu,0x66u,0x66u,0x3Cu,0x66u,0x66u,0x3Cu,0x00u},
+        [0x09] = {0x3Cu,0x66u,0x66u,0x3Eu,0x06u,0x0Cu,0x38u,0x00u},
+        [0x12] = {0x7Eu,0x60u,0x60u,0x7Cu,0x60u,0x60u,0x7Eu,0x00u},
+        [0x1A] = {0x78u,0x6Cu,0x66u,0x66u,0x66u,0x6Cu,0x78u,0x00u},
+        [0x1B] = {0x7Eu,0x60u,0x60u,0x7Cu,0x60u,0x60u,0x60u,0x00u},
+        [0x20] = {0x18u,0x3Cu,0x66u,0x66u,0x7Eu,0x66u,0x66u,0x00u},
+        [0x23] = {0x3Cu,0x66u,0x60u,0x60u,0x60u,0x66u,0x3Cu,0x00u},
+        [0x25] = {0x7Cu,0x66u,0x66u,0x7Cu,0x66u,0x66u,0x7Cu,0x00u},
+        [0x3C] = {0x1Cu,0x3Eu,0x7Fu,0x7Eu,0x7Fu,0x3Eu,0x1Cu,0x00u}
+    };
+    if (glyph >= 0x3Du || row >= 8u) return 0u;
+    return rows[glyph][row];
+}
+
+static int collision_glyph_pixel(uint8_t glyph, size_t x, size_t y,
+                                 size_t left, size_t top)
+{
+    if (x < left || x >= left + 16u || y < top || y >= top + 16u) return 0;
+    size_t column = (x - left) / 2u;
+    size_t row = (y - top) / 2u;
+    return (collision_glyph_row(glyph, row) & (uint8_t)(0x80u >> column)) != 0u;
+}
+
+static uint8_t collision_digit_glyph(uint8_t digit)
+{
+    static const uint8_t map[16] = {
+        0x00u,0x01u,0x02u,0x03u,0x04u,0x05u,0x06u,0x07u,
+        0x08u,0x09u,0x20u,0x25u,0x23u,0x1Au,0x12u,0x1Bu
+    };
+    return map[digit & 0x0Fu];
+}
+
+static uint8_t collision_expected_pixel(size_t x, size_t y,
+                                       uint8_t ball_x, uint8_t ball_y,
+                                       uint8_t displayed_snapshot)
+{
+    uint8_t pixel = collision_grid_pixel(x, y) ? 4u : 0u;
+    if (collision_glyph_pixel(0x3Cu, x, y, 38u, 30u)) pixel = 10u;
+    if (collision_glyph_pixel(collision_digit_glyph(displayed_snapshot >> 4u),
+                              x, y, 138u, 30u) ||
+        collision_glyph_pixel(collision_digit_glyph(displayed_snapshot),
+                              x, y, 154u, 30u)) pixel = 15u;
+    if (collision_triangle_pixel(x, y)) pixel = 9u;
+    if (collision_ball_pixel(x, y, ball_x, ball_y)) pixel = 15u;
+    return pixel;
+}
+
+static int collision_check_raster(const uint8_t *pixels,
+                                  const collision_keyframe *expected)
+{
+    if (pixels == NULL || expected == NULL) return 0;
+    for (size_t y = 0u; y < ODDYTWO_VIDEO_HEIGHT; ++y) {
+        for (size_t x = 0u; x < ODDYTWO_VIDEO_WIDTH; ++x) {
+            uint8_t wanted = collision_expected_pixel(
+                x, y, expected->x, expected->y, expected->displayed_snapshot);
+            if (!collision_pixel_is(pixels, x, y, wanted)) return 0;
+        }
+    }
+    return 1;
+}
+
+static int collision_enqueue_schedule(oddytwo_machine *machine,
+                                      const collision_route_case *route)
+{
+    if (route->change_count + 1u > COLLISION_MAX_INPUT_EVENTS) return 0;
+    oddytwo_input_event events[COLLISION_MAX_INPUT_EVENTS];
+    memset(events, 0, sizeof(events));
+    events[0].guest_tick = collision_frame_tick(route->start_after_frame) + 1u;
+    events[0].state.joystick_ports[0] = route->initial_buttons;
+    for (size_t index = 0u; index < route->change_count; ++index) {
+        events[index + 1u].guest_tick =
+            collision_frame_tick(route->changes[index].after_frame) + 1u;
+        events[index + 1u].state.joystick_ports[0] =
+            route->changes[index].buttons;
+    }
+    if (oddytwo_machine_enqueue_input(machine, events,
+            route->change_count + 1u) != ODDYTWO_STATUS_OK) return 0;
+    memset(events, 0xA5, sizeof(events));
+    return 1;
+}
+
+static int collision_run_route(const uint8_t *firmware,
+                               const uint8_t *cartridge,
+                               const uint8_t *glyphs,
+                               const collision_route_case *route,
+                               int disabled_snapshot,
+                               int *control_reached)
+{
+    uint8_t route_firmware[ODDYTWO_SHIM_BYTES];
+    memcpy(route_firmware, firmware, sizeof(route_firmware));
+    if (disabled_snapshot != 0) {
+        static const uint8_t store_preimage[6] = {0xB8u,0xA2u,0x80u,0xB8u,0x3Du,0xA0u};
+        if (memcmp(&route_firmware[0x217u], store_preimage,
+                   sizeof(store_preimage)) != 0) {
+            return collision_failure("snapshot-control firmware preimage differs from the assembled IRQ store");
+        }
+        route_firmware[0x21Cu] = 0u;
+    }
+
+    collision_run_state state;
+    memset(&state, 0, sizeof(state));
+    state.next_frame_sequence = 1u;
+    if (!collision_create_machine(route_firmware, cartridge, glyphs,
+                                  &state.machine) ||
+        !collision_enqueue_schedule(state.machine, route)) {
+        oddytwo_machine_destroy(state.machine);
+        return collision_failure("character-aware route creation or bounded input scheduling failed");
+    }
+
+    int saw_control_mismatch = 0;
+    size_t next_keyframe = 0u;
+    for (uint32_t frame_number = 1u; frame_number <= route->last_frame; ++frame_number) {
+        collision_frame_output frame;
+        uint8_t guest_ram[ODDYTWO_RAM_BYTES];
+        if (!collision_run_to_frame(&state, frame_number, &frame, guest_ram)) {
+            oddytwo_machine_destroy(state.machine);
+            return 0;
+        }
+        if (next_keyframe < route->keyframe_count &&
+            route->keyframes[next_keyframe].frame == frame_number) {
+            const collision_keyframe *expected = &route->keyframes[next_keyframe];
+            collision_keyframe raster_expected = *expected;
+            if (disabled_snapshot != 0) raster_expected.displayed_snapshot = 0u;
+            if (guest_ram[0x20u] != expected->guest_x ||
+                guest_ram[0x22u] != expected->guest_y) {
+                oddytwo_machine_destroy(state.machine);
+                return collision_failure("guest IRAM position differs from the staged next move");
+            }
+            if (state.instructions == 0u ||
+                frame.info.sequence != frame_number ||
+                frame.info.completion_guest_tick != collision_frame_tick(frame_number)) {
+                oddytwo_machine_destroy(state.machine);
+                return collision_failure("route lacks the exact completed-frame execution ledger");
+            }
+            if (!collision_check_raster(frame.pixels, &raster_expected)) {
+                oddytwo_machine_destroy(state.machine);
+                return collision_failure("full independent source-derived raster differs at a route checkpoint");
+            }
+            if (guest_ram[0x3Du] != expected->snapshot) {
+                if (disabled_snapshot != 0 && frame_number == expected->frame &&
+                    expected->snapshot != 0u && guest_ram[0x3Du] == 0u) {
+                    saw_control_mismatch = 1;
+                } else {
+                    oddytwo_machine_destroy(state.machine);
+                    return collision_failure("IRQ snapshot differs from the independent source-derived collision mask");
+                }
+            }
+            ++next_keyframe;
+        }
+    }
+
+    uint32_t expected_events = (uint32_t)(route->change_count + 1u);
+    uint64_t expected_samples = collision_frame_tick(route->last_frame) / 91u;
+    if (next_keyframe != route->keyframe_count ||
+        state.guest_tick != collision_frame_tick(route->last_frame) ||
+        state.applied_events != expected_events || state.instructions == 0u ||
+        state.next_frame_sequence != (uint64_t)route->last_frame + 1u ||
+        state.next_sample_sequence != expected_samples) {
+        oddytwo_machine_destroy(state.machine);
+        return collision_failure("route frame, audio, event, or instruction ledger did not complete exactly");
+    }
+    oddytwo_machine_destroy(state.machine);
+    if (disabled_snapshot != 0) {
+        if (saw_control_mismatch == 0) {
+            return collision_failure("disabled snapshot control did not reach its exact nonzero-versus-zero contact");
+        }
+        *control_reached = 1;
+    }
+    return 1;
+}
+
+static int run_installed_collision(int argc, char **argv)
+{
+    if (argc != 5 && argc != 6) {
+        return collision_failure("expected --collision firmware, cartridge, glyphs, and optional disabled-snapshot control");
+    }
+    int disabled_snapshot = 0;
+    if (argc == 6) {
+        if (strcmp(argv[5], "--collision-control=disabled-snapshot") != 0) {
+            return collision_failure("unknown Collision control");
+        }
+        disabled_snapshot = 1;
+    }
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t glyphs[ODDYTWO_CHARACTER_BYTES];
+    if (!read_exact_file(argv[2], firmware, sizeof(firmware))) {
+        return collision_failure("firmware input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[3], cartridge, sizeof(cartridge))) {
+        return collision_failure("cartridge input is missing, truncated, or oversized");
+    }
+    if (!read_exact_file(argv[4], glyphs, sizeof(glyphs))) {
+        return collision_failure("glyph input is missing, truncated, or oversized");
+    }
+
+    static const collision_input_change horizontal_changes[] = {
+        {10u, ODDYTWO_JOYSTICK_DOWN}, {13u, 0u}
+    };
+    static const collision_keyframe horizontal_keyframes[] = {
+        {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
+        {10u,42u, 51u, 0x00u, 0x00u, 42u, 50u},
+        {11u,42u, 50u, 0x20u, 0x00u, 42u, 49u},
+        {12u,42u, 49u, 0x20u, 0x20u, 42u, 50u},
+        {13u,42u, 50u, 0x20u, 0x20u, 42u, 51u},
+        {14u,42u, 51u, 0x00u, 0x20u, 42u, 52u},
+        {15u,42u, 52u, 0x00u, 0x00u, 42u, 52u}
+    };
+    static const collision_route_case horizontal_route = {
+        "horizontal-grid", ODDYTWO_JOYSTICK_UP,
+        3u,
+        horizontal_changes, sizeof(horizontal_changes) / sizeof(horizontal_changes[0]),
+        horizontal_keyframes, sizeof(horizontal_keyframes) / sizeof(horizontal_keyframes[0]),
+        15u
+    };
+    static const collision_input_change triangle_changes[] = {
+        {47u, ODDYTWO_JOYSTICK_UP}, {71u, ODDYTWO_JOYSTICK_LEFT},
+        {87u, ODDYTWO_JOYSTICK_RIGHT}, {90u, 0u}
+    };
+    static const collision_keyframe triangle_keyframes[] = {
+        {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
+        {87u,72u, 32u, 0x00u, 0x00u, 71u, 32u},
+        {88u,71u, 32u, 0x02u, 0x00u, 70u, 32u},
+        {89u,70u, 32u, 0x02u, 0x02u, 71u, 32u},
+        {90u,71u, 32u, 0x02u, 0x02u, 72u, 32u},
+        {91u,72u, 32u, 0x00u, 0x02u, 73u, 32u},
+        {92u,73u, 32u, 0x00u, 0x00u, 73u, 32u}
+    };
+    static const collision_route_case triangle_route = {
+        "triangle", ODDYTWO_JOYSTICK_RIGHT, 3u,
+        triangle_changes, sizeof(triangle_changes) / sizeof(triangle_changes[0]),
+        triangle_keyframes, sizeof(triangle_keyframes) / sizeof(triangle_keyframes[0]), 92u
+    };
+    static const collision_input_change vertical_changes[] = {
+        {47u, ODDYTWO_JOYSTICK_UP}, {97u, ODDYTWO_JOYSTICK_LEFT},
+        {139u, ODDYTWO_JOYSTICK_DOWN}, {143u, ODDYTWO_JOYSTICK_UP},
+        {145u, 0u}
+    };
+    static const collision_keyframe vertical_keyframes[] = {
+        {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
+        {143u,44u, 8u,  0x00u, 0x00u, 44u, 9u},
+        {144u,44u, 9u,  0x10u, 0x00u, 44u, 10u},
+        {145u,44u, 10u, 0x10u, 0x10u, 44u, 9u},
+        {146u,44u, 9u,  0x10u, 0x10u, 44u, 8u},
+        {147u,44u, 8u,  0x00u, 0x10u, 44u, 8u},
+        {148u,44u, 8u,  0x00u, 0x00u, 44u, 8u}
+    };
+    static const collision_route_case vertical_route = {
+        "vertical-grid", ODDYTWO_JOYSTICK_RIGHT, 3u,
+        vertical_changes, sizeof(vertical_changes) / sizeof(vertical_changes[0]),
+        vertical_keyframes, sizeof(vertical_keyframes) / sizeof(vertical_keyframes[0]), 148u
+    };
+    static const collision_input_change ship_changes[] = {
+        {45u, ODDYTWO_JOYSTICK_UP}, {71u, ODDYTWO_JOYSTICK_RIGHT},
+        {87u, ODDYTWO_JOYSTICK_LEFT}, {90u, 0u}
+    };
+    static const collision_keyframe ship_keyframes[] = {
+        {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
+        {86u,13u, 30u, 0x00u, 0x00u, 14u, 30u},
+        {87u,14u, 30u, 0x00u, 0x00u, 15u, 30u},
+        {88u,15u, 30u, 0x80u, 0x00u, 16u, 30u},
+        {89u,16u, 30u, 0x80u, 0x80u, 15u, 30u},
+        {90u,15u, 30u, 0x80u, 0x80u, 14u, 30u},
+        {91u,14u, 30u, 0x00u, 0x80u, 13u, 30u},
+        {92u,13u, 30u, 0x00u, 0x00u, 13u, 30u}
+    };
+    static const collision_route_case ship_route = {
+        "ship-character", ODDYTWO_JOYSTICK_LEFT, 3u,
+        ship_changes, sizeof(ship_changes) / sizeof(ship_changes[0]),
+        ship_keyframes, sizeof(ship_keyframes) / sizeof(ship_keyframes[0]), 92u
+    };
+    int control_reached = 0;
+    if (disabled_snapshot != 0) {
+        if (!collision_run_route(firmware, cartridge, glyphs, &horizontal_route,
+                                 1, &control_reached)) return 1;
+    } else {
+        const collision_route_case *routes[] = {
+            &horizontal_route, &triangle_route, &vertical_route, &ship_route
+        };
+        for (size_t index = 0u; index < sizeof(routes) / sizeof(routes[0]); ++index) {
+            if (!collision_run_route(firmware, cartridge, glyphs, routes[index],
+                                     0, &control_reached)) return 1;
+        }
+    }
+    if (disabled_snapshot != 0) {
+        if (control_reached == 0) return collision_failure("disabled snapshot control was not classified");
+        fputs("consumer_collision_control_rejected: disabled-snapshot; cause=collision-snapshot\n",
+              stderr);
+        return 1;
+    }
+    puts("consumer_collision_route: PASS");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && strcmp(argv[1], "--joystick") == 0) {
@@ -2173,6 +2749,9 @@ int main(int argc, char **argv)
     }
     if (argc >= 2 && strcmp(argv[1], "--character") == 0) {
         return run_installed_character(argc, argv);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--collision") == 0) {
+        return run_installed_collision(argc, argv);
     }
     if (argc != 3 && argc != 4) {
         return fail("expected installed shim and cartridge paths with an optional benchmark mode");

@@ -7,8 +7,9 @@ The installed library has no third-party runtime dependency. The local route
 qualification also uses Git for its base revision and sorted source-input
 fingerprint. Git is not used by the installed library or consumer at runtime.
 The canonical qualification uses Git, Make and the host C compiler to
-build the pinned Macroassembler AS snapshot shared by the Hello and Joystick
-Demonstration homebrew tests. That step needs GitHub access. Plain configure, build, and install stay offline.
+build the pinned Macroassembler AS snapshot shared by the Hello, Joystick
+Demonstration, and Collision Demonstration homebrew tests. That step needs
+GitHub access. Plain configure, build, and install stay offline.
 
 ## Configure, build, and qualify
 
@@ -85,6 +86,13 @@ It checks the exact arrow and position for each direction, the larger sprite
 while Fire is held, and the normal size after release. The wrong-port run
 retains the neutral result. The graphics-table control verifies the expected
 failure when the firmware stops arming the table.
+The [Collision Demonstration check](collision-homebrew.md) uses the same
+relocated library with its matching firmware, cartridge, and authored glyph
+table. The installed consumer independently observes horizontal grid, triangle,
+vertical grid, and sprite contact and checks the guest's frame snapshot against
+captured raster positions. A same-binary control replaces the firmware's single
+snapshot-store instruction with a no-op and requires the named collision-snapshot
+failure.
 
 The qualification records the actual compiler, version, CMake, generator,
 build type, system, architecture, sanitizer status, and each lane's installed

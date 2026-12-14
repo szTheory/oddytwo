@@ -189,6 +189,27 @@ The `joystick_fixture` lane record ties the executed child case, its disabled
 service result, and the cartridge and firmware digests to the relocated
 library. The qualifier also rejects missing or mismatched joystick reports.
 
+## Collision Demonstration cartridge
+
+The canonical qualifier builds the Collision Demonstration v1.3 cartridge,
+frame-IRQ firmware, and authored glyph table once from the pinned assembler and
+copies exactly those three images into each executed lane. The consumer admits
+the named Collision firmware route only with the original character-table
+route, then checks four independent movements against authored raster geometry
+and guest frame snapshots. The synthetic scene uses horizontal character rows
+two dots high and places each character origin ten dots apart; it does not model
+arbitrary character shapes, other video timings, stock firmware, or hardware.
+
+The `collision_fixture` lane record identifies the NTSC/8244 frame-IRQ profile,
+unbanked 2 KiB board, original Collision firmware route, third-party homebrew
+cartridge route, and original character-table route. It binds the executed
+`installed_consumer_collision` case and its `collision-snapshot` disabled-store
+control to the relocated library digest and all three checked asset extents and
+hashes. Both lane validation and the parent report projection reject a missing
+record, wrong case, changed input digest, wrong control cause, or report that
+differs from the detached consumer's executed evidence. The public report keeps
+these records path-free.
+
 ## Accuracy, host, and rights limits
 
 The fixture is an authored synthetic NTSC/8244 route. Its expected instruction

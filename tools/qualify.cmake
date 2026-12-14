@@ -264,6 +264,68 @@ function(qualify_validate_joystick_fixture report_json artifact_root installed_d
   endif()
 endfunction()
 
+function(qualify_validate_collision_fixture report_json artifact_root installed_digest)
+  qualify_json_get(collision "${report_json}" collision_fixture)
+  foreach(field IN ITEMS profile_id board_id firmware_route_id cartridge_route_id
+      character_route_id test_case result disabled_snapshot installed_library_sha256)
+    qualify_json_get(${field} "${collision}" "${field}")
+  endforeach()
+  if(NOT profile_id STREQUAL "synthetic_ntsc_8244_frame_irq" OR
+     NOT board_id STREQUAL "unbanked_2k" OR
+     NOT firmware_route_id STREQUAL "original_collision_firmware" OR
+     NOT cartridge_route_id STREQUAL "third_party_homebrew_cartridge" OR
+     NOT character_route_id STREQUAL "original_character_table" OR
+     NOT test_case STREQUAL "installed_consumer_collision" OR NOT result STREQUAL "passed" OR
+     NOT installed_library_sha256 STREQUAL installed_digest)
+    qualify_fail("Collision execution evidence differs from the required case, route, or relocated library")
+  endif()
+  if(NOT disabled_snapshot STREQUAL "collision-snapshot")
+    qualify_fail("Collision control cause differs from the required snapshot failure")
+  endif()
+  foreach(asset IN ITEMS cartridge firmware glyphs)
+    if(asset STREQUAL "cartridge")
+      set(expected_extent 2048)
+      set(basename "collision.rom")
+      set(expected_digest "dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af")
+    elseif(asset STREQUAL "firmware")
+      set(expected_extent 1024)
+      set(basename "collision-firmware.bin")
+      set(expected_digest "2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50")
+    else()
+      set(expected_extent 512)
+      set(basename "collision-glyphs.bin")
+      set(expected_digest "ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6")
+    endif()
+    qualify_json_type(extent_type "${collision}" assets "${asset}" extent_bytes)
+    qualify_json_get(extent "${collision}" assets "${asset}" extent_bytes)
+    qualify_json_get(digest "${collision}" assets "${asset}" sha256)
+    if(NOT extent_type STREQUAL "NUMBER" OR NOT extent STREQUAL "${expected_extent}")
+      qualify_fail("Collision fixture reported extent differs: ${asset}")
+    endif()
+    if(asset STREQUAL "cartridge" AND NOT digest STREQUAL expected_digest)
+      qualify_fail("Collision cartridge digest differs from the pinned image")
+    endif()
+    set(path "${artifact_root}/collision-input/${basename}")
+    if(NOT EXISTS "${path}" OR IS_DIRECTORY "${path}")
+      qualify_fail("Collision fixture input is missing: ${asset}")
+    endif()
+    file(SIZE "${path}" actual_extent)
+    file(SHA256 "${path}" actual_digest)
+    if(NOT actual_extent EQUAL expected_extent OR NOT actual_digest STREQUAL digest OR
+       NOT actual_digest STREQUAL expected_digest)
+      qualify_fail("Collision fixture bytes or extent mismatch: ${asset}")
+    endif()
+  endforeach()
+  if(NOT EXISTS "${artifact_root}/collision-route-report.json")
+    qualify_fail("executed installed Collision report is missing")
+  endif()
+  file(READ "${artifact_root}/collision-route-report.json" executed_collision)
+  string(STRIP "${executed_collision}" executed_collision)
+  if(NOT executed_collision STREQUAL collision)
+    qualify_fail("Collision evidence differs from the executed consumer report")
+  endif()
+endfunction()
+
 function(qualify_validate_lane lane_report artifact_root expected_mode expected_run expected_source expected_base)
   if(NOT EXISTS "${lane_report}")
     qualify_fail("lane report missing for ${expected_mode}")
@@ -356,7 +418,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
       qualify_fail("unavailable sanitizer was presented as executed")
     endif()
     foreach(field IN ITEMS installed_library inventory controls control_causes benchmark
-        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture hello_fixture joystick_fixture)
+        benchmark_controls source_denial qualification_markers consumer_markers package_markers character_fixture hello_fixture joystick_fixture collision_fixture)
       string(JSON unused_type ERROR_VARIABLE execution_error TYPE "${report_json}" "${field}")
       if(execution_error STREQUAL "NOTFOUND")
         qualify_fail("unavailable sanitizer lane claims execution evidence")
@@ -761,6 +823,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
   qualify_validate_character_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_validate_hello_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_validate_joystick_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
+  qualify_validate_collision_fixture("${report_json}" "${artifact_root}" "${installed_digest}")
   qualify_json_get(denial_result "${report_json}" source_denial result)
   if(NOT denial_result STREQUAL "verified")
     qualify_fail("actual source-denial result is missing")
@@ -781,7 +844,8 @@ function(qualify_report_control_names output)
   list(APPEND control_names wrong_source_input invented_inventory wrong_fixture_digest
     wrong_fixture_extent fixture_bytes_tampered wrong_character_control
     missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
-    missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control)
+    missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control
+    missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -870,6 +934,19 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_joystick_control")
       string(JSON mutated SET "${mutated}" joystick_fixture disabled_tableend "\"unexpected-pass\"")
       set(expected_text "joystick control cause differs")
+    elseif(control STREQUAL "missing_collision_evidence")
+      string(JSON mutated REMOVE "${mutated}" collision_fixture)
+      set(expected_text "invalid report field collision_fixture")
+    elseif(control STREQUAL "wrong_collision_case")
+      string(JSON mutated SET "${mutated}" collision_fixture test_case "\"installed_consumer_smoke\"")
+      set(expected_text "Collision execution evidence differs from the required case")
+    elseif(control STREQUAL "wrong_collision_digest")
+      string(REPEAT "0" 64 forged_digest)
+      string(JSON mutated SET "${mutated}" collision_fixture assets firmware sha256 "\"${forged_digest}\"")
+      set(expected_text "Collision fixture bytes or extent mismatch")
+    elseif(control STREQUAL "wrong_collision_control")
+      string(JSON mutated SET "${mutated}" collision_fixture disabled_snapshot "\"unexpected-pass\"")
+      set(expected_text "Collision control cause differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")
@@ -1183,6 +1260,12 @@ function(qualify_validate_candidate output json expected_run expected_source exp
   if(NOT hello_seconds_type STREQUAL "NUMBER" OR NOT hello_seconds GREATER 0)
     qualify_fail("candidate Hello source build duration invalid")
   endif()
+  qualify_json_type(collision_seconds_type "${projected}" collision_build_seconds)
+  qualify_json_get(collision_seconds "${projected}" collision_build_seconds)
+  if(NOT collision_seconds_type STREQUAL "NUMBER" OR NOT collision_seconds GREATER 0 OR
+     NOT EXISTS "${QUALIFY_DIR}/collision-source-build/collision-complete.txt")
+    qualify_fail("candidate Collision source build duration or completion evidence invalid")
+  endif()
   qualify_json_get(hello_assembler_commit "${projected}" hello_assembler_commit)
   set(hello_provenance "${QUALIFY_DIR}/hello-source-build/hello-provenance.txt")
   if(NOT EXISTS "${hello_provenance}")
@@ -1428,6 +1511,22 @@ if(QUALIFY_WORKER)
     qualify_fail("Hello source build did not record its assembler revision")
   endif()
   set(hello_assembler_commit "${CMAKE_MATCH_1}")
+  set(collision_build_dir "${QUALIFY_DIR}/collision-source-build")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E time "${CMAKE_COMMAND}"
+      "-DHELLO_BUILD_DIR=${hello_build_dir}"
+      "-DCOLLISION_BUILD_DIR=${collision_build_dir}"
+      -P "${SOURCE_DIR}/tools/build-collision.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 80 RESULT_VARIABLE collision_build_result
+    OUTPUT_VARIABLE collision_build_output ERROR_VARIABLE collision_build_error)
+  if(NOT collision_build_result EQUAL 0 OR
+     NOT EXISTS "${collision_build_dir}/collision.rom" OR
+     NOT EXISTS "${collision_build_dir}/collision-firmware.bin" OR
+     NOT EXISTS "${collision_build_dir}/collision-glyphs.bin")
+    qualify_fail("Collision source build failed: ${collision_build_result}; ${collision_build_output}${collision_build_error}")
+  endif()
+  qualify_timed_span(collision_build_seconds "${collision_build_output}${collision_build_error}" "Collision source build")
   set(joystick_build_dir "${QUALIFY_DIR}/joystick-source-build")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" "-DHELLO_BUILD_DIR=${hello_build_dir}"
@@ -1457,6 +1556,13 @@ if(QUALIFY_WORKER)
     set(lane_joystick_firmware "${lane_root}/joystick-input/joystick-firmware.bin")
     file(COPY_FILE "${joystick_build_dir}/joystick.rom" "${lane_joystick_cartridge}")
     file(COPY_FILE "${joystick_build_dir}/joystick-firmware.bin" "${lane_joystick_firmware}")
+    file(MAKE_DIRECTORY "${lane_root}/collision-input")
+    set(lane_collision_firmware "${lane_root}/collision-input/collision-firmware.bin")
+    set(lane_collision_cartridge "${lane_root}/collision-input/collision.rom")
+    set(lane_collision_glyphs "${lane_root}/collision-input/collision-glyphs.bin")
+    file(COPY_FILE "${collision_build_dir}/collision-firmware.bin" "${lane_collision_firmware}")
+    file(COPY_FILE "${collision_build_dir}/collision.rom" "${lane_collision_cartridge}")
+    file(COPY_FILE "${collision_build_dir}/collision-glyphs.bin" "${lane_collision_glyphs}")
     if(lane STREQUAL "ordinary")
       set(lane_sanitizers OFF)
     else()
@@ -1471,6 +1577,7 @@ if(QUALIFY_WORKER)
         "-DODDYTWO_HELLO_CARTRIDGE_PATH=${lane_hello_cartridge}"
         "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${lane_joystick_cartridge}"
         "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${lane_joystick_firmware}"
+        "-DODDYTWO_COLLISION_FIXTURE_DIR=${lane_root}/collision-input"
         -P "${_qualify_checker}"
       WORKING_DIRECTORY "${SOURCE_DIR}"
       TIMEOUT 120
@@ -1515,6 +1622,7 @@ if(QUALIFY_WORKER)
   string(JSON _worker_source_snapshot SET "${_worker_source_snapshot}" inputs "${_source_inputs_json}")
   string(JSON _worker_report SET "${_worker_report}" source_snapshot "${_worker_source_snapshot}")
   string(JSON _worker_report SET "${_worker_report}" hello_build_seconds "${hello_build_seconds}")
+  string(JSON _worker_report SET "${_worker_report}" collision_build_seconds "${collision_build_seconds}")
   string(JSON _worker_report SET "${_worker_report}" hello_assembler_commit "\"${hello_assembler_commit}\"")
   string(JSON _worker_report SET "${_worker_report}" lanes "${_lane_summaries}")
   string(JSON _worker_report SET "${_worker_report}" aggregate_controls "${_aggregate_control_json}")
@@ -1580,6 +1688,8 @@ endif()
 file(REMOVE "${_qualify_candidate}")
 qualify_json_get(hello_build_seconds "${final_json}" hello_build_seconds)
 message(STATUS "installed Hello homebrew: PASS; pinned source build ${hello_build_seconds}s")
+qualify_json_get(collision_build_seconds "${final_json}" collision_build_seconds)
+message(STATUS "installed Collision homebrew: PASS; pinned source build ${collision_build_seconds}s")
 message(STATUS "installed joystick homebrew: PASS")
 message(STATUS "qualification report: ${_qualify_final}")
 message(STATUS "qualification result: PASS; outer worker ${_outer_worker_seconds}s; report publication excluded")

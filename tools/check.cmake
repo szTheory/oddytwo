@@ -73,6 +73,9 @@ set(_oddytwo_required_consumer_markers
   "consumer_refusal_continuation: PASS"
   "consumer_character_route: PASS"
 )
+if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR AND ODDYTWO_COLLISION_FIXTURE_DIR STREQUAL "")
+  message(FATAL_ERROR "ODDYTWO_COLLISION_FIXTURE_DIR was configured but is empty")
+endif()
 if(ODDYTWO_HELLO_CARTRIDGE_PATH)
   list(APPEND _oddytwo_required_consumer_markers "consumer_hello_route: PASS")
 elseif(QUALIFICATION_RUN_ID)
@@ -82,6 +85,11 @@ if(ODDYTWO_JOYSTICK_CARTRIDGE_PATH AND ODDYTWO_JOYSTICK_FIRMWARE_PATH)
   list(APPEND _oddytwo_required_consumer_markers "consumer_joystick_route: PASS")
 elseif(QUALIFICATION_RUN_ID OR ODDYTWO_JOYSTICK_CARTRIDGE_PATH OR ODDYTWO_JOYSTICK_FIRMWARE_PATH)
   message(FATAL_ERROR "joystick qualification requires both rebuilt cartridge and firmware")
+endif()
+if(ODDYTWO_COLLISION_FIXTURE_DIR)
+  list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
+elseif(QUALIFICATION_RUN_ID)
+  message(FATAL_ERROR "full qualification requires the rebuilt Collision firmware, cartridge and glyph inputs")
 endif()
 set(_oddytwo_required_package_markers
   "package_source_denied: PASS"
@@ -600,6 +608,11 @@ if(DEFINED FIXTURE_TEST_MODE AND NOT FIXTURE_TEST_MODE STREQUAL "")
         set(consumer_sanitizer_status "unavailable")
       endif()
     endif()
+    set(collision_consumer_argument)
+    if(ODDYTWO_COLLISION_FIXTURE_DIR)
+      list(APPEND collision_consumer_argument
+        "-DODDYTWO_COLLISION_FIXTURE_DIR=${ODDYTWO_COLLISION_FIXTURE_DIR}")
+    endif()
     run_timed("installed consumer qualification"
       "${CMAKE_COMMAND}"
       "-DSOURCE_DIR=${SOURCE_DIR}"
@@ -610,6 +623,7 @@ if(DEFINED FIXTURE_TEST_MODE AND NOT FIXTURE_TEST_MODE STREQUAL "")
       "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
       "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
       "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
+      ${collision_consumer_argument}
       "-DSANITIZERS=${SANITIZERS}"
       -P "${SOURCE_DIR}/tools/check-installed-consumer.cmake")
     foreach(marker IN LISTS _oddytwo_required_consumer_markers _oddytwo_required_package_markers)
@@ -1118,6 +1132,13 @@ function(write_lane_report lane_status)
     file(READ "${BUILD_DIR}/hello-route-report.json" hello_report)
     string(JSON report SET "${report}" hello_fixture "${hello_report}")
   endif()
+  if(ODDYTWO_COLLISION_FIXTURE_DIR)
+    if(NOT EXISTS "${BUILD_DIR}/collision-route-report.json")
+      message(FATAL_ERROR "completed lane lacks installed Collision execution evidence")
+    endif()
+    file(READ "${BUILD_DIR}/collision-route-report.json" collision_report)
+    string(JSON report SET "${report}" collision_fixture "${collision_report}")
+  endif()
 
   list(LENGTH _oddytwo_required_cases required_case_count)
   list(LENGTH discovered_cases discovered_case_count)
@@ -1295,11 +1316,17 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
   file(APPEND "${_oddytwo_report}"
     "control builds: skipped after the canonical build; isolated controls reuse built targets\n"
     "API test build: compiles a private core copy so seeded guest-time hooks stay out of the installed library\n")
+  set(collision_configure_argument)
+  if(ODDYTWO_COLLISION_FIXTURE_DIR)
+    list(APPEND collision_configure_argument
+      "-DODDYTWO_COLLISION_FIXTURE_DIR:PATH=${ODDYTWO_COLLISION_FIXTURE_DIR}")
+  endif()
   run_timed("configure" "${CMAKE_COMMAND}" -S "${SOURCE_DIR}" -B "${BUILD_DIR}"
     -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
     "-DODDYTWO_HELLO_CARTRIDGE_PATH:FILEPATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
     "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH:FILEPATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
     "-DODDYTWO_JOYSTICK_FIRMWARE_PATH:FILEPATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
+    ${collision_configure_argument}
     "-DODDYTWO_SANITIZERS=${sanitizer_option}")
   if(SANITIZERS)
     if(NOT EXISTS "${BUILD_DIR}/sanitizer-status.txt")

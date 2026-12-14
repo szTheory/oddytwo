@@ -398,6 +398,14 @@ if(BUILD_TESTING)
     "-DFIXTURE_PRIMARY_DIR=${ODDYTWO_FIXTURE_DIR}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
   set_tests_properties(fixture_rebuild_digest fixture_extent_listing PROPERTIES TIMEOUT 5)
+  set(installed_consumer_collision_args)
+  if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
+    if(ODDYTWO_COLLISION_FIXTURE_DIR STREQUAL "")
+      message(FATAL_ERROR "ODDYTWO_COLLISION_FIXTURE_DIR was configured but is empty")
+    endif()
+    list(APPEND installed_consumer_collision_args
+      "-DODDYTWO_COLLISION_FIXTURE_DIR=${ODDYTWO_COLLISION_FIXTURE_DIR}")
+  endif()
   add_test(NAME installed_consumer_smoke COMMAND "${CMAKE_COMMAND}"
     "-DFIXTURE_TEST_MODE=installed_consumer_smoke"
     "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
@@ -405,6 +413,7 @@ if(BUILD_TESTING)
     "-DODDYTWO_HELLO_CARTRIDGE_PATH=${ODDYTWO_HELLO_CARTRIDGE_PATH}"
     "-DODDYTWO_JOYSTICK_CARTRIDGE_PATH=${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}"
     "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
+    ${installed_consumer_collision_args}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
   set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
 endif()

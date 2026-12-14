@@ -113,6 +113,22 @@ else()
   set(ODDYTWO_JOYSTICK_INPUTS_CONFIGURED FALSE)
 endif()
 
+if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
+  if(ODDYTWO_COLLISION_FIXTURE_DIR STREQUAL "")
+    message(FATAL_ERROR "installed consumer Collision fixture directory is empty")
+  endif()
+  foreach(collision_asset IN ITEMS
+      collision-firmware.bin collision.rom collision-glyphs.bin)
+    if(NOT EXISTS "${ODDYTWO_COLLISION_FIXTURE_DIR}/${collision_asset}" OR
+       IS_DIRECTORY "${ODDYTWO_COLLISION_FIXTURE_DIR}/${collision_asset}")
+      message(FATAL_ERROR "installed consumer Collision asset is missing: ${collision_asset}")
+    endif()
+  endforeach()
+  set(ODDYTWO_COLLISION_INPUTS_CONFIGURED TRUE)
+else()
+  set(ODDYTWO_COLLISION_INPUTS_CONFIGURED FALSE)
+endif()
+
 add_executable(oddytwo_installed_consumer main.c)
 target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
 set_target_properties(oddytwo_installed_consumer PROPERTIES
@@ -172,5 +188,14 @@ if(BUILD_TESTING)
         "${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
         "${ODDYTWO_JOYSTICK_CARTRIDGE_PATH}")
     set_tests_properties(installed_consumer_joystick PROPERTIES TIMEOUT 10)
+  endif()
+  if(ODDYTWO_COLLISION_INPUTS_CONFIGURED)
+    add_test(NAME installed_consumer_collision
+      COMMAND oddytwo_installed_consumer
+        --collision
+        "${ODDYTWO_COLLISION_FIXTURE_DIR}/collision-firmware.bin"
+        "${ODDYTWO_COLLISION_FIXTURE_DIR}/collision.rom"
+        "${ODDYTWO_COLLISION_FIXTURE_DIR}/collision-glyphs.bin")
+    set_tests_properties(installed_consumer_collision PROPERTIES TIMEOUT 30)
   endif()
 endif()
