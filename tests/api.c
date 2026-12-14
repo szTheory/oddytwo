@@ -4569,6 +4569,7 @@ static int case_api_av_joystick_frame_irq(void)
 
 cleanup:
     oddytwo_machine_destroy(machine);
+    oddytwo_machine_destroy(collision_machine);
     if (rejected != (oddytwo_machine *)(uintptr_t)1u) {
         oddytwo_machine_destroy(rejected);
     }
