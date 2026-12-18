@@ -31,3 +31,23 @@ if [ -n "$blocked" ]; then
     printf '%s\n' 'Public Git contains a reserved private path or file type.' >&2
     exit 1
 fi
+
+# An absolute home path names a contributor's machine. The pattern is kept out
+# of its own scan because this file is tracked; anything else that needs to
+# quote a home path should use "$HOME" or "~" instead.
+home_pattern='(\/Users\/|\/home\/)[A-Za-z0-9._-]+'
+scan_content() {
+    if [ "$mode" = --index ]; then
+        git grep -n -I -E "$home_pattern" -- . ':!tools/check-public-tree.sh' || :
+    else
+        git log --full-history -p -U0 --format='commit %H' "$revision" -- . \
+            ':!tools/check-public-tree.sh' |
+            grep -E "^\+[^+].*$home_pattern" | sed 's/^+//' || :
+    fi
+}
+
+leaked=$(scan_content)
+if [ -n "$leaked" ]; then
+    printf '%s\n' 'Public files contain an absolute home path:' "$leaked" >&2
+    exit 1
+fi

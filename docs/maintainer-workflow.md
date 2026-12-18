@@ -31,10 +31,13 @@ and exclude both `.planning/` and `.local/` from exports.
 
 Keep machine-specific paths, ROM and save inventories, personal game notes,
 raw reports, credentials and logs in ignored `.local/` or outside the checkout.
-The public hooks block reserved paths and common binary/data extensions. They
-cannot recognize owner details pasted into ordinary source or Markdown, and
-hooks are local and bypassable. Review staged prose and artifact contents
-before publication. GitHub Actions also checks paths across the pushed history.
+The public hooks block reserved paths, common binary/data extensions and
+absolute home paths. They cannot recognize owner details pasted into ordinary
+source or Markdown, and hooks are local and bypassable. Review staged prose and
+artifact contents before publication. GitHub Actions also checks paths across
+the pushed history. CI runs `tools/check-public-tree-selftest.sh` and
+`tools/check-character-fixture-selftest.cmake` so each guard is shown to reject
+planted failures, not just to pass.
 
 ## CI and prereleases
 
