@@ -10,18 +10,30 @@ on:
 permissions:
   contents: read
 
+# Superseded pull-request and branch runs are cancelled. A tag run is never
+# cancelled: it publishes a prerelease, so it must finish once started.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   linux:
     name: Linux x86-64
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: Check public history
         run: tools/check-public-tree.sh --history HEAD
+      - name: Self-test the public tree guard
+        run: sh tools/check-public-tree-selftest.sh
+      - name: Self-test the character fixture checker
+        run: >-
+          cmake -DWORK_DIR=build/character-fixture-selftest
+          -P tools/check-character-fixture-selftest.cmake
       - name: Build and test
         run: |
           cmake -S . -B build/ci -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
@@ -52,7 +64,7 @@ jobs:
               dpkg-query -W retroarch ffmpeg xvfb xdotool xauth libgl1-mesa-dri python3
               /verify/check-libretro-archive.sh "$1"
             ' oddytwo-verify "/release/oddytwo-$VERSION-linux-x86_64-libretro.tar.gz"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.ref_type == 'tag'
         with:
           name: linux-x86_64-release
@@ -65,7 +77,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Qualify diagnostic and installed homebrew routes
@@ -80,7 +92,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux-x86_64-release
           path: dist
