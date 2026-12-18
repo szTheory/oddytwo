@@ -108,6 +108,6 @@ jobs:
           sha256sum --check --strict "$preview.sha256"
           gh release create "$VERSION" --verify-tag --prerelease --latest=false \
             --title "OddyTwo $VERSION" \
-            --notes "The Linux x86-64 libretro preview runs the original Docking Beacon guest. The archive includes a local guest generator, RetroArch and ES-DE setup, and a checksum. Linux RetroArch archive playback passed in CI. Physical Steam Deck testing remains unobserved. A separate archive provides the native development kit." \
+            --notes "The Linux x86-64 libretro preview runs the original Docking Beacon guest and is exercised under pinned Linux RetroArch in CI. The native development kit qualifies the synthetic NTSC/8244 route with original replacement firmware across the original diagnostic and character cartridge, the original Docking Beacon, and Sören Gust's unmodified Hello v1.2, Joystick Demonstration v1.3 (eight directions and Fire) and Collision Demonstration v1.3 (four isolated collision classes), built, relocated and tested through its installed package. Stock firmware, PAL, physical Steam Deck testing and Fire-triggered sound remain unobserved." \
             "$preview" "$preview.sha256" \
             "oddytwo-$VERSION-linux-x86_64-native.tar.gz" SHA256SUMS

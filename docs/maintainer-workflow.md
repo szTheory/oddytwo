@@ -58,5 +58,9 @@ The libretro kit includes the core, metadata, launcher files and local guest
 generator. Generated images and qualification logs stay outside both
 archives. Hosted macOS qualification runs independently of publication.
 
+Cut a prerelease at each milestone close instead of accumulating qualified
+work. Change lands through a pull request; the tag run is the publication
+step, so the tag is pushed only after the release commit is on `main`.
+
 See the [Steam Deck preview setup](steam-deck.md) for the package contents
 and launch routes.
