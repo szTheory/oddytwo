@@ -41,10 +41,14 @@ planted failures, not just to pass.
 
 ## CI and prereleases
 
-The full local gate is `cmake -P tools/qualify.cmake` on macOS. GitHub Actions
-runs the same gate on macOS. Linux runs the portable CTest cases. The macOS
-installed-consumer test uses a Darwin source-read denial backend and is covered
-by the full gate. Neither job checks out private planning.
+The full local gate is `cmake -P tools/qualify.cmake` on macOS. Pull requests
+run the Linux job only, because macOS runners are shared across the account and
+queue for minutes. The macOS job runs on a tag, on a weekly schedule and on
+manual dispatch, and the publish job depends on it, so a release cannot ship
+without it. A Linux-only pull-request pass is not evidence for macOS. Linux
+runs the portable CTest cases. The macOS installed-consumer test uses a Darwin
+source-read denial backend and is covered by the full gate. Neither job checks
+out private planning.
 
 Run the full local gate on the release commit before pushing a new version tag
 such as `v0.1.0-alpha.1`. GitHub Release version tags are independent of OpenGSD milestone labels.
@@ -56,7 +60,8 @@ under pinned Linux RetroArch and inspects decoded gameplay and audio.
 The release job verifies the uploaded checksums before publishing both kits.
 The libretro kit includes the core, metadata, launcher files and local guest
 generator. Generated images and qualification logs stay outside both
-archives. Hosted macOS qualification runs independently of publication.
+archives. Hosted macOS qualification gates publication rather than running
+beside it.
 
 Cut a prerelease at each milestone close instead of accumulating qualified
 work. Change lands through a pull request; the tag run is the publication
