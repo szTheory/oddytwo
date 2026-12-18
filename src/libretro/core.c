@@ -114,7 +114,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "OddyTwo",
-        .library_version = "0.2.0-preview",
+        .library_version = "0.7.0-alpha.1",
         .valid_extensions = "od2p",
         .need_fullpath = false,
         .block_extract = true
