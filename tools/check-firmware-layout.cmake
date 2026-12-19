@@ -273,20 +273,25 @@ if(_has_firmware)
   firmware_expect_byte(0x3EB "${_printchar_low_hex}" "printchar entry operand")
 
   # Structural contracts: one A1h read, one 040Ah call, the 2Eh admission, no
-  # 24-shift enable (A0h bit 2) and one AA stop write.
+  # 24-shift enable (A0h bit 2) and one AA stop write. The 24-shift and tone
+  # checks are source-style proxies over the assembled bytes, not semantic
+  # proofs: the consumer raster/audio evidence carries the semantic weight.
   firmware_expect_single_at("b8a180" 0x20B "single A1h read")
   firmware_expect_single_at("b8a280b83da0" 0x217 "A2 snapshot read/store sequence")
   firmware_expect_occurrences("d32e" 1 "exact 2Eh selector admission")
   firmware_expect_occurrences("940a" 1 "one 040Ah guest-vector call")
-  firmware_expect_occurrences("230c" 0 "no A0h write enabling the 24-shift service")
-  firmware_expect_occurrences("232c" 0 "no A0h write enabling the 24-shift service")
+  # A0h bit 2 enables the 24-shift service, so reject every plausible MOV A and
+  # ORL A encoding that sets it, not only the current source style.
+  firmware_expect_occurrences("2304|230c|230d|232c" 0 "no MOV A 24-shift enable")
   firmware_expect_at_least("2308" 1 "A0h control write")
   firmware_expect_at_least("2328" 1 "A0h control write")
-  firmware_expect_occurrences("4304" 0 "no ORL A,#04h 24-shift enable")
-  firmware_expect_occurrences("b9a7" 0 "no A7h tone write in Phase 14")
-  firmware_expect_occurrences("b9a8" 0 "no A8h tone write in Phase 14")
-  firmware_expect_occurrences("b9a9" 0 "no A9h tone write in Phase 14")
-  firmware_expect_occurrences("b9aa" 1 "one AA stop write")
+  firmware_expect_occurrences("4304|430c" 0 "no ORL A 24-shift enable")
+  # A tone write to A7h/A8h/A9h can be encoded through any bank-zero register,
+  # so match MOV Rn,#imm for R0-R7 rather than only the current R1 style.
+  firmware_expect_occurrences("b[89a-f]a7" 0 "no A7h tone write in Phase 14")
+  firmware_expect_occurrences("b[89a-f]a8" 0 "no A8h tone write in Phase 14")
+  firmware_expect_occurrences("b[89a-f]a9" 0 "no A9h tone write in Phase 14")
+  firmware_expect_occurrences("b[89a-f]aa" 1 "one AA stop write")
 
   # The ten IRAM equ values, selected by exact name, must be pairwise distinct
   # and inside the locked 024h-02Fh map.
