@@ -2230,6 +2230,16 @@ static int collision_failure(const char *message)
     return 0;
 }
 
+/* Boolean helpers use collision_failure (0 = failed) as their return value.
+ * Process-exit paths must instead report a nonzero status so a direct run or a
+ * harness that ignores the marker record cannot treat an input error as
+ * success. */
+static int collision_exit_failure(const char *message)
+{
+    (void)collision_failure(message);
+    return 1;
+}
+
 static int collision_create_machine(const uint8_t *firmware,
                                     const uint8_t *cartridge,
                                     const uint8_t *glyphs,
@@ -2764,7 +2774,7 @@ static int collision_run_fire_route(const uint8_t *firmware,
 static int run_installed_collision(int argc, char **argv)
 {
     if (argc != 5 && argc != 6) {
-        return collision_failure("expected --collision firmware, cartridge, glyphs, and one optional control");
+        return collision_exit_failure("expected --collision firmware, cartridge, glyphs, and one optional control");
     }
     int control = COLLISION_CONTROL_NONE;
     if (argc == 6) {
@@ -2773,20 +2783,20 @@ static int run_installed_collision(int argc, char **argv)
         } else if (strcmp(argv[5], "--collision-control=wrong-selector") == 0) {
             control = COLLISION_CONTROL_WRONG_SELECTOR;
         } else {
-            return collision_failure("unknown Collision control");
+            return collision_exit_failure("unknown Collision control");
         }
     }
     uint8_t firmware[ODDYTWO_SHIM_BYTES];
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
     uint8_t glyphs[ODDYTWO_CHARACTER_BYTES];
     if (!read_exact_file(argv[2], firmware, sizeof(firmware))) {
-        return collision_failure("firmware input is missing, truncated, or oversized");
+        return collision_exit_failure("firmware input is missing, truncated, or oversized");
     }
     if (!read_exact_file(argv[3], cartridge, sizeof(cartridge))) {
-        return collision_failure("cartridge input is missing, truncated, or oversized");
+        return collision_exit_failure("cartridge input is missing, truncated, or oversized");
     }
     if (!read_exact_file(argv[4], glyphs, sizeof(glyphs))) {
-        return collision_failure("glyph input is missing, truncated, or oversized");
+        return collision_exit_failure("glyph input is missing, truncated, or oversized");
     }
 
     /* The guest's playsound call loads the tune selector through the 23h
@@ -2797,7 +2807,7 @@ static int run_installed_collision(int argc, char **argv)
     if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
         memcpy(cartridge_copy, cartridge, sizeof(cartridge_copy));
         if (cartridge_copy[0x80u] != 0x2Eu) {
-            return collision_failure(
+            return collision_exit_failure(
                 "wrong-selector control cartridge preimage at 0x80 differs from the assembled selector operand 2Eh");
         }
         cartridge_copy[0x80u] = 0x28u;
@@ -2898,13 +2908,13 @@ static int run_installed_collision(int argc, char **argv)
                                       &control_reached)) return 1;
     }
     if (control == COLLISION_CONTROL_DISABLED_SNAPSHOT) {
-        if (control_reached == 0) return collision_failure("disabled snapshot control was not classified");
+        if (control_reached == 0) return collision_exit_failure("disabled snapshot control was not classified");
         fputs("consumer_collision_control_rejected: disabled-snapshot; cause=collision-snapshot\n",
               stderr);
         return 1;
     }
     if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
-        if (control_reached == 0) return collision_failure("wrong-selector control was not classified");
+        if (control_reached == 0) return collision_exit_failure("wrong-selector control was not classified");
         fputs("consumer_collision_control_rejected: wrong-selector; cause=selector-rejected\n",
               stderr);
         return 1;
