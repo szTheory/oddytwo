@@ -12,14 +12,18 @@ then open it once to initialize its user directories.
 [Flathub RetroArch setup](https://github.com/flathub/org.libretro.RetroArch#installation)
 
 Download the libretro archive and its `.sha256` companion from the
-[v0.2.0-alpha.1 prerelease](https://github.com/szTheory/oddytwo/releases/tag/v0.2.0-alpha.1).
+[latest prerelease](https://github.com/szTheory/oddytwo/releases).
 Run this block in Konsole from the download directory. Set `rom_root` to
 the ROM directory configured in ES-DE if it differs from `$HOME/ROMs`.
 
 ```sh
 (
 set -eu
-archive=oddytwo-v0.2.0-alpha.1-linux-x86_64-libretro.tar.gz
+archive=$(find . -maxdepth 1 -name 'oddytwo-*-linux-x86_64-libretro.tar.gz' -print -quit)
+if [ -z "$archive" ]; then
+    echo 'Download the libretro archive into this directory first.' >&2
+    exit 1
+fi
 sha256sum -c "$archive.sha256"
 
 install_root="$HOME/.local/share/oddytwo-preview"
@@ -28,7 +32,7 @@ rom_root="$HOME/ROMs"
 rom_dir="$rom_root/oddytwo"
 mkdir -p "$install_root" "$core_dir" "$rom_dir"
 tar -xzf "$archive" -C "$install_root"
-preview_dir="$install_root/${archive%.tar.gz}"
+preview_dir="$install_root/$(basename "$archive" .tar.gz)"
 
 install -m 0644 "$preview_dir/cores/oddytwo_libretro.so" "$core_dir/"
 install -m 0644 "$preview_dir/cores/oddytwo_libretro.info" "$core_dir/"
@@ -51,7 +55,7 @@ install -m 0644 "$generated/docking-beacon.bin" "$rom_dir/Docking Beacon.od2p"
 The installed `.od2p` file has the original cartridge bytes. The core
 constructs the matching shim at load. The generated media policy and source
 provenance are documented in the
-[Docking Beacon recipe](https://github.com/szTheory/oddytwo/blob/v0.2.0-alpha.1/docs/docking-beacon.md).
+[Docking Beacon recipe](https://github.com/szTheory/oddytwo/blob/main/docs/docking-beacon.md).
 
 ## Launch directly in RetroArch
 
@@ -99,5 +103,10 @@ flatpak override --user --filesystem="$HOME/ROMs/oddytwo:ro" org.libretro.RetroA
 The release workflow runs the core extracted from the archive in pinned
 Debian x86-64 RetroArch. It checks steering, docking, the sound cue, restart,
 and refusal of modified content. ES-DE 3.5.0 on Linux passed a launch-argument
-probe with spaces in the directory and filename. Physical Steam Deck and
-Flathub sandbox playback remain unobserved.
+probe with spaces in the directory and filename.
+
+On a physical Steam Deck, the v0.7.0-alpha.1 Linux x86-64 archive installed
+and ran over Flatpak RetroArch 1.22.2 at 360×243 and 59.83 Hz. The staged and
+installed cores loaded and unloaded cleanly, and the packaged generator
+produced the same bytes as the existing ES-DE fixture. Physical steering and
+the docking cue remain unobserved.
