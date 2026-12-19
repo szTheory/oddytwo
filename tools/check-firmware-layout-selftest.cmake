@@ -58,6 +58,12 @@ function(run_case label expect fragment)
     if(NOT result EQUAL 0)
       message(FATAL_ERROR "self-test ${label}: expected success, got:\n${text}")
     endif()
+    if(NOT fragment STREQUAL "")
+      string(FIND "${text}" "${fragment}" position)
+      if(position EQUAL -1)
+        message(FATAL_ERROR "self-test ${label}: accepted but did not report '${fragment}':\n${text}")
+      endif()
+    endif()
   else()
     if(result EQUAL 0)
       message(FATAL_ERROR "self-test ${label}: expected rejection, but the checker accepted it")
@@ -87,7 +93,10 @@ assemble_case(extent "\tcpu\t8048\n\torg\t0400h\n\tdb\t01h\n")
 run_case(extent fail "extent")
 
 # A 100-byte db wraps onto continuation lines with no NN/ prefix. Missing those
-# bytes would hide an overlap, so the checker must count all 100 and pass.
+# bytes would hide an overlap, so the checker must count all 100 and pass. Assert
+# the reported maximum address (0x63) so a parser that dropped continuation
+# lines -- which would still pass the no-overlap and extent checks -- cannot
+# satisfy this case vacuously.
 set(_wrapped_bytes "")
 foreach(index RANGE 0 99)
   math(EXPR _value "${index}" OUTPUT_FORMAT HEXADECIMAL)
@@ -103,7 +112,7 @@ foreach(index RANGE 0 99)
   endif()
 endforeach()
 assemble_case(wrapped "\tcpu\t8048\n\torg\t0\n\tdb\t${_wrapped_bytes}\n")
-run_case(wrapped pass "")
+run_case(wrapped pass "maximum address 0x63")
 
 # A listing with no emitted bytes must fail closed, not pass vacuously.
 assemble_case(empty "\tcpu\t8048\n\t; no emitted bytes\n")
