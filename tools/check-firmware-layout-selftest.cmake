@@ -222,4 +222,15 @@ assemble_firmware_case(firmware_wrong_orl_shift "${_firmware_wrong_orl_shift_sou
 run_case(firmware_wrong_orl_shift fail "no ORL A 24-shift enable"
   "${WORK_DIR}/firmware_wrong_orl_shift/firmware_wrong_orl_shift.bin")
 
+# Byte-aligned occurrence checks must ignore a half-byte-shifted lookalike.
+# Plant 09h,30h so "93" appears at an odd character offset inside the parser
+# range, and 0Bh,8Ah,7Fh so "b8a7" appears at an odd offset elsewhere. Both
+# checks must still pass because neither lookalike starts on a byte boundary.
+string(REPLACE "\torg\t0E5h\n\tdb\t83h\n"
+  "\torg\t097h\n\tdb\t09h,30h\n\torg\t380h\n\tdb\t0Bh,8Ah,7Fh\n\torg\t0E5h\n\tdb\t83h\n"
+  _firmware_odd_offset_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_odd_offset "${_firmware_odd_offset_source}")
+run_case(firmware_odd_offset pass ""
+  "${WORK_DIR}/firmware_odd_offset/firmware_odd_offset.bin")
+
 message(STATUS "firmware layout checker self-test passed")
