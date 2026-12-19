@@ -1692,6 +1692,21 @@ if(QUALIFY_WORKER)
     qualify_fail("joystick source build failed: ${joystick_build_result}; ${joystick_build_output}${joystick_build_error}")
   endif()
   qualify_check_bundled_readme()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      "-DREBUILD_DIR=${collision_build_dir}"
+      "-DJOYSTICK_BUILD_DIR=${joystick_build_dir}"
+      "-DREADME=${SOURCE_DIR}/docs/steam-deck.md"
+      -P "${SOURCE_DIR}/tools/check-release-reproducibility.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60
+    RESULT_VARIABLE release_reproducibility_result
+    OUTPUT_VARIABLE release_reproducibility_output
+    ERROR_VARIABLE release_reproducibility_error)
+  if(NOT release_reproducibility_result EQUAL 0)
+    qualify_fail("release reproducibility: ${release_reproducibility_output}${release_reproducibility_error}")
+  endif()
+  message(STATUS "release_reproducibility: PASS")
   set(_lane_names ordinary)
   if(SANITIZERS)
     list(APPEND _lane_names sanitized)
@@ -1824,6 +1839,11 @@ if(NOT worker_log MATCHES "qualification_bundled_readme: PASS")
   qualify_fail("worker did not run the bundled README release gate")
 endif()
 message(STATUS "qualification_bundled_readme: PASS; observed in qualification worker")
+if(NOT worker_log MATCHES "release_reproducibility: PASS")
+  file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
+  qualify_fail("worker did not run the release reproducibility gate")
+endif()
+message(STATUS "release_reproducibility: PASS; observed in qualification worker")
 qualify_timed_span(_outer_worker_seconds "${worker_log}" "outer worker")
 if(NOT EXISTS "${_qualify_candidate}")
   qualify_fail("completed worker did not produce a candidate report")

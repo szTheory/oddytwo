@@ -92,6 +92,28 @@ runs on the VSYNC frame IRQ with the exact `2Eh` selector and the held-Fire
 retrigger guard. The focused release gate is
 `cmake -DQUALIFY_MODE=release-gate -P tools/qualify.cmake`.
 
+### Clean rebuild reproducibility
+
+From the repository root, build the three source images into fresh directories,
+then run the gate:
+
+```sh
+cmake -DHELLO_BUILD_DIR=build/clean/hello -P tools/build-hello.cmake
+cmake -DHELLO_BUILD_DIR=build/clean/hello \
+  -DJOYSTICK_BUILD_DIR=build/clean/joystick -P tools/build-joystick.cmake
+cmake -DHELLO_BUILD_DIR=build/clean/hello \
+  -DCOLLISION_BUILD_DIR=build/clean/collision -P tools/build-collision.cmake
+cmake -DREBUILD_DIR=build/clean/collision \
+  -DJOYSTICK_BUILD_DIR=build/clean/joystick -DREADME=docs/steam-deck.md \
+  -P tools/check-release-reproducibility.cmake
+```
+
+The gate compares the firmware, cartridge, glyph, tune and default-joystick
+digests and the provenance keys to the pinned values, and runs the version-free
+README check. The canonical qualification invokes it before any release
+acceptance, so a changed firmware, cartridge, glyph, tune, joystick or
+provenance value fails closed.
+
 ## Observed local run
 
 An earlier observed 49-case diagnostic run used AppleClang 21.0.0.21000101, CMake 4.4.3,
