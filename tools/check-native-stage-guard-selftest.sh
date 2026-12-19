@@ -1,8 +1,9 @@
 #!/bin/sh
 # Prove the native package staging guard rejects generated images.
 #
-# A clean scratch stage must pass, and each planted Collision or Docking
-# Beacon image or emitter must be rejected with the guard's named cause.
+# A clean scratch stage must pass, and each planted character, Hello,
+# joystick, Collision or Docking Beacon image or emitter must be rejected with
+# the guard's named cause.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -44,6 +45,15 @@ expect_rejection() {
     esac
 }
 
+expect_rejection character-cartridge.bin
+expect_rejection character-table.bin
+expect_rejection oddytwo_emit_character_cartridge
+expect_rejection oddytwo_emit_character_cartridge.exe
+expect_rejection hello.rom
+expect_rejection hello-firmware.bin
+expect_rejection oddytwo_emit_hello_firmware.exe
+expect_rejection joystick.rom
+expect_rejection joystick-firmware.bin
 expect_rejection collision-firmware.bin
 expect_rejection collision.rom
 expect_rejection collision-glyphs.bin
@@ -51,4 +61,4 @@ expect_rejection docking-beacon.bin
 expect_rejection docking-beacon-shim.bin
 expect_rejection oddytwo_emit_docking_beacon
 
-printf '%s\n' 'native_stage_guard_selftest: PASS clean=pass collision=rejected docking=rejected'
+printf '%s\n' 'native_stage_guard_selftest: PASS clean=pass character=rejected hello=rejected joystick=rejected collision=rejected docking=rejected emitter=rejected'
