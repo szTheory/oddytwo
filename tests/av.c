@@ -1778,7 +1778,15 @@ static int16_t tune_value(uint8_t volume)
  * the same guest tick, so a write exactly on a sample tick is visible in that
  * sample. This model applies writes with strict '<'. Requiring that no
  * authored write lands on a sample boundary keeps both orderings in agreement
- * and preserves the derived literal tables. */
+ * and preserves the derived literal tables.
+ *
+ * A tone command is modeled atomically at the AA write, but the parser issues
+ * four MOVX writes 9 ticks apart: A7, A8 and A9 update the ring at
+ * write_tick-27, -18 and -9 before AA updates the control at write_tick. A
+ * shift-opportunity sample inside that span would shift a partially updated
+ * ring in the core while this model shifts the old ring, so reject it rather
+ * than let the oracle silently disagree. Samples strictly before the span and
+ * at the AA tick itself are already covered by the boundary check above. */
 static int expected_tune_samples(const tune_write *writes, size_t write_count,
                                  size_t target, int16_t *out)
 {
@@ -1790,6 +1798,22 @@ static int expected_tune_samples(const tune_write *writes, size_t write_count,
                     "guest_fire_tune: tune_write_on_sample_boundary index=%zu tick=%llu\n",
                     index, (unsigned long long)write_tick);
             return 0;
+        }
+        if (writes[index].tone != 0) {
+            /* A7/A8/A9 land at write_tick-27/-18/-9; see the comment above. */
+            for (uint64_t tick = write_tick - 27u; tick < write_tick; ++tick) {
+                if (tick % ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS != 0u) {
+                    continue;
+                }
+                uint64_t sample = tick / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+                if (((sample - 1u) % 4u) == 3u) {
+                    fprintf(stderr,
+                            "guest_fire_tune: tune_write_span_on_shift_sample"
+                            " index=%zu tick=%llu\n",
+                            index, (unsigned long long)tick);
+                    return 0;
+                }
+            }
         }
     }
     uint32_t tone_shift = 0u;
