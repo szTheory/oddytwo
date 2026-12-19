@@ -1613,153 +1613,450 @@ static int create_collision_firmware_machine(
            *out_machine != NULL;
 }
 
+/* The authored record and parser live at page-0 0077h-0096h. The test-local
+ * controls locate the exact 32-byte record, assert the preimage, and patch a
+ * copy; a missing or duplicate record fails closed. */
+#define TUNE_TONE_WRITE_OFFSET 126u
+#define TUNE_SILENCE_WRITE_OFFSET 97u
+#define TUNE_STOP_WRITE_OFFSET 92u
+#define TUNE_QUALIFIED_TARGET_TICK 101465u
+#define TUNE_QUALIFIED_SAMPLES 1115u
+
+typedef struct tune_write {
+    unsigned frame;
+    unsigned offset;
+    uint32_t tone_word;
+    uint8_t control;
+    int tone;
+} tune_write;
+
+typedef struct tune_literal {
+    uint64_t sequence;
+    uint64_t tick;
+    int16_t value;
+} tune_literal;
+
+/* The write tick is the frame IRQ assertion plus the parser latency. A tone
+ * write replaces the 24-bit ring and the AA byte; silence and stop write AA=0.
+ * Neither resets shifted_bit or the low-rate phase. */
+static const tune_write qualified_tune_writes[] = {
+    {0u, TUNE_TONE_WRITE_OFFSET, 0x000001u, 0x8Fu, 1},
+    {2u, TUNE_TONE_WRITE_OFFSET, 0x001001u, 0x8Au, 1},
+    {5u, TUNE_TONE_WRITE_OFFSET, 0x010101u, 0x8Fu, 1},
+    {7u, TUNE_TONE_WRITE_OFFSET, 0x041041u, 0x8Au, 1},
+    {9u, TUNE_SILENCE_WRITE_OFFSET, 0u, 0u, 0},
+    {10u, TUNE_TONE_WRITE_OFFSET, 0x111111u, 0x8Fu, 1},
+    {12u, TUNE_TONE_WRITE_OFFSET, 0x249249u, 0x8Au, 1},
+    {15u, TUNE_STOP_WRITE_OFFSET, 0u, 0u, 0}
+};
+
+/* Nonzero-run starts derived from the authored score. Sequence 392 continues
+ * the run started at 391 and sequence 524 continues 523. */
+static const tune_literal qualified_tune_literals[] = {
+    {64u, 5824u, 32767},   {160u, 14560u, 32767},
+    {196u, 17836u, 21844}, {244u, 22204u, 21844},
+    {292u, 26572u, 21844}, {340u, 30940u, 21844},
+    {388u, 35308u, 21844}, {391u, 35581u, 32767},
+    {424u, 38584u, 32767}, {456u, 41496u, 32767},
+    {488u, 44408u, 32767}, {520u, 47320u, 32767},
+    {523u, 47593u, 21844}, {548u, 49868u, 21844},
+    {572u, 52052u, 21844}, {596u, 54236u, 21844},
+    {620u, 56420u, 21844}, {644u, 58604u, 21844},
+    {720u, 65520u, 32767}, {736u, 66976u, 32767},
+    {752u, 68432u, 32767}, {768u, 69888u, 32767},
+    {784u, 71344u, 32767}, {800u, 72800u, 32767},
+    {816u, 74256u, 32767}, {832u, 75712u, 32767},
+    {848u, 77168u, 32767}, {852u, 77532u, 21844},
+    {864u, 78624u, 21844}, {876u, 79716u, 21844},
+    {888u, 80808u, 21844}, {900u, 81900u, 21844},
+    {912u, 82992u, 21844}, {924u, 84084u, 21844},
+    {936u, 85176u, 21844}, {948u, 86268u, 21844},
+    {960u, 87360u, 21844}, {972u, 88452u, 21844},
+    {984u, 89544u, 21844}, {996u, 90636u, 21844},
+    {1008u, 91728u, 21844}, {1020u, 92820u, 21844},
+    {1032u, 93912u, 21844}, {1044u, 95004u, 21844}
+};
+
+static uint64_t frame_irq_tick(unsigned frame)
+{
+    return ((uint64_t)frame * 119665u + 110475u + 19u) / 20u;
+}
+
+static int16_t tune_value(uint8_t volume)
+{
+    return (int16_t)(((unsigned)volume * 32767u) / 15u);
+}
+
+/* Stateful simulation of the VDC's published samples. It never calls
+ * src/vdc8244.c and never reads the machine's audio queue. out is indexed by
+ * sequence, so out[1] is sample 1 and out[0] is unused. */
+static void expected_tune_samples(const tune_write *writes, size_t write_count,
+                                  size_t target, int16_t *out)
+{
+    uint32_t tone_shift = 0u;
+    uint8_t shifted_bit = 0u;
+    uint8_t sound_control = 0u;
+    uint8_t low_rate_phase = 0u;
+    size_t next_write = 0u;
+    for (size_t sample = 1u; sample <= target; ++sample) {
+        uint64_t tick = (uint64_t)sample * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+        while (next_write < write_count &&
+               frame_irq_tick(writes[next_write].frame) + writes[next_write].offset < tick) {
+            if (writes[next_write].tone != 0) {
+                tone_shift = writes[next_write].tone_word & 0x00FFFFFFu;
+            }
+            sound_control = writes[next_write].control;
+            ++next_write;
+        }
+        uint8_t opportunity_phase = low_rate_phase;
+        low_rate_phase = (uint8_t)((opportunity_phase + 1u) & 3u);
+        if ((sound_control & 0x20u) != 0u || opportunity_phase == 3u) {
+            shifted_bit = (uint8_t)(tone_shift & 1u);
+            tone_shift =
+                ((tone_shift >> 1) | ((uint32_t)shifted_bit << 23)) & 0x00FFFFFFu;
+        }
+        int16_t value = 0;
+        if ((sound_control & 0x80u) != 0u && (sound_control & 0x10u) == 0u &&
+            shifted_bit != 0u) {
+            value = tune_value((uint8_t)(sound_control & 0x0Fu));
+        }
+        out[sample] = value;
+    }
+}
+
+static int drain_fire_tune_outputs(const char *case_name, oddytwo_machine *machine,
+                                   oddytwo_audio_sample *samples, size_t capacity,
+                                   size_t *inout_count, int *out_freed)
+{
+    int freed = 0;
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    size_t frame_capacity = sizeof(pixels);
+    oddytwo_video_frame_info frame;
+    memset(&frame, 0, sizeof(frame));
+    oddytwo_status video_status =
+        oddytwo_machine_copy_video(machine, pixels, &frame_capacity, &frame);
+    if (video_status == ODDYTWO_STATUS_OK) {
+        if (frame_capacity != sizeof(pixels)) {
+            fprintf(stderr, "%s: frame_drain_capacity=%zu expected=%zu\n",
+                    case_name, frame_capacity, sizeof(pixels));
+            return 0;
+        }
+        freed = 1;
+    } else if (video_status != ODDYTWO_STATUS_NO_DATA) {
+        fprintf(stderr, "%s: frame_drain_status=%u\n", case_name, (unsigned)video_status);
+        return 0;
+    }
+
+    size_t available = 0u;
+    oddytwo_status audio_status = oddytwo_machine_read_audio(machine, NULL, 0u, &available);
+    if (available > 0u) {
+        if (audio_status != ODDYTWO_STATUS_OK) {
+            fprintf(stderr, "%s: audio_query_status=%u\n", case_name, (unsigned)audio_status);
+            return 0;
+        }
+        if (*inout_count + available > capacity) {
+            fprintf(stderr, "%s: audio_overflow available=%zu collected=%zu capacity=%zu\n",
+                    case_name, available, *inout_count, capacity);
+            return 0;
+        }
+        size_t copied = available;
+        if (oddytwo_machine_read_audio(machine, samples + *inout_count, available,
+                                       &copied) != ODDYTWO_STATUS_OK ||
+            copied != available) {
+            fprintf(stderr, "%s: audio_drain_failed available=%zu copied=%zu\n",
+                    case_name, available, copied);
+            return 0;
+        }
+        *inout_count += copied;
+        freed = 1;
+    } else if (audio_status != ODDYTWO_STATUS_NO_DATA) {
+        fprintf(stderr, "%s: audio_query_status=%u\n", case_name, (unsigned)audio_status);
+        return 0;
+    }
+    *out_freed = freed;
+    return 1;
+}
+
+/* Advance the absolute target in chunks, draining completed frames and queued
+ * samples. A full output store reports OUTPUT_PRESSURE before dispatch; drain
+ * and resume the same target without losing or duplicating a sample. */
+static int run_fire_tune_to(const char *case_name, oddytwo_machine *machine,
+                            uint64_t from, uint64_t to, uint64_t chunk,
+                            oddytwo_audio_sample *samples, size_t capacity,
+                            size_t *inout_count)
+{
+    uint64_t current = from;
+    while (current < to) {
+        uint64_t next = current + chunk;
+        if (next > to) next = to;
+        uint64_t budget = next - current;
+        oddytwo_run_result run;
+        oddytwo_status status = oddytwo_machine_run_until(machine, next, budget, &run);
+        if (status != ODDYTWO_STATUS_OK) {
+            fprintf(stderr, "%s: run_status=%u target=%llu budget=%llu\n",
+                    case_name, (unsigned)status, (unsigned long long)next,
+                    (unsigned long long)budget);
+            return 0;
+        }
+        if (run.stop_reason == ODDYTWO_STOP_TARGET_REACHED) {
+            if (run.guest_ticks != budget) {
+                fprintf(stderr, "%s: run_short target=%llu budget=%llu ticks=%llu\n",
+                        case_name, (unsigned long long)next,
+                        (unsigned long long)budget,
+                        (unsigned long long)run.guest_ticks);
+                return 0;
+            }
+            current = next;
+        } else if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            current += run.guest_ticks;
+            int freed = 0;
+            if (!drain_fire_tune_outputs(case_name, machine, samples, capacity,
+                                         inout_count, &freed)) {
+                return 0;
+            }
+            if (!freed) {
+                fprintf(stderr, "%s: output_pressure_without_drainable_output\n", case_name);
+                return 0;
+            }
+        } else {
+            fprintf(stderr,
+                    "%s: unexpected_stop=%u target=%llu ticks=%llu trap_pc=%04X trap_opcode=%02X\n",
+                    case_name, (unsigned)run.stop_reason,
+                    (unsigned long long)next, (unsigned long long)run.guest_ticks,
+                    (unsigned)run.trap_pc, (unsigned)run.trap_opcode);
+            return 0;
+        }
+    }
+    int freed = 0;
+    return drain_fire_tune_outputs(case_name, machine, samples, capacity,
+                                   inout_count, &freed);
+}
+
+static int assert_tune_run_table(const char *case_name, const int16_t *values,
+                                 size_t first, size_t last,
+                                 const tune_literal *table, size_t table_count)
+{
+    size_t matched = 0u;
+    for (size_t sequence = first; sequence <= last; ++sequence) {
+        if (values[sequence] == 0 ||
+            (sequence != first && values[sequence - 1u] == values[sequence])) {
+            continue;
+        }
+        if (matched >= table_count) {
+            fprintf(stderr, "%s: tune_run_table_extra sequence=%zu value=%d\n",
+                    case_name, sequence, (int)values[sequence]);
+            return 0;
+        }
+        const tune_literal *entry = &table[matched];
+        if (entry->sequence != sequence ||
+            entry->tick != sequence * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS ||
+            entry->value != values[sequence]) {
+            fprintf(stderr,
+                    "%s: tune_run_table_mismatch index=%zu expected_seq=%llu expected_tick=%llu expected_value=%d actual_seq=%zu actual_value=%d\n",
+                    case_name, matched, (unsigned long long)entry->sequence,
+                    (unsigned long long)entry->tick, (int)entry->value,
+                    sequence, (int)values[sequence]);
+            return 0;
+        }
+        ++matched;
+    }
+    if (matched != table_count) {
+        fprintf(stderr, "%s: tune_run_table_missing matched=%zu expected=%zu\n",
+                case_name, matched, table_count);
+        return 0;
+    }
+    return 1;
+}
+
+static int assert_tune_samples(const char *case_name,
+                               const oddytwo_audio_sample *samples, size_t count,
+                               const int16_t *model, size_t target)
+{
+    if (count != target) {
+        fprintf(stderr, "%s: sample_count_mismatch expected=%zu actual=%zu\n",
+                case_name, target, count);
+        return 0;
+    }
+    for (size_t index = 0u; index < count; ++index) {
+        uint64_t sequence = (uint64_t)index + 1u;
+        uint64_t expected_tick = sequence * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+        if (samples[index].sequence != sequence ||
+            samples[index].guest_tick != expected_tick ||
+            samples[index].value != model[sequence]) {
+            fprintf(stderr,
+                    "%s: sample_mismatch sequence=%llu expected_tick=%llu actual_tick=%llu expected_value=%d actual_value=%d\n",
+                    case_name, (unsigned long long)sequence,
+                    (unsigned long long)expected_tick,
+                    (unsigned long long)samples[index].guest_tick,
+                    (int)model[sequence], (int)samples[index].value);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static const uint8_t fire_tune_vectors[13] = {
+    0x44u, 0xC3u, 0x04u, 0x09u, 0x84u, 0x0Cu, 0x04u, 0x1Au,
+    0x84u, 0x0Du, 0x04u, 0x44u, 0x93u
+};
+
 static void build_fire_tune_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
 {
     memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
     /* Reset targets the firmware selectgame entry 02C3h; 02CAh is the clear body. */
-    static const uint8_t vectors[13] = {
-        0x44u, 0xC3u, 0x04u, 0x09u, 0x84u, 0x0Cu, 0x04u, 0x1Au,
-        0x84u, 0x0Du, 0x04u, 0x44u, 0x93u
-    };
-    memcpy(cartridge, vectors, sizeof(vectors));
+    memcpy(cartridge, fire_tune_vectors, sizeof(fire_tune_vectors));
     static const uint8_t program[6] = {
         0x23u, 0x2Eu, 0x34u, 0xA2u, 0x84u, 0x0Du
     };
     memcpy(&cartridge[13u], program, sizeof(program));
 }
 
-static int case_guest_fire_tune(void)
+static int run_qualified_subrun(void)
 {
-    /* Service-level seam: one synthetic Fire-equivalent call exercises the real
-     * firmware. The unchanged Collision contiguous sample sequence is Phase 16. */
     const char *case_name = "guest_fire_tune";
     uint8_t firmware[ODDYTWO_SHIM_BYTES];
-    if (!read_collision_firmware(case_name, firmware)) return 1;
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    static int16_t model[TUNE_QUALIFIED_SAMPLES + 1u];
+    expected_tune_samples(qualified_tune_writes,
+                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
+                          TUNE_QUALIFIED_SAMPLES, model);
+    if (!assert_tune_run_table(case_name, model, 1u, 1047u,
+                               qualified_tune_literals,
+                               sizeof(qualified_tune_literals) /
+                                   sizeof(qualified_tune_literals[0]))) {
+        return 0;
+    }
 
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
     build_fire_tune_cartridge(cartridge);
     oddytwo_machine *machine = NULL;
     if (!expect(case_name, create_collision_firmware_machine(firmware, cartridge, &machine),
-                "collision tune machine must create")) {
-        return 1;
+                "qualified: collision tune machine must create")) {
+        return 0;
     }
 
-    int valid = 1;
-    oddytwo_run_result run;
-    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
-    oddytwo_video_frame_info frame;
-    /* The tune target spans two completed frames; drain each frame slot so the
-     * bounded output stores never report pressure before tick 17836. */
-    static const uint64_t frame_ticks[2] = {5984u, 11967u};
-    uint64_t current = 0u;
-    for (size_t index = 0u; index < 2u && valid; ++index) {
-        uint64_t budget = frame_ticks[index] - current;
-        if (oddytwo_machine_run_until(machine, frame_ticks[index], budget, &run) !=
-                ODDYTWO_STATUS_OK ||
-            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
-            run.guest_ticks != budget) {
-            fprintf(stderr,
-                    "%s: run_status=%u stop=%u ticks=%llu budget=%llu trap_pc=%04X trap_opcode=%02X\n",
-                    case_name, (unsigned)run.status, (unsigned)run.stop_reason,
-                    (unsigned long long)run.guest_ticks, (unsigned long long)budget,
-                    (unsigned)run.trap_pc, (unsigned)run.trap_opcode);
-            valid = 0;
-            break;
-        }
-        current = frame_ticks[index];
-        size_t capacity = sizeof(pixels);
-        memset(&frame, 0, sizeof(frame));
-        if (oddytwo_machine_copy_video(machine, pixels, &capacity, &frame) !=
-                ODDYTWO_STATUS_OK ||
-            capacity != sizeof(pixels)) {
-            fprintf(stderr, "%s: completed_frame_drain_failed capacity=%zu\n",
-                    case_name, capacity);
-            valid = 0;
-        }
-    }
-    if (valid) {
-        uint64_t budget = 17836u - current;
-        if (oddytwo_machine_run_until(machine, 17836u, budget, &run) !=
-                ODDYTWO_STATUS_OK ||
-            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
-            run.guest_ticks != budget) {
-            fprintf(stderr,
-                    "%s: run_status=%u stop=%u ticks=%llu budget=%llu trap_pc=%04X trap_opcode=%02X\n",
-                    case_name, (unsigned)run.status, (unsigned)run.stop_reason,
-                    (unsigned long long)run.guest_ticks, (unsigned long long)budget,
-                    (unsigned)run.trap_pc, (unsigned)run.trap_opcode);
-            valid = 0;
-        }
-    }
-
-    oddytwo_audio_sample samples[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    static oddytwo_audio_sample samples[TUNE_QUALIFIED_SAMPLES + 1u];
     size_t count = 0u;
-    if (!expect(case_name,
-                oddytwo_machine_read_audio(machine, samples, ODDYTWO_AUDIO_QUEUE_CAPACITY, &count) ==
-                        ODDYTWO_STATUS_OK &&
-                    count == 196u,
-                "first dispatch must publish exactly 196 samples")) {
-        valid = 0;
-    }
-    if (valid) {
-        for (size_t index = 0u; index < count; ++index) {
-            uint64_t sequence = (uint64_t)index + 1u;
-            if (samples[index].sequence != sequence ||
-                samples[index].guest_tick != sequence * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS) {
-                fprintf(stderr,
-                        "%s: sample_schedule_mismatch index=%zu sequence=%llu tick=%llu\n",
-                        case_name, index, (unsigned long long)samples[index].sequence,
-                        (unsigned long long)samples[index].guest_tick);
-                valid = 0;
-            }
-        }
-        for (size_t sequence = 1u; sequence <= 63u; ++sequence) {
-            if (samples[sequence - 1u].value != 0) {
-                fprintf(stderr, "%s: pretune_sample_mismatch sequence=%zu value=%d\n",
-                        case_name, sequence, (int)samples[sequence - 1u].value);
-                valid = 0;
-            }
-        }
-        for (size_t sequence = 64u; sequence <= 67u; ++sequence) {
-            if (samples[sequence - 1u].value != 32767) {
-                fprintf(stderr, "%s: first_note_mismatch sequence=%zu value=%d expected=32767\n",
-                        case_name, sequence, (int)samples[sequence - 1u].value);
-                valid = 0;
-            }
-        }
-        for (size_t sequence = 68u; sequence <= 71u; ++sequence) {
-            if (samples[sequence - 1u].value != 0) {
-                fprintf(stderr, "%s: first_gap_mismatch sequence=%zu value=%d expected=0\n",
-                        case_name, sequence, (int)samples[sequence - 1u].value);
-                valid = 0;
-            }
-        }
-        if (samples[159u].value != 32767) {
-            fprintf(stderr, "%s: sequence_160_mismatch value=%d expected=32767\n",
-                    case_name, (int)samples[159u].value);
-            valid = 0;
-        }
-        if (samples[195u].value != 21844) {
-            fprintf(stderr, "%s: sequence_196_mismatch value=%d expected=21844\n",
-                    case_name, (int)samples[195u].value);
-            valid = 0;
-        }
-    }
+    int valid = run_fire_tune_to(case_name, machine, 0u, 17836u, 91u, samples,
+                                 TUNE_QUALIFIED_SAMPLES + 1u, &count);
 
     uint8_t ram[ODDYTWO_RAM_BYTES];
     size_t ram_capacity = sizeof(ram);
-    if (!expect(case_name,
-                oddytwo_machine_read_ram(machine, ram, &ram_capacity) == ODDYTWO_STATUS_OK &&
-                    ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) != 0u,
-                "03Fh bit 6 must be set after the first dispatch")) {
-        valid = 0;
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) != 0u,
+                       "qualified: 03Fh bit 6 must be set after the first dispatch");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, 17836u, TUNE_QUALIFIED_TARGET_TICK,
+                                 91u, samples, TUNE_QUALIFIED_SAMPLES + 1u, &count);
+    }
+    if (valid) {
+        valid = assert_tune_samples(case_name, samples, count, model,
+                                    TUNE_QUALIFIED_SAMPLES);
+    }
+    if (valid) {
+        valid = expect(case_name,
+                       samples[390u].value == 32767 &&
+                           samples[390u].guest_tick == 35581u &&
+                           samples[522u].value == 21844 &&
+                           samples[522u].guest_tick == 47593u &&
+                           samples[1046u].value == 21844 &&
+                           samples[1046u].guest_tick == 95277u &&
+                           samples[1047u].value == 0 &&
+                           samples[1047u].guest_tick == 95368u,
+                       "qualified: carry-over 391/523 and terminator 1047/1048 mismatch");
+    }
+    for (size_t sequence = 1048u; valid && sequence <= TUNE_QUALIFIED_SAMPLES; ++sequence) {
+        if (samples[sequence - 1u].value != 0) {
+            fprintf(stderr,
+                    "guest_fire_tune: qualified post_tune_sample_mismatch sequence=%zu value=%d\n",
+                    sequence, (int)samples[sequence - 1u].value);
+            valid = 0;
+        }
     }
     oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int run_partition_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_fire_tune_cartridge(cartridge);
+
+    static oddytwo_audio_sample full[TUNE_QUALIFIED_SAMPLES + 1u];
+    static oddytwo_audio_sample partitioned[TUNE_QUALIFIED_SAMPLES + 1u];
+    size_t full_count = 0u;
+    size_t partitioned_count = 0u;
+
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_collision_firmware_machine(firmware, cartridge, &machine),
+                "partition: collision tune machine must create")) {
+        return 0;
+    }
+    int valid = run_fire_tune_to(case_name, machine, 0u, TUNE_QUALIFIED_TARGET_TICK,
+                                 91u, full, TUNE_QUALIFIED_SAMPLES + 1u, &full_count);
+    oddytwo_machine_destroy(machine);
+    machine = NULL;
+
+    if (valid) {
+        valid = expect(case_name,
+                       create_collision_firmware_machine(firmware, cartridge, &machine),
+                       "partition: collision tune machine must create");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, 0u, TUNE_QUALIFIED_TARGET_TICK,
+                                 37u, partitioned, TUNE_QUALIFIED_SAMPLES + 1u,
+                                 &partitioned_count);
+        oddytwo_machine_destroy(machine);
+    }
+    if (valid) {
+        valid = expect(case_name,
+                       full_count == partitioned_count &&
+                           full_count == TUNE_QUALIFIED_SAMPLES,
+                       "partition: sample count must match the full run");
+    }
+    for (size_t index = 0u; valid && index < full_count; ++index) {
+        if (full[index].sequence != partitioned[index].sequence ||
+            full[index].guest_tick != partitioned[index].guest_tick ||
+            full[index].value != partitioned[index].value) {
+            fprintf(stderr,
+                    "guest_fire_tune: partition_mismatch index=%zu full_seq=%llu part_seq=%llu full_tick=%llu part_tick=%llu full_value=%d part_value=%d\n",
+                    index, (unsigned long long)full[index].sequence,
+                    (unsigned long long)partitioned[index].sequence,
+                    (unsigned long long)full[index].guest_tick,
+                    (unsigned long long)partitioned[index].guest_tick,
+                    (int)full[index].value, (int)partitioned[index].value);
+            valid = 0;
+        }
+    }
+    return valid;
+}
+
+static int case_guest_fire_tune(const char *control)
+{
+    /* Service-level seam: one synthetic Fire-equivalent call exercises the real
+     * firmware. The unchanged Collision contiguous sample sequence is Phase 16. */
+    int valid = 1;
+    if (control == NULL || strcmp(control, "qualified") == 0) {
+        valid &= run_qualified_subrun();
+    }
+    if (control == NULL || strcmp(control, "partition") == 0) {
+        valid &= run_partition_subrun();
+    }
     return valid ? 0 : 1;
 }
 #else
-static int case_guest_fire_tune(void)
+static int case_guest_fire_tune(const char *control)
 {
+    (void)control;
     printf("guest_fire_tune: SKIP no collision firmware path\n");
     return 0;
 }
@@ -1789,8 +2086,9 @@ int main(int argc, char **argv)
         return 2;
     }
     if (argc == 3 && strcmp(argv[1], "guest_fire_tune") == 0) {
-        if (strcmp(argv[2], "qualified") == 0) {
-            return case_guest_fire_tune();
+        if (strcmp(argv[2], "qualified") == 0 ||
+            strcmp(argv[2], "partition") == 0) {
+            return case_guest_fire_tune(argv[2]);
         }
         fprintf(stderr, "unknown guest_fire_tune sub-run: %s\n", argv[2]);
         return 2;
@@ -1805,7 +2103,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], cases[3]) == 0) return case_guest_vdc_collision();
     if (strcmp(argv[1], cases[4]) == 0) return case_guest_audio_pattern();
     if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
-    if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune();
+    if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune(NULL);
     fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
     return 2;
 }
