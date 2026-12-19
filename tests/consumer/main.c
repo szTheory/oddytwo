@@ -2171,6 +2171,10 @@ static int run_installed_joystick(int argc, char **argv)
 #define COLLISION_FIRE_NONZERO 176u
 #define COLLISION_FIRE_SAMPLE_COUNT 1315u
 #define COLLISION_FIRE_SAMPLE_CAPACITY 1400u
+#define COLLISION_FIRE_REPEAT_OFFSET 1052u
+#define COLLISION_FIRE_REPEAT_FIRST 1380u
+#define COLLISION_FIRE_REPEAT_LAST 2363u
+#define COLLISION_HELD_FIRE_CAPTURE_CAPACITY 2367u
 #define COLLISION_TUNE_RECORD_BYTES 32u
 #define COLLISION_TUNE_RECORD_OFFSET 119u
 
@@ -2269,6 +2273,17 @@ static const uint8_t collision_qualified_tune_record[COLLISION_TUNE_RECORD_BYTES
     0x00u
 };
 
+static const uint8_t collision_wrong_tune_record[COLLISION_TUNE_RECORD_BYTES] = {
+    0x82u, 0x24u, 0x92u, 0x49u, 0x8Fu,
+    0x83u, 0x11u, 0x11u, 0x11u, 0x8Au,
+    0x82u, 0x04u, 0x10u, 0x41u, 0x8Fu,
+    0x82u, 0x01u, 0x01u, 0x01u, 0x8Au,
+    0x21u,
+    0x82u, 0x00u, 0x10u, 0x01u, 0x8Fu,
+    0x83u, 0x00u, 0x00u, 0x01u, 0x8Au,
+    0x00u
+};
+
 static const uint8_t collision_sound_disabled_tune_record[COLLISION_TUNE_RECORD_BYTES] = {
     0x82u, 0x00u, 0x00u, 0x01u, 0x0Fu,
     0x83u, 0x00u, 0x10u, 0x01u, 0x0Au,
@@ -2279,6 +2294,63 @@ static const uint8_t collision_sound_disabled_tune_record[COLLISION_TUNE_RECORD_
     0x83u, 0x24u, 0x92u, 0x49u, 0x0Au,
     0x00u
 };
+
+/* The wrong-tune run table is the Phase 15 independently derived reversed-score
+ * table shifted by 264 samples, the installed first-audible offset. The shifted
+ * parser commit moves the 388/391 boundary to 652/655, extends the 652 tail run
+ * to 916/917 and moves the 719 start to 984; the nonzero count is therefore 162
+ * (the plan's 161 assumed the one-sample-earlier commit) and the last covered
+ * sequence is 1311. */
+static const collision_fire_run collision_wrong_tune_runs[] = {
+    {328u, 4u, 32767},  {340u, 4u, 32767},  {352u, 4u, 32767},
+    {364u, 4u, 32767},  {376u, 4u, 32767},  {388u, 4u, 32767},
+    {400u, 4u, 32767},  {412u, 4u, 32767},  {424u, 4u, 32767},
+    {436u, 4u, 32767},  {448u, 4u, 32767},  {460u, 4u, 21844},
+    {476u, 4u, 21844},  {492u, 4u, 21844},  {508u, 4u, 21844},
+    {524u, 4u, 21844},  {540u, 4u, 21844},  {556u, 4u, 21844},
+    {572u, 4u, 21844},  {588u, 4u, 21844},  {604u, 4u, 21844},
+    {620u, 4u, 21844},  {636u, 4u, 21844},  {652u, 3u, 21844},
+    {655u, 5u, 32767},  {680u, 4u, 32767},  {704u, 4u, 32767},
+    {728u, 4u, 32767},  {752u, 4u, 32767},  {776u, 4u, 32767},
+    {788u, 4u, 21844},  {820u, 4u, 21844},  {852u, 4u, 21844},
+    {884u, 4u, 21844},  {916u, 2u, 21844},  {984u, 4u, 32767},
+    {1032u, 4u, 32767}, {1080u, 4u, 32767}, {1116u, 4u, 21844},
+    {1212u, 4u, 21844}, {1308u, 4u, 21844}
+};
+
+static int16_t collision_wrong_tune_expected_value(uint64_t sequence)
+{
+    for (size_t index = 0u;
+         index < sizeof(collision_wrong_tune_runs) /
+                     sizeof(collision_wrong_tune_runs[0]);
+         ++index) {
+        const collision_fire_run *run = &collision_wrong_tune_runs[index];
+        if (sequence >= run->sequence &&
+            sequence < run->sequence + (uint64_t)run->count) {
+            return run->value;
+        }
+    }
+    return 0;
+}
+
+/* Held Fire: the first tune plays once, 1312-1379 stay silent, and the repeat
+ * begins exactly 1052 samples after the first tune with the same authored
+ * values. The repeat's last audible sample is 1311 + 1052 = 2363 at tick
+ * 215033; the repeat's stop write lands at 215121, so 2364-2367 are zero. */
+static int16_t collision_held_fire_expected_value(uint64_t sequence)
+{
+    if (sequence <= COLLISION_FIRE_LAST_AUDIBLE) {
+        return collision_fire_expected_value(sequence);
+    }
+    if (sequence < COLLISION_FIRE_REPEAT_FIRST) {
+        return 0;
+    }
+    if (sequence <= COLLISION_FIRE_REPEAT_LAST) {
+        return collision_fire_expected_value(
+            sequence - COLLISION_FIRE_REPEAT_OFFSET);
+    }
+    return 0;
+}
 
 typedef struct collision_run_state {
     oddytwo_machine *machine;
@@ -2517,6 +2589,56 @@ static int collision_run_to_frame(collision_run_state *state,
     if (oddytwo_machine_read_ram(state->machine, guest_ram, &ram_capacity) !=
             ODDYTWO_STATUS_OK || ram_capacity != ODDYTWO_RAM_BYTES) {
         return collision_failure("guest RAM snapshot was not an exact bounded read");
+    }
+    return 1;
+}
+
+/* Advance without requiring a completed frame: bounded 10-tick calls drain on
+ * output pressure into the same capture. Used to observe the repeat's stop
+ * state before the guest's next playsound can re-arm the active flag. */
+static int collision_advance_to_tick(collision_run_state *state,
+                                     uint64_t target,
+                                     collision_frame_output *frame,
+                                     int expect_silence)
+{
+    if (state->guest_tick > target) {
+        return collision_failure("bounded advance target precedes the guest tick");
+    }
+    while (state->guest_tick < target) {
+        uint64_t remaining = target - state->guest_tick;
+        uint64_t call_target = remaining > 10u ? state->guest_tick + 10u : target;
+        oddytwo_run_result run;
+        oddytwo_status status = oddytwo_machine_run_until(
+            state->machine, call_target, call_target - state->guest_tick, &run);
+        if (status != ODDYTWO_STATUS_OK || run.guest_ticks == 0u ||
+            run.guest_ticks > call_target - state->guest_tick ||
+            run.work_units != run.guest_ticks) {
+            return collision_failure(
+                "bounded advance returned invalid progress");
+        }
+        state->guest_tick += run.guest_ticks;
+        state->instructions += run.instructions;
+        state->applied_events += run.applied_input_events;
+        if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            int drained = 0;
+            if (!collision_drain(state, frame, &drained, expect_silence) ||
+                drained == 0) {
+                return collision_failure(
+                    "bounded advance output pressure exposed no output");
+            }
+        } else if (run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+                   state->guest_tick != call_target) {
+            return collision_failure(
+                "guest stopped before the exact advance target");
+        }
+    }
+    int drained = 0;
+    if (!collision_drain(state, frame, &drained, expect_silence)) {
+        return 0;
+    }
+    if (frame->has_frame != 0) {
+        return collision_failure(
+            "bounded advance completed a frame before its target");
     }
     return 1;
 }
@@ -3105,11 +3227,201 @@ static int collision_run_sound_disabled_control(const uint8_t *firmware,
     return 1;
 }
 
+static int collision_run_wrong_tune_control(const uint8_t *firmware,
+                                            const uint8_t *cartridge,
+                                            const uint8_t *glyphs)
+{
+    uint8_t patched[ODDYTWO_SHIM_BYTES];
+    memcpy(patched, firmware, sizeof(patched));
+    if (!collision_apply_tune_record(patched, collision_qualified_tune_record,
+                                     collision_wrong_tune_record, 0)) {
+        return 0;
+    }
+    static collision_fire_capture capture;
+    memset(&capture, 0, sizeof(capture));
+    collision_run_state state;
+    memset(&state, 0, sizeof(state));
+    state.next_frame_sequence = 1u;
+    state.chunk_ticks = 128u;
+    state.samples = capture.samples;
+    state.sample_capacity = COLLISION_FIRE_SAMPLE_CAPACITY;
+    state.expected_value = collision_wrong_tune_expected_value;
+    if (!collision_create_machine(patched, cartridge, glyphs, &state.machine)) {
+        return collision_failure("wrong-tune control machine creation failed");
+    }
+    if (!collision_schedule_fire_pulse(state.machine)) {
+        oddytwo_machine_destroy(state.machine);
+        return collision_failure("wrong-tune control Fire scheduling failed");
+    }
+    for (uint32_t frame_number = 1u; frame_number <= 20u; ++frame_number) {
+        collision_frame_output frame;
+        uint8_t ram[ODDYTWO_RAM_BYTES];
+        if (!collision_run_to_frame(&state, frame_number, &frame, ram, 0)) {
+            oddytwo_machine_destroy(state.machine);
+            return 0;
+        }
+    }
+    oddytwo_machine_destroy(state.machine);
+    capture.sample_count = state.sample_count;
+    if (capture.sample_count != COLLISION_FIRE_SAMPLE_COUNT) {
+        return collision_failure(
+            "wrong-tune control capture did not reach the frame-20 endpoint");
+    }
+    size_t nonzero = 0u;
+    for (size_t index = 0u; index < capture.sample_count; ++index) {
+        if (capture.samples[index].value !=
+            collision_wrong_tune_expected_value(capture.samples[index].sequence)) {
+            return collision_failure(
+                "wrong-tune control sample differs from the reversed-score table");
+        }
+        if (capture.samples[index].value != 0) {
+            ++nonzero;
+        }
+    }
+    if (nonzero != 162u) {
+        return collision_failure(
+            "wrong-tune control nonzero count differs from 162");
+    }
+    uint64_t first_difference = 0u;
+    for (uint64_t sequence = 1u;
+         sequence <= COLLISION_FIRE_SAMPLE_COUNT; ++sequence) {
+        int16_t qualified = collision_fire_expected_value(sequence);
+        int16_t wrong = collision_wrong_tune_expected_value(sequence);
+        if (qualified != wrong) {
+            first_difference = sequence;
+            if (qualified != 0 || wrong != 32767) {
+                return collision_failure(
+                    "wrong-tune control first difference is not 0 versus 32767");
+            }
+            break;
+        }
+    }
+    if (first_difference != 340u) {
+        return collision_failure(
+            "wrong-tune control first difference is not sequence 340");
+    }
+    const oddytwo_audio_sample *first_audible = &capture.samples[327];
+    if (first_audible->sequence != COLLISION_FIRE_FIRST_AUDIBLE ||
+        first_audible->guest_tick != COLLISION_FIRE_FIRST_AUDIBLE * 91u ||
+        first_audible->value != 32767) {
+        return collision_failure(
+            "wrong-tune control first audible sample changed");
+    }
+    puts("consumer_collision_control: wrong-tune outcome=first-difference-340");
+    return 1;
+}
+
+static int collision_run_held_fire_control(const uint8_t *firmware,
+                                           const uint8_t *cartridge,
+                                           const uint8_t *glyphs)
+{
+    static oddytwo_audio_sample samples[COLLISION_HELD_FIRE_CAPTURE_CAPACITY];
+    memset(samples, 0, sizeof(samples));
+    collision_run_state state;
+    memset(&state, 0, sizeof(state));
+    state.next_frame_sequence = 1u;
+    state.chunk_ticks = 128u;
+    state.samples = samples;
+    state.sample_capacity = COLLISION_HELD_FIRE_CAPTURE_CAPACITY;
+    state.expected_value = collision_held_fire_expected_value;
+    if (!collision_create_machine(firmware, cartridge, glyphs, &state.machine)) {
+        return collision_failure("held-Fire control machine creation failed");
+    }
+    oddytwo_input_event event;
+    memset(&event, 0, sizeof(event));
+    event.guest_tick = collision_frame_tick(3u) + 100u;
+    event.state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    if (oddytwo_machine_enqueue_input(state.machine, &event, 1u) !=
+        ODDYTWO_STATUS_OK) {
+        oddytwo_machine_destroy(state.machine);
+        return collision_failure("held-Fire control Fire scheduling failed");
+    }
+    for (uint32_t frame_number = 1u; frame_number <= 35u; ++frame_number) {
+        collision_frame_output frame;
+        uint8_t ram[ODDYTWO_RAM_BYTES];
+        if (!collision_run_to_frame(&state, frame_number, &frame, ram, 0)) {
+            oddytwo_machine_destroy(state.machine);
+            return 0;
+        }
+    }
+    collision_frame_output advance_frame;
+    memset(&advance_frame, 0, sizeof(advance_frame));
+    if (!collision_advance_to_tick(&state, 215200u, &advance_frame, 0)) {
+        oddytwo_machine_destroy(state.machine);
+        return 0;
+    }
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = ODDYTWO_RAM_BYTES;
+    if (oddytwo_machine_read_ram(state.machine, ram, &ram_capacity) !=
+            ODDYTWO_STATUS_OK ||
+        ram_capacity != ODDYTWO_RAM_BYTES || ram[0x2Bu] != 16u ||
+        (ram[0x3Fu] & 0x40u) != 0u) {
+        oddytwo_machine_destroy(state.machine);
+        return collision_failure(
+            "held-Fire control did not observe dispatch 16 with 03Fh bit 6 clear at tick 215200");
+    }
+    collision_frame_output frame36;
+    if (!collision_run_to_frame(&state, 36u, &frame36, ram, 0)) {
+        oddytwo_machine_destroy(state.machine);
+        return 0;
+    }
+    oddytwo_machine_destroy(state.machine);
+    if (state.sample_count != COLLISION_HELD_FIRE_CAPTURE_CAPACITY) {
+        return collision_failure(
+            "held-Fire control capture did not reach the frame-36 endpoint");
+    }
+    const oddytwo_audio_sample *repeat_first =
+        &samples[COLLISION_FIRE_REPEAT_FIRST - 1u];
+    const oddytwo_audio_sample *repeat_last =
+        &samples[COLLISION_FIRE_REPEAT_LAST - 1u];
+    if (repeat_first->sequence != COLLISION_FIRE_REPEAT_FIRST ||
+        repeat_first->guest_tick !=
+            (COLLISION_FIRE_REPEAT_FIRST - COLLISION_FIRE_REPEAT_OFFSET) * 91u +
+                95732u ||
+        repeat_first->value != 32767 ||
+        repeat_last->sequence != COLLISION_FIRE_REPEAT_LAST ||
+        repeat_last->guest_tick !=
+            (COLLISION_FIRE_REPEAT_LAST - COLLISION_FIRE_REPEAT_OFFSET) * 91u +
+                95732u ||
+        repeat_last->value != 21844) {
+        return collision_failure(
+            "held-Fire control repeat endpoints changed");
+    }
+    for (uint64_t sequence = COLLISION_FIRE_LAST_AUDIBLE + 1u;
+         sequence < COLLISION_FIRE_REPEAT_FIRST; ++sequence) {
+        if (samples[sequence - 1u].value != 0) {
+            return collision_failure(
+                "held-Fire control gap between the tunes is not zero");
+        }
+    }
+    for (uint64_t sequence = COLLISION_FIRE_REPEAT_FIRST;
+         sequence <= COLLISION_FIRE_REPEAT_LAST; ++sequence) {
+        uint64_t original = sequence - COLLISION_FIRE_REPEAT_OFFSET;
+        if (samples[sequence - 1u].value !=
+                collision_fire_expected_value(original) ||
+            samples[sequence - 1u].guest_tick != original * 91u + 95732u) {
+            return collision_failure(
+                "held-Fire control repeat does not match the 1052-sample offset");
+        }
+    }
+    for (uint64_t sequence = COLLISION_FIRE_REPEAT_LAST + 1u;
+         sequence <= COLLISION_HELD_FIRE_CAPTURE_CAPACITY; ++sequence) {
+        if (samples[sequence - 1u].value != 0) {
+            return collision_failure(
+                "held-Fire control samples after the repeat stop are not zero");
+        }
+    }
+    puts("consumer_collision_control: held-fire outcome=repeat-1052");
+    return 1;
+}
+
 static int collision_run_fire_control(const uint8_t *firmware,
                                       const uint8_t *cartridge,
                                       const uint8_t *glyphs)
 {
-    return collision_run_sound_disabled_control(firmware, cartridge, glyphs);
+    return collision_run_sound_disabled_control(firmware, cartridge, glyphs) &&
+           collision_run_wrong_tune_control(firmware, cartridge, glyphs) &&
+           collision_run_held_fire_control(firmware, cartridge, glyphs);
 }
 
 static int run_installed_collision(int argc, char **argv)

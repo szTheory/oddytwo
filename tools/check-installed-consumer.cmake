@@ -835,7 +835,9 @@ function(oddytwo_run_installed_consumer)
     list(APPEND _oddytwo_required_consumer_markers
       "consumer_collision_fire_partition: PASS samples=1315"
       "consumer_collision_control: no-fire outcome=silent"
-      "consumer_collision_control: sound-disabled outcome=silent")
+      "consumer_collision_control: sound-disabled outcome=silent"
+      "consumer_collision_control: wrong-tune outcome=first-difference-340"
+      "consumer_collision_control: held-fire outcome=repeat-1052")
   endif()
   if(_oddytwo_sanitizers_supported)
     file(APPEND "${_oddytwo_local_report}" "consumer_sanitizers=address,undefined\n")
@@ -1130,8 +1132,14 @@ function(oddytwo_run_installed_consumer)
       no_fire_outcome no_fire_count)
     oddytwo_extract_collision_control_record("${positive_test_log}" "sound-disabled"
       sound_disabled_outcome sound_disabled_count)
+    oddytwo_extract_collision_control_record("${positive_test_log}" "wrong-tune"
+      wrong_tune_outcome wrong_tune_count)
+    oddytwo_extract_collision_control_record("${positive_test_log}" "held-fire"
+      held_fire_outcome held_fire_count)
     if(NOT no_fire_count EQUAL 1 OR NOT sound_disabled_count EQUAL 1 OR
-       no_fire_outcome STREQUAL "" OR sound_disabled_outcome STREQUAL "")
+       NOT wrong_tune_count EQUAL 1 OR NOT held_fire_count EQUAL 1 OR
+       no_fire_outcome STREQUAL "" OR sound_disabled_outcome STREQUAL "" OR
+       wrong_tune_outcome STREQUAL "" OR held_fire_outcome STREQUAL "")
       oddytwo_fail("installed Collision consumer did not emit each control outcome exactly once")
     endif()
     set(expected_record "consumer_collision_control_rejected: disabled-snapshot; cause=collision-snapshot")
@@ -1351,6 +1359,8 @@ function(oddytwo_run_installed_consumer)
     string(JSON collision_evidence SET "${collision_evidence}" fire_sample_count "${fire_sample_count}")
     string(JSON collision_evidence SET "${collision_evidence}" no_fire "\"${no_fire_outcome}\"")
     string(JSON collision_evidence SET "${collision_evidence}" sound_disabled "\"${sound_disabled_outcome}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" wrong_tune "\"${wrong_tune_outcome}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" held_fire "\"${held_fire_outcome}\"")
     string(JSON collision_evidence SET "${collision_evidence}" assets "${collision_assets}")
     file(WRITE "${collision_report}" "${collision_evidence}\n")
   endif()

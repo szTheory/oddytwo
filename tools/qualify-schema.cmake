@@ -110,7 +110,7 @@ function(qualify_project_node output json path)
         fire_first_audible_sequence fire_first_audible_tick fire_first_audible_value
         fire_last_audible_sequence fire_last_audible_tick fire_last_audible_value
         fire_nonzero_count fire_sample_count
-        no_fire sound_disabled assets)
+        no_fire sound_disabled wrong_tune held_fire assets)
     elseif(path STREQUAL "root.collision_fixture.assets")
       set(allowed cartridge firmware glyphs)
     elseif(path MATCHES "^root[.]collision_fixture[.]assets[.](firmware|cartridge|glyphs)$")

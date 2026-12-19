@@ -332,14 +332,16 @@ function(qualify_validate_collision_fixture report_json artifact_root installed_
   if(NOT fire_sample_count STREQUAL "1315")
     qualify_fail("Collision last-audible sample differs: samples ${fire_sample_count}")
   endif()
-  foreach(field IN ITEMS no_fire sound_disabled)
+  foreach(field IN ITEMS no_fire sound_disabled wrong_tune held_fire)
     qualify_json_get(${field} "${collision}" ${field})
     qualify_json_type(${field}_type "${collision}" ${field})
     if(NOT ${field}_type STREQUAL "STRING")
       qualify_fail("Collision control outcome differs: ${field} is not a string")
     endif()
   endforeach()
-  if(NOT no_fire STREQUAL "silent" OR NOT sound_disabled STREQUAL "silent")
+  if(NOT no_fire STREQUAL "silent" OR NOT sound_disabled STREQUAL "silent" OR
+     NOT wrong_tune STREQUAL "first-difference-340" OR
+     NOT held_fire STREQUAL "repeat-1052")
     qualify_fail("Collision control outcome differs")
   endif()
   foreach(asset IN ITEMS cartridge firmware glyphs)
@@ -616,6 +618,8 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_joystick_route: PASS" "consumer_collision_route: PASS"
     "consumer_collision_control: no-fire outcome=silent"
     "consumer_collision_control: sound-disabled outcome=silent"
+    "consumer_collision_control: wrong-tune outcome=first-difference-340"
+    "consumer_collision_control: held-fire outcome=repeat-1052"
     "package_source_denied: PASS"
     "package_missing_config: PASS" "package_missing_header: PASS"
     "package_missing_library: PASS" "package_noop_rejected: PASS"
@@ -908,7 +912,7 @@ function(qualify_report_control_names output)
     missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
     missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control
     missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control
-    wrong_collision_selector)
+    wrong_collision_selector wrong_collision_fire_anchor wrong_collision_control_outcome)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -1013,6 +1017,12 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_collision_selector")
       string(JSON mutated SET "${mutated}" collision_fixture wrong_selector "\"unexpected-pass\"")
       set(expected_text "Collision selector control cause differs")
+    elseif(control STREQUAL "wrong_collision_fire_anchor")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_first_audible_sequence "64")
+      set(expected_text "Collision first-audible sample differs")
+    elseif(control STREQUAL "wrong_collision_control_outcome")
+      string(JSON mutated SET "${mutated}" collision_fixture no_fire "\"unexpected-pass\"")
+      set(expected_text "Collision control outcome differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")
