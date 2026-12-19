@@ -87,7 +87,10 @@ elseif(QUALIFICATION_RUN_ID OR ODDYTWO_JOYSTICK_CARTRIDGE_PATH OR ODDYTWO_JOYSTI
   message(FATAL_ERROR "joystick qualification requires both rebuilt cartridge and firmware")
 endif()
 if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
-  list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
+  list(APPEND _oddytwo_required_consumer_markers
+    "consumer_collision_route: PASS"
+    "consumer_collision_control: no-fire outcome=silent"
+    "consumer_collision_control: sound-disabled outcome=silent")
 elseif(QUALIFICATION_RUN_ID)
   message(FATAL_ERROR "full qualification requires the rebuilt Collision firmware, cartridge and glyph inputs")
 endif()
