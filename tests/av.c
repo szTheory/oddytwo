@@ -2636,11 +2636,15 @@ static int case_guest_fire_tune(const char *control)
     return valid ? 0 : 1;
 }
 #else
+/* CTest maps 77 to a skipped result (SKIP_RETURN_CODE), so a plain lane
+ * neither fails nor records a pass. The checker's executed-inventory parser
+ * rejects skipped evidence, so a lane that claims this mandatory case still
+ * fails closed until ODDYTWO_COLLISION_FIXTURE_DIR is provided. */
 static int case_guest_fire_tune(const char *control)
 {
     (void)control;
     printf("guest_fire_tune: SKIP no collision firmware path\n");
-    return 0;
+    return 77;
 }
 #endif
 

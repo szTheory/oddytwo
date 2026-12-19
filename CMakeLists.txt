@@ -331,7 +331,7 @@ if(BUILD_TESTING)
     add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
   endforeach()
-  set_tests_properties(guest_fire_tune PROPERTIES TIMEOUT 30)
+  set_tests_properties(guest_fire_tune PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
 
   foreach(case_name IN ITEMS
       api_null_refusal
