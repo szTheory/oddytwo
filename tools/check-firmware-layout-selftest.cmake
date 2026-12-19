@@ -207,4 +207,19 @@ assemble_firmware_case(firmware_wrong_retr "${_firmware_wrong_retr_source}")
 run_case(firmware_wrong_retr fail "no RETR in the sound parser"
   "${WORK_DIR}/firmware_wrong_retr/firmware_wrong_retr.bin")
 
+# The 24-shift guard must reject every plausible bit-2 immediate, not only the
+# current literals. Plant 23 14 and require the broadened MOV path to name it.
+string(REPLACE "\torg\t3EAh" "\torg\t390h\n\tdb\t23h,14h\n\torg\t3EAh"
+  _firmware_wrong_mov_shift_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_wrong_mov_shift "${_firmware_wrong_mov_shift_source}")
+run_case(firmware_wrong_mov_shift fail "no MOV A 24-shift enable"
+  "${WORK_DIR}/firmware_wrong_mov_shift/firmware_wrong_mov_shift.bin")
+
+# The ORL A form is checked independently. Plant 43 1C at a spare offset.
+string(REPLACE "\torg\t3EAh" "\torg\t390h\n\tdb\t43h,1Ch\n\torg\t3EAh"
+  _firmware_wrong_orl_shift_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_wrong_orl_shift "${_firmware_wrong_orl_shift_source}")
+run_case(firmware_wrong_orl_shift fail "no ORL A 24-shift enable"
+  "${WORK_DIR}/firmware_wrong_orl_shift/firmware_wrong_orl_shift.bin")
+
 message(STATUS "firmware layout checker self-test passed")

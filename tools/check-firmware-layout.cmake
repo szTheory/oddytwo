@@ -298,12 +298,14 @@ if(_has_firmware)
   firmware_expect_single_at("b8a280b83da0" 0x217 "A2 snapshot read/store sequence")
   firmware_expect_occurrences("d32e" 1 "exact 2Eh selector admission")
   firmware_expect_occurrences("940a" 1 "one 040Ah guest-vector call")
-  # A0h bit 2 enables the 24-shift service, so reject every plausible MOV A and
-  # ORL A encoding that sets it, not only the current source style.
-  firmware_expect_occurrences("2304|230c|230d|232c" 0 "no MOV A 24-shift enable")
+  # A0h bit 2 enables the 24-shift service. The firmware's A0h control writes
+  # leave bit 1 (position-follow) clear, so every plausible 24-shift enable is
+  # a MOV A or ORL A immediate with bit 2 set and bit 1 clear. Match every
+  # such low nibble (4, 5, C or D), not only the current source literals.
+  firmware_expect_occurrences("23[0-9a-f][45cd]" 0 "no MOV A 24-shift enable")
   firmware_expect_at_least("2308" 1 "A0h control write")
   firmware_expect_at_least("2328" 1 "A0h control write")
-  firmware_expect_occurrences("4304|430c" 0 "no ORL A 24-shift enable")
+  firmware_expect_occurrences("43[0-9a-f][45cd]" 0 "no ORL A 24-shift enable")
   # Phase 15 tone writes: the parser loads the A7h base once and writes AA=0 on
   # both the silence and the stop path. The 24-shift service stays disabled.
   firmware_expect_occurrences("b8a7" 1 "tone-loop A7h base")
