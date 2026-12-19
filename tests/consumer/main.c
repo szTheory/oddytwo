@@ -2487,6 +2487,10 @@ static int collision_drain(collision_run_state *state,
                            int expect_silence)
 {
     *drained_output = 0;
+    if (state->expected_value == NULL && expect_silence == 0) {
+        return collision_failure(
+            "audio drain has no value oracle and no silence requirement");
+    }
     size_t pixel_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
     oddytwo_video_frame_info info;
     oddytwo_status video_status = oddytwo_machine_copy_video(
