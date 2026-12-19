@@ -1054,6 +1054,19 @@ function(oddytwo_run_installed_consumer)
     if(NOT control_accepted)
       oddytwo_fail("disabled Collision snapshot did not produce the expected collision failure: ${control_reason}; output=${control_output}${control_error}")
     endif()
+    set(expected_record "consumer_collision_control_rejected: wrong-selector; cause=selector-rejected")
+    oddytwo_run_sandbox("${_oddytwo_policy}" "collision_control_wrong_selector"
+      control_output control_error control_result
+      "${consumer_executable}" --collision
+      "${_oddytwo_detached_collision_firmware}"
+      "${_oddytwo_detached_collision_cartridge}"
+      "${_oddytwo_detached_collision_glyphs}"
+      --collision-control=wrong-selector)
+    oddytwo_classify_control("${control_result}" "${control_output}"
+      "${control_error}" "${expected_record}" control_accepted control_reason)
+    if(NOT control_accepted)
+      oddytwo_fail("wrong Collision selector did not produce the expected rejection: ${control_reason}; output=${control_output}${control_error}")
+    endif()
   endif()
   foreach(marker IN LISTS _oddytwo_required_consumer_markers)
     string(REPLACE ": PASS" "" marker_name "${marker}")
@@ -1233,6 +1246,7 @@ function(oddytwo_run_installed_consumer)
     string(JSON collision_evidence SET "${collision_evidence}" test_case "\"installed_consumer_collision\"")
     string(JSON collision_evidence SET "${collision_evidence}" result "\"passed\"")
     string(JSON collision_evidence SET "${collision_evidence}" disabled_snapshot "\"collision-snapshot\"")
+    string(JSON collision_evidence SET "${collision_evidence}" wrong_selector "\"selector-rejected\"")
     string(JSON collision_evidence SET "${collision_evidence}" installed_library_sha256 "\"${original_digest}\"")
     string(JSON collision_evidence SET "${collision_evidence}" assets "${collision_assets}")
     file(WRITE "${collision_report}" "${collision_evidence}\n")

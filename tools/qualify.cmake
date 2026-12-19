@@ -267,7 +267,7 @@ endfunction()
 function(qualify_validate_collision_fixture report_json artifact_root installed_digest)
   qualify_json_get(collision "${report_json}" collision_fixture)
   foreach(field IN ITEMS profile_id board_id firmware_route_id cartridge_route_id
-      character_route_id test_case result disabled_snapshot installed_library_sha256)
+      character_route_id test_case result disabled_snapshot wrong_selector installed_library_sha256)
     qualify_json_get(${field} "${collision}" "${field}")
   endforeach()
   if(NOT profile_id STREQUAL "synthetic_ntsc_8244_frame_irq" OR
@@ -281,6 +281,9 @@ function(qualify_validate_collision_fixture report_json artifact_root installed_
   endif()
   if(NOT disabled_snapshot STREQUAL "collision-snapshot")
     qualify_fail("Collision control cause differs from the required snapshot failure")
+  endif()
+  if(NOT wrong_selector STREQUAL "selector-rejected")
+    qualify_fail("Collision selector control cause differs")
   endif()
   foreach(asset IN ITEMS cartridge firmware glyphs)
     if(asset STREQUAL "cartridge")
@@ -845,7 +848,8 @@ function(qualify_report_control_names output)
     wrong_fixture_extent fixture_bytes_tampered wrong_character_control
     missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
     missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control
-    missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control)
+    missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control
+    wrong_collision_selector)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -947,6 +951,9 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_collision_control")
       string(JSON mutated SET "${mutated}" collision_fixture disabled_snapshot "\"unexpected-pass\"")
       set(expected_text "Collision control cause differs")
+    elseif(control STREQUAL "wrong_collision_selector")
+      string(JSON mutated SET "${mutated}" collision_fixture wrong_selector "\"unexpected-pass\"")
+      set(expected_text "Collision selector control cause differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")

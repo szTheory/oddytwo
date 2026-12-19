@@ -106,7 +106,7 @@ function(qualify_project_node output json path)
       set(allowed extent_bytes sha256)
     elseif(path STREQUAL "root.collision_fixture")
       set(allowed profile_id board_id firmware_route_id cartridge_route_id character_route_id
-        test_case result disabled_snapshot installed_library_sha256 assets)
+        test_case result disabled_snapshot wrong_selector installed_library_sha256 assets)
     elseif(path STREQUAL "root.collision_fixture.assets")
       set(allowed cartridge firmware glyphs)
     elseif(path MATCHES "^root[.]collision_fixture[.]assets[.](firmware|cartridge|glyphs)$")
