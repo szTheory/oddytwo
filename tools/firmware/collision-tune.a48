@@ -1,0 +1,18 @@
+; OddyTwo original Collision tune, authored 2026-12-19 by OddyTwo.
+; Apache-2.0. This record is original project data; it is not derived from the
+; BIOS, any disassembly, any recording or any commercial melody.
+;
+; Tone words are periodic bit patterns chosen for exact shift-period ratios.
+; A7=high, A8=middle, A9=low; AA bit 7 enables output, bits 0-3 set the volume,
+; and bit 6 (loop) is never set. Sustained notes use explicit repeated events.
+; The command byte is bit 7 for a tone, bit 5 for silence, neither for stop;
+; a tone's duration is the low seven bits and a silence's is the low five.
+sound_tune_table:
+	db	082h, 000h, 000h, 001h, 08Fh	; E1 0x000001 period 24, volume 15
+	db	083h, 000h, 010h, 001h, 08Ah	; E2 0x001001 period 12, volume 10
+	db	082h, 001h, 001h, 001h, 08Fh	; E3 0x010101 period 8,  volume 15
+	db	082h, 004h, 010h, 041h, 08Ah	; E4 0x041041 period 6,  volume 10
+	db	021h				; one-frame silence
+	db	082h, 011h, 011h, 011h, 08Fh	; E5 0x111111 period 4,  volume 15
+	db	083h, 024h, 092h, 049h, 08Ah	; E6 0x249249 period 3,  volume 10
+	db	000h				; stop and clear the active flag

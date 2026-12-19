@@ -156,6 +156,24 @@ function(firmware_expect_single_at pattern offset label)
   endif()
 endfunction()
 
+# Count a byte pattern inside an inclusive byte range. Byte offsets become
+# character offsets because _firmware_hex is lowercase hexadecimal, and the
+# slice is end - start + 1 whole bytes so a match cannot straddle the range.
+function(firmware_expect_occurrences_in_range start end pattern expected label)
+  math(EXPR _range_character_offset "${start} * 2")
+  math(EXPR _range_byte_count "${end} - ${start} + 1")
+  math(EXPR _range_character_count "${_range_byte_count} * 2")
+  string(SUBSTRING "${_firmware_hex}" ${_range_character_offset} ${_range_character_count} _range_hex)
+  string(REGEX MATCHALL "${pattern}" _hits "${_range_hex}")
+  list(LENGTH _hits _count)
+  if(NOT _count EQUAL expected)
+    firmware_format_hex("${start}" _start_hex)
+    firmware_format_hex("${end}" _end_hex)
+    message(FATAL_ERROR
+      "firmware layout: ${label}: expected ${expected} occurrence(s) of ${pattern} in ${_start_hex}..${_end_hex}, observed ${_count}")
+  endif()
+endfunction()
+
 # Parse the listing once: emitted-byte ranges before the symbol table, then the
 # symbol table entries. A source or wrapped continuation line is
 # `[NN/]ADDR : bytes`; the byte field ends at a tab (source text) or the line
@@ -259,8 +277,8 @@ if(_has_firmware)
   firmware_expect_byte(0x3EB "a4" "printchar entry operand")
 
   firmware_require_symbol(SOUND_PLAYSOUND_BODY 0 0xFF _playsound_body)
-  firmware_require_symbol(SOUND_IRQ_BODY 0 0xFF _sound_irq_body)
-  firmware_require_symbol(SOUND_TUNE_TABLE 0 0xFF _sound_tune_table)
+  firmware_require_symbol(SOUND_IRQ_BODY 0x97 0xE0 _sound_irq_body)
+  firmware_require_symbol(SOUND_TUNE_TABLE 0x77 0x96 _sound_tune_table)
   firmware_require_symbol(COLLISION_PRINTCHAR_BODY 0x1A4 0x1FF _printchar_body)
   math(EXPR _playsound_low "${_playsound_body} & 0xFF")
   math(EXPR _sound_irq_low "${_sound_irq_body} & 0xFF")
@@ -286,12 +304,16 @@ if(_has_firmware)
   firmware_expect_at_least("2308" 1 "A0h control write")
   firmware_expect_at_least("2328" 1 "A0h control write")
   firmware_expect_occurrences("4304|430c" 0 "no ORL A 24-shift enable")
-  # A tone write to A7h/A8h/A9h can be encoded through any bank-zero register,
-  # so match MOV Rn,#imm for R0-R7 rather than only the current R1 style.
-  firmware_expect_occurrences("b[89a-f]a7" 0 "no A7h tone write in Phase 14")
-  firmware_expect_occurrences("b[89a-f]a8" 0 "no A8h tone write in Phase 14")
-  firmware_expect_occurrences("b[89a-f]a9" 0 "no A9h tone write in Phase 14")
-  firmware_expect_occurrences("b[89a-f]aa" 1 "one AA stop write")
+  # Phase 15 tone writes: the parser loads the A7h base once and writes AA=0 on
+  # both the silence and the stop path. The 24-shift service stays disabled.
+  firmware_expect_occurrences("b8a7" 1 "tone-loop A7h base")
+  firmware_expect_occurrences("b8aa" 2 "silence and stop AA=0 writes")
+  # The authored record ends in its stop terminator at its last byte, and the
+  # parser's last byte is the RET. The parser range may contain no RETR, so the
+  # frame IRQ keeps the only RETR.
+  firmware_expect_byte(0x96 "00" "tune record terminator")
+  firmware_expect_byte(0xE0 "83" "sound parser RET")
+  firmware_expect_occurrences_in_range(0x97 0xE0 "93" 0 "no RETR in the sound parser")
 
   # The ten IRAM equ values, selected by exact name, must be pairwise distinct
   # and inside the locked 024h-02Fh map.
@@ -339,6 +361,8 @@ if(_has_firmware)
       "firmware_max_address=${_maximum_address_hex}\n"
       "firmware_entry_playsound=0x1a2\n"
       "firmware_entry_soundirq=0x44\n"
+      "firmware_sound_tune_table=0x77\n"
+      "firmware_sound_parser=0x97\n"
       "firmware_sound_check=${_sound_check_hex}\n")
   endif()
 endif()

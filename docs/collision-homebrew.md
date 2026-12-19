@@ -20,8 +20,9 @@ is excluded from release archives.
 | Shared `g7000.h` include | 9,263 bytes | `4fb1e7c65f833386bd0d580f11f8de5b1de8e25cff5ebdaa68cc4b6fea28176d` |
 | GPL text `COPYING` | 17,984 bytes | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
 | Rebuilt cartridge | 2,048 bytes | `dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af` |
-| Collision replacement firmware | 1,024 bytes | `6de5b4cbc858edfd90436b35cedd8afdcb1dcb72526f7ddad80ef835a790d087` |
+| Collision replacement firmware | 1,024 bytes | `8c958f6d4350943de03424aa2262a70a366ddf092d205c720d41821cc37a9980` |
 | Authored glyph table | 512 bytes | `ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6` |
+| Original tune source | 1,104 bytes | `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32` |
 
 ## Rebuild the local images
 

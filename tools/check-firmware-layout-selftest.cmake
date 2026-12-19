@@ -151,7 +151,10 @@ run_case(empty fail "no emitted-byte ranges")
 # so a regression that turns that section into a no-op cannot pass this test.
 string(CONCAT _firmware_case_source
   "\tcpu\t8048\n"
-  "\torg\t044h\n\tdb\t04h,48h\n"
+  "\torg\t044h\n\tdb\t04h,97h\n"
+  "\torg\t096h\n\tdb\t00h\n"
+  "\torg\t0E0h\n\tdb\t83h\n"
+  "\torg\t0F0h\n\tdb\t0B8h,0A7h,0B8h,0AAh,0B8h,0AAh\n"
   "\torg\t1A2h\n\tdb\t04h,46h\n"
   "\torg\t20Bh\n\tdb\t0B8h,0A1h,80h\n"
   "\torg\t217h\n\tdb\t0B8h,0A2h,80h,0B8h,3Dh,0A0h\n"
@@ -169,8 +172,8 @@ string(CONCAT _firmware_case_source
   "SOUND_SELECTOR\tequ\t02Ch\n"
   "SOUND_SAVED_A\tequ\t02Dh\n"
   "SOUND_PLAYSOUND_BODY\tequ\t046h\n"
-  "SOUND_IRQ_BODY\tequ\t048h\n"
-  "SOUND_TUNE_TABLE\tequ\t04Ah\n"
+  "SOUND_IRQ_BODY\tequ\t097h\n"
+  "SOUND_TUNE_TABLE\tequ\t077h\n"
   "COLLISION_PRINTCHAR_BODY\tequ\t01A4h\n"
   "FRAME_IRQ_SOUND_CHECK\tequ\t0300h\n"
   "COLLISION_SNAPSHOT_STORE\tequ\t0217h\n"
@@ -185,5 +188,22 @@ string(REPLACE "\tdb\t04h,46h" "\tdb\t04h,47h"
 assemble_firmware_case(firmware_wrong_entry "${_firmware_wrong_source}")
 run_case(firmware_wrong_entry fail "playsound entry operand"
   "${WORK_DIR}/firmware_wrong_entry/firmware_wrong_entry.bin")
+
+# The record terminator at 0x96 must be 00h. Change only that byte and require
+# the Phase 15 terminator check to reject it.
+string(REPLACE "\tdb\t00h\n" "\tdb\t01h\n"
+  _firmware_wrong_terminator_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_wrong_terminator "${_firmware_wrong_terminator_source}")
+run_case(firmware_wrong_terminator fail "tune record terminator"
+  "${WORK_DIR}/firmware_wrong_terminator/firmware_wrong_terminator.bin")
+
+# The parser range 0x97-0xE0 may contain no RETR. Emit 93h at 0x97 and require
+# the range-scoped check to reject it.
+string(REPLACE "\torg\t096h\n\tdb\t00h\n"
+  "\torg\t096h\n\tdb\t00h\n\torg\t097h\n\tdb\t93h\n"
+  _firmware_wrong_retr_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_wrong_retr "${_firmware_wrong_retr_source}")
+run_case(firmware_wrong_retr fail "no RETR in the sound parser"
+  "${WORK_DIR}/firmware_wrong_retr/firmware_wrong_retr.bin")
 
 message(STATUS "firmware layout checker self-test passed")

@@ -67,7 +67,7 @@ sound_playsound_body:
 	XRL	A,#tune_explode		; admit only the exact documented selector
 	JNZ	sound_playsound_done
 	MOV	R0,#sound_step
-	CLR	A
+	MOV	A,#sound_tune_table & 0ffh
 	MOV	@R0,A
 	INC	R0
 	MOV	A,#1
@@ -87,23 +87,76 @@ sound_playsound_done:
 	EN	I
 	RET
 
-; The frame countdown calls this stub through the guest's 040Ah vector. Phase
-; 14 records the dispatch and reloads the fixed cadence; Phase 15 adds the
-; parser and tone writes. It must not clear the active flag or read A1h.
+; The authored record occupies the reserved page-0 tune-table home at 0077h.
+; It is spliced in here so the default joystick image, assembled without
+; COLLISION_DEMO, never sees the include.
+	org	0077h
+	include	"collision-tune.a48"
+
+; The frame countdown calls this parser through the guest's 040Ah vector. It
+; parses exactly one command per call, writes the tone registers only after
+; selecting VDC-only P1, advances the stream pointer monotonically and returns
+; with RET. It must not clear the active flag, read A1h, or emit SEL/DIS/EN;
+; the stop command clears 03Fh bit 6 and the frame IRQ keeps the only RETR.
+	org	0097h
 sound_irq_body:
 	MOV	R0,#sound_dispatch_count
 	MOV	A,@R0
 	INC	A
 	MOV	@R0,A
+	MOV	R0,#sound_step
+	MOV	A,@R0
+	MOV	R1,A
+	MOVP	A,@A
+	MOV	R2,A
+	JB7	sound_tone
+	JB5	sound_silence
+	JMP	sound_stop
+sound_tone:
+	MOV	A,R2
+	ANL	A,#07Fh
 	MOV	R0,#sound_remaining
-	MOV	A,#3
+	MOV	@R0,A
+	INC	R1
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0A7h
+	MOV	R4,#4
+sound_tone_loop:
+	MOV	A,R1
+	MOVP	A,@A
+	MOVX	@R0,A
+	INC	R0
+	INC	R1
+	DJNZ	R4,sound_tone_loop
+	JMP	sound_store_pointer
+sound_silence:
+	MOV	A,R2
+	ANL	A,#01Fh
+	MOV	R0,#sound_remaining
+	MOV	@R0,A
+	INC	R1
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0AAh
+	CLR	A
+	MOVX	@R0,A
+	JMP	sound_store_pointer
+sound_stop:
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0AAh
+	CLR	A
+	MOVX	@R0,A
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	ANL	A,#0BFh
+	MOV	@R0,A
+sound_store_pointer:
+	MOV	R0,#sound_step
+	MOV	A,R1
 	MOV	@R0,A
 	RET
-
-; One-byte tune-table home in page 0 so MOVP never crosses a page. The
-; authored score lands here in Phase 15.
-sound_tune_table:
-	db	0
 	ENDIF
 
 ; Direct graphics access for Collision leaves the grid enabled while blanking foreground.
