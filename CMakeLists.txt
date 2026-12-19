@@ -419,7 +419,9 @@ if(BUILD_TESTING)
     "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
     ${installed_consumer_collision_args}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
-  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
+  # The sanitized wrapper rebuilds the expanded Collision consumer before it runs;
+  # 30s sat within ~0.2s of the observed ceiling, so leave headroom instead of flaking.
+  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 120)
 endif()
 
 if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
