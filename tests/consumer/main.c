@@ -2214,7 +2214,8 @@ typedef struct collision_frame_output {
 
 enum {
     COLLISION_CONTROL_NONE,
-    COLLISION_CONTROL_DISABLED_SNAPSHOT
+    COLLISION_CONTROL_DISABLED_SNAPSHOT,
+    COLLISION_CONTROL_WRONG_SELECTOR
 };
 
 static uint64_t collision_frame_tick(uint64_t frame)
@@ -2676,8 +2677,12 @@ static int collision_run_fire_route(const uint8_t *firmware,
                 "Fire route changed the raster, guest position, or snapshot");
         }
         if (rejected != 0) {
+            /* The rejected selector must leave the active flag, the selector,
+             * the dispatch marker and the countdown at their initial values at
+             * frame four and at the derived frames F, F+3 and F+6; checking
+             * every frame is a superset of those pinned checkpoints. */
             if ((fire_ram[0x3Fu] & 0x40u) != 0u || fire_ram[0x2Cu] != 0u ||
-                fire_ram[0x2Bu] != 0u) {
+                fire_ram[0x2Bu] != 0u || fire_ram[0x25u] != 0u) {
                 oddytwo_machine_destroy(fire.machine);
                 oddytwo_machine_destroy(quiet.machine);
                 return collision_failure("rejected selector changed the sound state");
@@ -2759,14 +2764,17 @@ static int collision_run_fire_route(const uint8_t *firmware,
 static int run_installed_collision(int argc, char **argv)
 {
     if (argc != 5 && argc != 6) {
-        return collision_failure("expected --collision firmware, cartridge, glyphs, and optional disabled-snapshot control");
+        return collision_failure("expected --collision firmware, cartridge, glyphs, and one optional control");
     }
-    int disabled_snapshot = 0;
+    int control = COLLISION_CONTROL_NONE;
     if (argc == 6) {
-        if (strcmp(argv[5], "--collision-control=disabled-snapshot") != 0) {
+        if (strcmp(argv[5], "--collision-control=disabled-snapshot") == 0) {
+            control = COLLISION_CONTROL_DISABLED_SNAPSHOT;
+        } else if (strcmp(argv[5], "--collision-control=wrong-selector") == 0) {
+            control = COLLISION_CONTROL_WRONG_SELECTOR;
+        } else {
             return collision_failure("unknown Collision control");
         }
-        disabled_snapshot = 1;
     }
     uint8_t firmware[ODDYTWO_SHIM_BYTES];
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
@@ -2779,6 +2787,21 @@ static int run_installed_collision(int argc, char **argv)
     }
     if (!read_exact_file(argv[4], glyphs, sizeof(glyphs))) {
         return collision_failure("glyph input is missing, truncated, or oversized");
+    }
+
+    /* The guest's playsound call loads the tune selector through the 23h
+     * opcode at 0x7F and its 2Eh operand at 0x80. Patch only that operand and
+     * fail closed unless the assembled preimage is exactly 2Eh. */
+    uint8_t cartridge_copy[ODDYTWO_CARTRIDGE_BYTES];
+    const uint8_t *route_cartridge = cartridge;
+    if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
+        memcpy(cartridge_copy, cartridge, sizeof(cartridge_copy));
+        if (cartridge_copy[0x80u] != 0x2Eu) {
+            return collision_failure(
+                "wrong-selector control cartridge preimage at 0x80 differs from the assembled selector operand 2Eh");
+        }
+        cartridge_copy[0x80u] = 0x28u;
+        route_cartridge = cartridge_copy;
     }
 
     static const collision_input_change horizontal_changes[] = {
@@ -2857,9 +2880,12 @@ static int run_installed_collision(int argc, char **argv)
         ship_keyframes, sizeof(ship_keyframes) / sizeof(ship_keyframes[0]), 92u
     };
     int control_reached = 0;
-    if (disabled_snapshot != 0) {
+    if (control == COLLISION_CONTROL_DISABLED_SNAPSHOT) {
         if (!collision_run_route(firmware, cartridge, glyphs, &horizontal_route,
                                  1, &control_reached)) return 1;
+    } else if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
+        if (!collision_run_fire_route(firmware, route_cartridge, glyphs, 1,
+                                      &control_reached)) return 1;
     } else {
         const collision_route_case *routes[] = {
             &horizontal_route, &triangle_route, &vertical_route, &ship_route
@@ -2871,9 +2897,15 @@ static int run_installed_collision(int argc, char **argv)
         if (!collision_run_fire_route(firmware, cartridge, glyphs, 0,
                                       &control_reached)) return 1;
     }
-    if (disabled_snapshot != 0) {
+    if (control == COLLISION_CONTROL_DISABLED_SNAPSHOT) {
         if (control_reached == 0) return collision_failure("disabled snapshot control was not classified");
         fputs("consumer_collision_control_rejected: disabled-snapshot; cause=collision-snapshot\n",
+              stderr);
+        return 1;
+    }
+    if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
+        if (control_reached == 0) return collision_failure("wrong-selector control was not classified");
+        fputs("consumer_collision_control_rejected: wrong-selector; cause=selector-rejected\n",
               stderr);
         return 1;
     }
