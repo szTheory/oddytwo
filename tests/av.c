@@ -1559,11 +1559,218 @@ static int case_guest_sound_service_irq(void)
     return 0;
 }
 
+#ifdef ODDYTWO_COLLISION_FIRMWARE_PATH
+static int read_collision_firmware(const char *case_name,
+                                   uint8_t out_firmware[ODDYTWO_SHIM_BYTES])
+{
+    FILE *file = fopen(ODDYTWO_COLLISION_FIRMWARE_PATH, "rb");
+    if (file == NULL) {
+        fprintf(stderr, "%s: firmware_open_failed path=%s\n", case_name,
+                ODDYTWO_COLLISION_FIRMWARE_PATH);
+        return 0;
+    }
+    uint8_t bytes[ODDYTWO_SHIM_BYTES + 1u];
+    size_t count = fread(bytes, 1u, sizeof(bytes), file);
+    int extra = fgetc(file);
+    fclose(file);
+    if (count != ODDYTWO_SHIM_BYTES || extra != EOF) {
+        fprintf(stderr, "%s: firmware_extent_mismatch expected=%u observed=%zu\n",
+                case_name, (unsigned)ODDYTWO_SHIM_BYTES, count);
+        return 0;
+    }
+    memcpy(out_firmware, bytes, ODDYTWO_SHIM_BYTES);
+    return 1;
+}
+
+static int create_collision_firmware_machine(
+    const uint8_t *firmware, const uint8_t *cartridge, oddytwo_machine **out_machine)
+{
+    oddytwo_machine_config config;
+    memset(&config, 0, sizeof(config));
+    config.profile_id = ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ;
+    config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE;
+    config.cartridge_route_id = ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    config.shim.data = firmware;
+    config.shim.size = ODDYTWO_SHIM_BYTES;
+    config.cartridge.data = cartridge;
+    config.cartridge.size = ODDYTWO_CARTRIDGE_BYTES;
+    static const uint8_t shim_label[] = "collision tune firmware";
+    static const uint8_t cartridge_label[] = "collision tune cartridge";
+    config.shim_label = shim_label;
+    config.shim_label_size = sizeof(shim_label) - 1u;
+    config.cartridge_label = cartridge_label;
+    config.cartridge_label_size = sizeof(cartridge_label) - 1u;
+
+    static const uint8_t character_table[ODDYTWO_CHARACTER_BYTES] = {0};
+    oddytwo_character_descriptor characters;
+    memset(&characters, 0, sizeof(characters));
+    characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    characters.table.data = character_table;
+    characters.table.size = ODDYTWO_CHARACTER_BYTES;
+    return oddytwo_machine_create_with_characters(&config, &characters, out_machine) ==
+               ODDYTWO_STATUS_OK &&
+           *out_machine != NULL;
+}
+
+static void build_fire_tune_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
+    /* Reset targets the firmware selectgame entry 02C3h; 02CAh is the clear body. */
+    static const uint8_t vectors[13] = {
+        0x44u, 0xC3u, 0x04u, 0x09u, 0x84u, 0x0Cu, 0x04u, 0x1Au,
+        0x84u, 0x0Du, 0x04u, 0x44u, 0x93u
+    };
+    memcpy(cartridge, vectors, sizeof(vectors));
+    static const uint8_t program[6] = {
+        0x23u, 0x2Eu, 0x34u, 0xA2u, 0x84u, 0x0Du
+    };
+    memcpy(&cartridge[13u], program, sizeof(program));
+}
+
+static int case_guest_fire_tune(void)
+{
+    /* Service-level seam: one synthetic Fire-equivalent call exercises the real
+     * firmware. The unchanged Collision contiguous sample sequence is Phase 16. */
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 1;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_fire_tune_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_collision_firmware_machine(firmware, cartridge, &machine),
+                "collision tune machine must create")) {
+        return 1;
+    }
+
+    int valid = 1;
+    oddytwo_run_result run;
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info frame;
+    /* The tune target spans two completed frames; drain each frame slot so the
+     * bounded output stores never report pressure before tick 17836. */
+    static const uint64_t frame_ticks[2] = {5984u, 11967u};
+    uint64_t current = 0u;
+    for (size_t index = 0u; index < 2u && valid; ++index) {
+        uint64_t budget = frame_ticks[index] - current;
+        if (oddytwo_machine_run_until(machine, frame_ticks[index], budget, &run) !=
+                ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            run.guest_ticks != budget) {
+            fprintf(stderr,
+                    "%s: run_status=%u stop=%u ticks=%llu budget=%llu trap_pc=%04X trap_opcode=%02X\n",
+                    case_name, (unsigned)run.status, (unsigned)run.stop_reason,
+                    (unsigned long long)run.guest_ticks, (unsigned long long)budget,
+                    (unsigned)run.trap_pc, (unsigned)run.trap_opcode);
+            valid = 0;
+            break;
+        }
+        current = frame_ticks[index];
+        size_t capacity = sizeof(pixels);
+        memset(&frame, 0, sizeof(frame));
+        if (oddytwo_machine_copy_video(machine, pixels, &capacity, &frame) !=
+                ODDYTWO_STATUS_OK ||
+            capacity != sizeof(pixels)) {
+            fprintf(stderr, "%s: completed_frame_drain_failed capacity=%zu\n",
+                    case_name, capacity);
+            valid = 0;
+        }
+    }
+    if (valid) {
+        uint64_t budget = 17836u - current;
+        if (oddytwo_machine_run_until(machine, 17836u, budget, &run) !=
+                ODDYTWO_STATUS_OK ||
+            run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
+            run.guest_ticks != budget) {
+            fprintf(stderr,
+                    "%s: run_status=%u stop=%u ticks=%llu budget=%llu trap_pc=%04X trap_opcode=%02X\n",
+                    case_name, (unsigned)run.status, (unsigned)run.stop_reason,
+                    (unsigned long long)run.guest_ticks, (unsigned long long)budget,
+                    (unsigned)run.trap_pc, (unsigned)run.trap_opcode);
+            valid = 0;
+        }
+    }
+
+    oddytwo_audio_sample samples[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t count = 0u;
+    if (!expect(case_name,
+                oddytwo_machine_read_audio(machine, samples, ODDYTWO_AUDIO_QUEUE_CAPACITY, &count) ==
+                        ODDYTWO_STATUS_OK &&
+                    count == 196u,
+                "first dispatch must publish exactly 196 samples")) {
+        valid = 0;
+    }
+    if (valid) {
+        for (size_t index = 0u; index < count; ++index) {
+            uint64_t sequence = (uint64_t)index + 1u;
+            if (samples[index].sequence != sequence ||
+                samples[index].guest_tick != sequence * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS) {
+                fprintf(stderr,
+                        "%s: sample_schedule_mismatch index=%zu sequence=%llu tick=%llu\n",
+                        case_name, index, (unsigned long long)samples[index].sequence,
+                        (unsigned long long)samples[index].guest_tick);
+                valid = 0;
+            }
+        }
+        for (size_t sequence = 1u; sequence <= 63u; ++sequence) {
+            if (samples[sequence - 1u].value != 0) {
+                fprintf(stderr, "%s: pretune_sample_mismatch sequence=%zu value=%d\n",
+                        case_name, sequence, (int)samples[sequence - 1u].value);
+                valid = 0;
+            }
+        }
+        for (size_t sequence = 64u; sequence <= 67u; ++sequence) {
+            if (samples[sequence - 1u].value != 32767) {
+                fprintf(stderr, "%s: first_note_mismatch sequence=%zu value=%d expected=32767\n",
+                        case_name, sequence, (int)samples[sequence - 1u].value);
+                valid = 0;
+            }
+        }
+        for (size_t sequence = 68u; sequence <= 71u; ++sequence) {
+            if (samples[sequence - 1u].value != 0) {
+                fprintf(stderr, "%s: first_gap_mismatch sequence=%zu value=%d expected=0\n",
+                        case_name, sequence, (int)samples[sequence - 1u].value);
+                valid = 0;
+            }
+        }
+        if (samples[159u].value != 32767) {
+            fprintf(stderr, "%s: sequence_160_mismatch value=%d expected=32767\n",
+                    case_name, (int)samples[159u].value);
+            valid = 0;
+        }
+        if (samples[195u].value != 21844) {
+            fprintf(stderr, "%s: sequence_196_mismatch value=%d expected=21844\n",
+                    case_name, (int)samples[195u].value);
+            valid = 0;
+        }
+    }
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (!expect(case_name,
+                oddytwo_machine_read_ram(machine, ram, &ram_capacity) == ODDYTWO_STATUS_OK &&
+                    ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) != 0u,
+                "03Fh bit 6 must be set after the first dispatch")) {
+        valid = 0;
+    }
+    oddytwo_machine_destroy(machine);
+    return valid ? 0 : 1;
+}
+#else
+static int case_guest_fire_tune(void)
+{
+    printf("guest_fire_tune: SKIP no collision firmware path\n");
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
     static const char *const cases[] = {
         "guest_av_tracer", "guest_raster_grid", "guest_raster_status",
-        "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq"
+        "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq",
+        "guest_fire_tune"
     };
     if (argc == 2 && strcmp(argv[1], "--list-cases") == 0) {
         for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
@@ -1581,6 +1788,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "unknown A/V control: %s\n", argv[2]);
         return 2;
     }
+    if (argc == 3 && strcmp(argv[1], "guest_fire_tune") == 0) {
+        if (strcmp(argv[2], "qualified") == 0) {
+            return case_guest_fire_tune();
+        }
+        fprintf(stderr, "unknown guest_fire_tune sub-run: %s\n", argv[2]);
+        return 2;
+    }
     if (argc != 2) {
         fprintf(stderr, "usage: oddytwo_av_tests CASE|--list-cases [CONTROL]\n");
         return 2;
@@ -1591,6 +1805,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], cases[3]) == 0) return case_guest_vdc_collision();
     if (strcmp(argv[1], cases[4]) == 0) return case_guest_audio_pattern();
     if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
+    if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune();
     fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
     return 2;
 }
