@@ -12,14 +12,15 @@ then open it once to initialize its user directories.
 [Flathub RetroArch setup](https://github.com/flathub/org.libretro.RetroArch#installation)
 
 Download the libretro archive and its `.sha256` companion from the
-[v0.2.0-alpha.1 prerelease](https://github.com/szTheory/oddytwo/releases/tag/v0.2.0-alpha.1).
+[OddyTwo releases page](https://github.com/szTheory/oddytwo/releases).
 Run this block in Konsole from the download directory. Set `rom_root` to
 the ROM directory configured in ES-DE if it differs from `$HOME/ROMs`.
 
 ```sh
 (
 set -eu
-archive=oddytwo-v0.2.0-alpha.1-linux-x86_64-libretro.tar.gz
+archive=$(find . -maxdepth 1 -name 'oddytwo-*-linux-x86_64-libretro.tar.gz' -print -quit)
+[ -n "$archive" ] || { echo "Download the libretro archive first." >&2; exit 1; }
 sha256sum -c "$archive.sha256"
 
 install_root="$HOME/.local/share/oddytwo-preview"
@@ -51,7 +52,7 @@ install -m 0644 "$generated/docking-beacon.bin" "$rom_dir/Docking Beacon.od2p"
 The installed `.od2p` file has the original cartridge bytes. The core
 constructs the matching shim at load. The generated media policy and source
 provenance are documented in the
-[Docking Beacon recipe](https://github.com/szTheory/oddytwo/blob/v0.2.0-alpha.1/docs/docking-beacon.md).
+[Docking Beacon recipe](https://github.com/szTheory/oddytwo/blob/main/docs/docking-beacon.md).
 
 ## Launch directly in RetroArch
 

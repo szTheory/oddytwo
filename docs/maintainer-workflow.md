@@ -39,33 +39,109 @@ the pushed history. CI runs `tools/check-public-tree-selftest.sh` and
 `tools/check-character-fixture-selftest.cmake` so each guard is shown to reject
 planted failures, not just to pass.
 
-## CI and prereleases
+## CI and releases
 
-The full local gate is `cmake -P tools/qualify.cmake` on macOS. Pull requests
-run the Linux job only, because macOS runners are shared across the account and
-queue for minutes. The macOS job runs on a tag, on a weekly schedule and on
-manual dispatch, and the publish job depends on it, so a release cannot ship
-without it. A Linux-only pull-request pass is not evidence for macOS. Linux
-runs the portable CTest cases. The macOS installed-consumer test uses a Darwin
-source-read denial backend and is covered by the full gate. Neither job checks
-out private planning.
+The canonical local gate is `cmake -P tools/qualify.cmake` on macOS. Pull
+requests run the ordinary-lane configure, the portable CTest suite and the
+relocated native package smoke on Ubuntu (the `PR canonical gate` job), plus
+the portable CTest cases in the `Linux x86-64` job. The full qualifier's
+installed-consumer source-read denial test uses Darwin `sandbox-exec`, so the
+full route stays on macOS. macOS full qualification is a release gate, a
+weekly check and a manual dispatch, not a per-pull-request cost, because macOS
+runners are shared across the account and queue for minutes. A Linux-only pass
+is not evidence for macOS.
 
-Run the full local gate on the release commit before pushing a new version tag
-such as `v0.1.0-alpha.1`. GitHub Release version tags are independent of OpenGSD milestone labels.
-The Linux job builds the native target and libretro preview together. It tests
-the relocated native development kit and the exact libretro archive before
-upload. The archive check runs the extracted core and original guest generator
-under pinned Linux RetroArch and inspects decoded gameplay and audio.
+Every CI run finishes with the aggregate `ci-gate` job. It waits for the
+Linux, PR gate and macOS jobs, then fails unless each job that applies to the
+event succeeded. A skipped job is accepted only where the event makes it
+inapplicable: the PR gate is required on pull requests, and macOS is required
+on tag, schedule and manual runs. `ci-gate` is the only required status check
+on `main`.
 
-The release job verifies the uploaded checksums before publishing both kits.
+### Conventional commits
+
+Release Please reads conventional commit messages on `main`:
+
+- `feat: ...` adds a feature.
+- `fix: ...` fixes a bug.
+- `feat!: ...`, or a `BREAKING CHANGE:` footer, marks a breaking change.
+- `docs:`, `test:`, `ci:`, `chore:` and `refactor:` are hidden from the
+  changelog but still reach `main`.
+
+Write the subject in the imperative mood and keep the type lowercase. Existing
+history is not retrofitted; the convention starts with the first
+release-automation commit.
+
+### Release flow
+
+1. A push to `main` runs `.github/workflows/release-please.yml`. Release
+   Please updates or opens the release pull request on
+   `release-please--branches--main`, bumping the version in `CMakeLists.txt`
+   and `src/libretro/core.c` and updating `CHANGELOG.md`.
+2. Pull-request CI runs on the release pull request and produces `ci-gate`.
+   `.github/workflows/release-pr-automerge.yml` merges the pull request only
+   after the latest `ci-gate` on the exact head SHA succeeded. It then
+   dispatches Release Please on `main` again.
+3. Release Please creates the `vX.Y.Z` tag and the GitHub Release. The release
+   body comes from `CHANGELOG.md`; no workflow hard-codes release prose.
+4. The published release triggers `.github/workflows/release.yml`. It checks
+   the tag against the source versions, builds and tests the native and
+   libretro targets, packages both kits, runs the archive smoke under pinned
+   Linux RetroArch, writes `SHA256SUMS`, attests build provenance, uploads the
+   assets with `gh release upload --clobber`, and finally re-downloads the
+   published assets to verify the checksums, the archive smoke and that the
+   bundled README is version-free.
+
+Tags are `v<major>.<minor>.<patch>`. A suffix of `-alpha.*`, `-beta.*` or
+`-rc.*` marks a prerelease; anything else is a stable release. Release Please
+is configured for pre-1.0 prereleases (`versioning: prerelease`,
+`prerelease-type: alpha.1`). To cut a stable release, include a
+`Release-As: X.Y.Z` footer in a commit; Release Please honors the exact
+version. Release Please marks 0.x releases as prereleases on GitHub even
+without a suffix; `release.yml` aligns the channel with the tag suffix after
+uploading.
+
+### Required secret
+
+`RELEASE_PLEASE_TOKEN` is required. Create a fine-grained personal access
+token with **Contents: read and write** and **Pull requests: read and write**
+for this repository, then add it as an Actions secret. Both
+`release-please.yml` and the release pull request depend on it. The workflows
+fail with an explicit error when it is absent. `GITHUB_TOKEN` is not a
+fallback: a release created with `GITHUB_TOKEN` does not trigger
+`release.yml`, and a release pull request opened with it does not start CI.
+
+### Branch protection
+
+`.github/rulesets/main.json` requires a pull request and the `ci-gate` status
+check on the default branch, blocks deletion and force-push, and allows squash
+merges only. Apply it once as a repository administrator:
+
+```sh
+gh api --method POST repos/szTheory/oddytwo/rulesets \
+  --input .github/rulesets/main.json
+```
+
+If a ruleset named `main` already exists, update it instead:
+
+```sh
+id=$(gh api repos/szTheory/oddytwo/rulesets --jq '.[] | select(.name == "main") | .id')
+gh api --method PUT "repos/szTheory/oddytwo/rulesets/$id" \
+  --input .github/rulesets/main.json
+```
+
+Run the full local gate before merging a release pull request. Release Please
+creates and pushes the version tag; GitHub Release version tags are independent
+of OpenGSD milestone labels.
+
+The release workflow verifies both kits before upload and re-downloads the
+published assets for a final checksum, archive-smoke and bundled-README check.
 The libretro kit includes the core, metadata, launcher files and local guest
 generator. Generated images and qualification logs stay outside both
-archives. Hosted macOS qualification gates publication rather than running
-beside it.
+archives. The tag CI also runs the macOS full qualification; the release pull
+request's `ci-gate` result is the publication gate.
 
-Cut a prerelease at each milestone close instead of accumulating qualified
-work. Change lands through a pull request; the tag run is the publication
-step, so the tag is pushed only after the release commit is on `main`.
-
-See the [Steam Deck preview setup](steam-deck.md) for the package contents
-and launch routes.
+Cut a release at each milestone close instead of accumulating qualified work.
+Change lands through a pull request; the release pull request and its
+`ci-gate` result are the publication gate. See the [Steam Deck preview
+setup](steam-deck.md) for the package contents and launch routes.
