@@ -3,9 +3,11 @@
 #
 # The staged directory is the last gate before tar. Generated images and media
 # must never ship, and the archive must carry exactly the eight expected
-# members, so a missing or extra file fails before an archive exists. An
-# otherwise valid stage with no generated image passes: the exclusion is a
-# rule, not a requirement that an image be present.
+# members, so a missing or extra entry fails before an archive exists. Only the
+# expected files and the `bin` and `cores` directories may appear; any other
+# entry, file or directory, fails closed. An otherwise valid stage with no
+# generated image passes: the exclusion is a rule, not a requirement that an
+# image be present.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -30,7 +32,7 @@ cores/oddytwo_libretro.so'
 
 actual=$(
     cd "$package"
-    find . -type f -print | sed 's|^\./||' | LC_ALL=C sort
+    find . -mindepth 1 -print | sed 's|^\./||' | LC_ALL=C sort
 )
 
 is_expected() {
@@ -58,12 +60,17 @@ for path in $expected; do
     fi
 done
 
-printf '%s\n' "$actual" | while IFS= read -r path; do
+while IFS= read -r path; do
+    case "$path" in
+        bin|cores) continue ;;
+    esac
     if ! is_expected "$path"; then
-        printf '%s\n' "unexpected package file: $path" >&2
+        printf '%s\n' "unexpected package entry: $path" >&2
         exit 1
     fi
-done
+done <<EOF
+$actual
+EOF
 
 if [ ! -x "$package/bin/generate-docking-beacon" ]; then
     printf '%s\n' 'package generator is not executable' >&2
