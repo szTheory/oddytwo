@@ -89,6 +89,7 @@ endif()
 if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
   list(APPEND _oddytwo_required_consumer_markers
     "consumer_collision_route: PASS"
+    "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
     "consumer_collision_control: no-fire outcome=silent"
     "consumer_collision_control: sound-disabled outcome=silent"
     "consumer_collision_control: wrong-tune outcome=first-difference-340"

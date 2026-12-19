@@ -834,6 +834,7 @@ function(oddytwo_run_installed_consumer)
     list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
     list(APPEND _oddytwo_required_consumer_markers
       "consumer_collision_fire_partition: PASS samples=1315"
+      "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
       "consumer_collision_control: no-fire outcome=silent"
       "consumer_collision_control: sound-disabled outcome=silent"
       "consumer_collision_control: wrong-tune outcome=first-difference-340"

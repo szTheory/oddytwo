@@ -2213,6 +2213,22 @@ typedef struct collision_fire_capture {
     size_t sample_count;
 } collision_fire_capture;
 
+/* The horizontal route's direction schedule and keyframes. The Fire route
+ * reuses them unchanged, so a Fire-frame run proves the same guest trajectory
+ * and collision snapshot as the quiet twin. */
+static const collision_input_change collision_horizontal_changes[] = {
+    {10u, ODDYTWO_JOYSTICK_DOWN}, {13u, 0u}
+};
+static const collision_keyframe collision_horizontal_keyframes[] = {
+    {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
+    {10u,42u, 51u, 0x00u, 0x00u, 42u, 50u},
+    {11u,42u, 50u, 0x20u, 0x00u, 42u, 49u},
+    {12u,42u, 49u, 0x20u, 0x20u, 42u, 50u},
+    {13u,42u, 50u, 0x20u, 0x20u, 42u, 51u},
+    {14u,42u, 51u, 0x00u, 0x20u, 42u, 52u},
+    {15u,42u, 52u, 0x00u, 0x00u, 42u, 52u}
+};
+
 typedef struct collision_fire_run {
     uint64_t sequence;
     uint32_t count;
@@ -2981,24 +2997,39 @@ static int collision_run_fire_route(const uint8_t *firmware,
         oddytwo_machine_destroy(quiet.machine);
         return collision_failure("Fire route machine creation failed");
     }
-    oddytwo_input_event fire_events[2];
-    oddytwo_input_event quiet_events[2];
+    /* The Fire route reuses the horizontal route's direction schedule on both
+     * machines. Only the Fire machine's first event adds Fire, so the guest
+     * still sees exactly one frame of Fire while following the same grid
+     * trajectory as the quiet twin. */
+    oddytwo_input_event fire_events[4];
+    oddytwo_input_event quiet_events[4];
     memset(fire_events, 0, sizeof(fire_events));
     memset(quiet_events, 0, sizeof(quiet_events));
     fire_events[0].guest_tick = collision_frame_tick(3u) + 100u;
-    fire_events[0].state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    fire_events[0].state.joystick_ports[0] =
+        ODDYTWO_JOYSTICK_FIRE | ODDYTWO_JOYSTICK_UP;
     fire_events[1].guest_tick = collision_frame_tick(4u) + 100u;
+    fire_events[1].state.joystick_ports[0] = ODDYTWO_JOYSTICK_UP;
+    fire_events[2].guest_tick = collision_frame_tick(10u) + 100u;
+    fire_events[2].state.joystick_ports[0] = ODDYTWO_JOYSTICK_DOWN;
+    fire_events[3].guest_tick = collision_frame_tick(13u) + 100u;
     quiet_events[0].guest_tick = collision_frame_tick(3u) + 100u;
+    quiet_events[0].state.joystick_ports[0] = ODDYTWO_JOYSTICK_UP;
     quiet_events[1].guest_tick = collision_frame_tick(4u) + 100u;
-    if (oddytwo_machine_enqueue_input(fire.machine, fire_events, 2u) !=
+    quiet_events[1].state.joystick_ports[0] = ODDYTWO_JOYSTICK_UP;
+    quiet_events[2].guest_tick = collision_frame_tick(10u) + 100u;
+    quiet_events[2].state.joystick_ports[0] = ODDYTWO_JOYSTICK_DOWN;
+    quiet_events[3].guest_tick = collision_frame_tick(13u) + 100u;
+    if (oddytwo_machine_enqueue_input(fire.machine, fire_events, 4u) !=
             ODDYTWO_STATUS_OK ||
-        oddytwo_machine_enqueue_input(quiet.machine, quiet_events, 2u) !=
+        oddytwo_machine_enqueue_input(quiet.machine, quiet_events, 4u) !=
             ODDYTWO_STATUS_OK) {
         oddytwo_machine_destroy(fire.machine);
         oddytwo_machine_destroy(quiet.machine);
-        return collision_failure("Fire route bounded Fire scheduling failed");
+        return collision_failure("Fire route bounded direction scheduling failed");
     }
 
+    size_t next_keyframe = 0u;
     for (uint32_t frame_number = 1u; frame_number <= COLLISION_FIRE_LAST_FRAME;
          ++frame_number) {
         collision_frame_output fire_frame;
@@ -3069,6 +3100,36 @@ static int collision_run_fire_route(const uint8_t *firmware,
             oddytwo_machine_destroy(quiet.machine);
             return collision_failure(message);
         }
+        if (next_keyframe <
+                sizeof(collision_horizontal_keyframes) /
+                    sizeof(collision_horizontal_keyframes[0]) &&
+            collision_horizontal_keyframes[next_keyframe].frame == frame_number) {
+            const collision_keyframe *keyframe =
+                &collision_horizontal_keyframes[next_keyframe];
+            if (!collision_check_raster(fire_frame.pixels, keyframe) ||
+                !collision_check_raster(quiet_frame.pixels, keyframe) ||
+                fire_ram[0x20u] != keyframe->guest_x ||
+                fire_ram[0x22u] != keyframe->guest_y ||
+                fire_ram[0x3Du] != keyframe->snapshot ||
+                quiet_ram[0x20u] != keyframe->guest_x ||
+                quiet_ram[0x22u] != keyframe->guest_y ||
+                quiet_ram[0x3Du] != keyframe->snapshot) {
+                oddytwo_machine_destroy(fire.machine);
+                oddytwo_machine_destroy(quiet.machine);
+                return collision_failure(
+                    "Fire-frame raster, guest position, or IRAM 3Dh snapshot differs from the horizontal-route keyframe");
+            }
+            ++next_keyframe;
+        }
+    }
+
+    if (rejected == 0 &&
+        next_keyframe != sizeof(collision_horizontal_keyframes) /
+                             sizeof(collision_horizontal_keyframes[0])) {
+        oddytwo_machine_destroy(fire.machine);
+        oddytwo_machine_destroy(quiet.machine);
+        return collision_failure(
+            "Fire route did not reach every horizontal-route keyframe");
     }
 
     uint64_t expected_samples = collision_frame_tick(COLLISION_FIRE_LAST_FRAME) / 91u;
@@ -3078,7 +3139,7 @@ static int collision_run_fire_route(const uint8_t *firmware,
         quiet.next_frame_sequence != (uint64_t)COLLISION_FIRE_LAST_FRAME + 1u ||
         fire.next_sample_sequence != expected_samples ||
         quiet.next_sample_sequence != expected_samples ||
-        fire.applied_events != 2u || quiet.applied_events != 2u ||
+        fire.applied_events != 4u || quiet.applied_events != 4u ||
         fire.instructions == 0u || quiet.instructions == 0u) {
         oddytwo_machine_destroy(fire.machine);
         oddytwo_machine_destroy(quiet.machine);
@@ -3173,6 +3234,7 @@ static int collision_run_fire_route(const uint8_t *firmware,
                observed_nonzero,
                observed_fire->sample_count);
         puts("consumer_collision_control: no-fire outcome=silent");
+        puts("consumer_collision_invariants: PASS frames=3-20 keyframes=7");
     }
     return 1;
 }
@@ -3467,23 +3529,13 @@ static int run_installed_collision(int argc, char **argv)
         route_cartridge = cartridge_copy;
     }
 
-    static const collision_input_change horizontal_changes[] = {
-        {10u, ODDYTWO_JOYSTICK_DOWN}, {13u, 0u}
-    };
-    static const collision_keyframe horizontal_keyframes[] = {
-        {3u, 42u, 56u, 0x00u, 0x00u, 42u, 56u},
-        {10u,42u, 51u, 0x00u, 0x00u, 42u, 50u},
-        {11u,42u, 50u, 0x20u, 0x00u, 42u, 49u},
-        {12u,42u, 49u, 0x20u, 0x20u, 42u, 50u},
-        {13u,42u, 50u, 0x20u, 0x20u, 42u, 51u},
-        {14u,42u, 51u, 0x00u, 0x20u, 42u, 52u},
-        {15u,42u, 52u, 0x00u, 0x00u, 42u, 52u}
-    };
     static const collision_route_case horizontal_route = {
         "horizontal-grid", ODDYTWO_JOYSTICK_UP,
         3u,
-        horizontal_changes, sizeof(horizontal_changes) / sizeof(horizontal_changes[0]),
-        horizontal_keyframes, sizeof(horizontal_keyframes) / sizeof(horizontal_keyframes[0]),
+        collision_horizontal_changes,
+        sizeof(collision_horizontal_changes) / sizeof(collision_horizontal_changes[0]),
+        collision_horizontal_keyframes,
+        sizeof(collision_horizontal_keyframes) / sizeof(collision_horizontal_keyframes[0]),
         15u
     };
     static const collision_input_change triangle_changes[] = {
