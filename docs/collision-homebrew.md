@@ -65,8 +65,8 @@ at `00F0h`–`00F3h`, and the original 32-byte tune record occupies
 the layout checker pins each symbol’s range. The parser bounds the advanced
 record pointer against `0097h`; a truncated record that runs past `0096h`
 clamps to the `00h` terminator and takes the stop path, so it terminates and
-clears `03Fh` bit 6 without relying on finding a stop byte. The printchar body moves
-to `01A4h` behind the `01A2h` entry and keeps its `03EAh` target. Sound state
+clears `03Fh` bit 6 without relying on finding a stop byte. The printchar body
+moves to `01A4h` behind the `01A2h` entry and keeps its `03EAh` target. Sound state
 occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh` reserved), with `03Fh` bit 6 as the
 documented sound-active flag. `playsound` admits only the exact `2Eh` selector,
 records the selector, and ignores held Fire while the flag is set. After the
