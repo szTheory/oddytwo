@@ -2515,7 +2515,8 @@ static int collision_drain(collision_run_state *state,
     size_t available = 0u;
     oddytwo_status audio_status = oddytwo_machine_read_audio(
         state->machine, NULL, 0u, &available);
-    if ((audio_status != ODDYTWO_STATUS_OK &&
+    if ((audio_status == ODDYTWO_STATUS_NO_DATA && available != 0u) ||
+        (audio_status != ODDYTWO_STATUS_OK &&
          audio_status != ODDYTWO_STATUS_NO_DATA) ||
         available > COLLISION_AUDIO_CAPACITY) {
         return collision_failure("audio query returned an invalid bounded batch");
