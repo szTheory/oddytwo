@@ -2307,7 +2307,8 @@ static int collision_create_machine(const uint8_t *firmware,
 
 static int collision_drain(collision_run_state *state,
                            collision_frame_output *frame,
-                           int *drained_output)
+                           int *drained_output,
+                           int expect_silence)
 {
     *drained_output = 0;
     size_t pixel_capacity = ODDYTWO_VIDEO_FRAME_BYTES;
@@ -2355,8 +2356,9 @@ static int collision_drain(collision_run_state *state,
             ++state->next_sample_sequence;
             if (samples[index].sequence != state->next_sample_sequence ||
                 samples[index].guest_tick != state->next_sample_sequence * 91u ||
-                samples[index].value != 0) {
-                return collision_failure("audio sequence, guest tick, or quiet level changed");
+                (expect_silence != 0 && samples[index].value != 0)) {
+                return collision_failure(
+                    "audio sequence, guest tick, or quiet level changed");
             }
         }
         *drained_output = 1;
@@ -2367,7 +2369,8 @@ static int collision_drain(collision_run_state *state,
 static int collision_run_to_frame(collision_run_state *state,
                                   uint64_t frame_number,
                                   collision_frame_output *frame,
-                                  uint8_t guest_ram[ODDYTWO_RAM_BYTES])
+                                  uint8_t guest_ram[ODDYTWO_RAM_BYTES],
+                                  int expect_silence)
 {
     uint64_t target = collision_frame_tick(frame_number);
     memset(frame, 0, sizeof(*frame));
@@ -2387,7 +2390,8 @@ static int collision_run_to_frame(collision_run_state *state,
         state->applied_events += run.applied_input_events;
         if (run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE) {
             int drained = 0;
-            if (!collision_drain(state, frame, &drained) || drained == 0) {
+            if (!collision_drain(state, frame, &drained, expect_silence) ||
+                drained == 0) {
                 return collision_failure("output pressure exposed no bounded A/V output");
             }
         } else if (run.stop_reason != ODDYTWO_STOP_TARGET_REACHED ||
@@ -2396,7 +2400,8 @@ static int collision_run_to_frame(collision_run_state *state,
         }
     }
     int drained = 0;
-    if (!collision_drain(state, frame, &drained) || frame->has_frame == 0 ||
+    if (!collision_drain(state, frame, &drained, expect_silence) ||
+        frame->has_frame == 0 ||
         frame->info.sequence != frame_number ||
         frame->info.completion_guest_tick != target) {
         return collision_failure("completed frame sequence or tick differs from the raster ledger");
@@ -2570,7 +2575,7 @@ static int collision_run_route(const uint8_t *firmware,
     for (uint32_t frame_number = 1u; frame_number <= route->last_frame; ++frame_number) {
         collision_frame_output frame;
         uint8_t guest_ram[ODDYTWO_RAM_BYTES];
-        if (!collision_run_to_frame(&state, frame_number, &frame, guest_ram)) {
+        if (!collision_run_to_frame(&state, frame_number, &frame, guest_ram, 1)) {
             oddytwo_machine_destroy(state.machine);
             return 0;
         }
@@ -2633,12 +2638,38 @@ static int collision_run_fire_route(const uint8_t *firmware,
                                     int rejected,
                                     int *control_reached)
 {
-    /* Fire held from the frame-three boundary admits the tune; the frame IRQ
-     * dispatches the guest vector on the fixed three-frame cadence. */
+    /* Fire held from the frame-three boundary admits the authored tune. The
+     * guest's per-frame Fire check reaches the first dispatch at frame five,
+     * then the parser follows the record's 2/3/2/2/2/3-frame events, its
+     * one-frame silence and the stop terminator. */
     enum {
-        COLLISION_FIRE_LAST_FRAME = 12u,
-        COLLISION_FIRE_FIRST_DISPATCH = 5u,
-        COLLISION_FIRE_CADENCE = 3u
+        COLLISION_FIRE_LAST_FRAME = 20u,
+        COLLISION_FIRE_FIRST_DISPATCH = 5u
+    };
+    typedef struct collision_fire_expectation {
+        uint8_t dispatch;
+        uint8_t remaining;
+        uint8_t active;
+    } collision_fire_expectation;
+    static const collision_fire_expectation fire_schedule[COLLISION_FIRE_LAST_FRAME] = {
+        /* 1-4: Fire has not reached playsound yet. */
+        {0u, 0u, 0u}, {0u, 0u, 0u}, {0u, 0u, 0u}, {0u, 0u, 0u},
+        /* 5-6: E1, two frames. */
+        {1u, 2u, 1u}, {1u, 1u, 1u},
+        /* 7-9: E2, three frames. */
+        {2u, 3u, 1u}, {2u, 2u, 1u}, {2u, 1u, 1u},
+        /* 10-11: E3, two frames. */
+        {3u, 2u, 1u}, {3u, 1u, 1u},
+        /* 12-13: E4, two frames. */
+        {4u, 2u, 1u}, {4u, 1u, 1u},
+        /* 14: one-frame silence. */
+        {5u, 1u, 1u},
+        /* 15-16: E5, two frames. */
+        {6u, 2u, 1u}, {6u, 1u, 1u},
+        /* 17-19: E6, three frames. */
+        {7u, 3u, 1u}, {7u, 2u, 1u}, {7u, 1u, 1u},
+        /* 20: stop terminator. */
+        {8u, 0u, 0u}
     };
     collision_run_state fire;
     collision_run_state quiet;
@@ -2669,9 +2700,11 @@ static int collision_run_fire_route(const uint8_t *firmware,
         collision_frame_output quiet_frame;
         uint8_t fire_ram[ODDYTWO_RAM_BYTES];
         uint8_t quiet_ram[ODDYTWO_RAM_BYTES];
-        char message[160];
-        if (!collision_run_to_frame(&fire, frame_number, &fire_frame, fire_ram) ||
-            !collision_run_to_frame(&quiet, frame_number, &quiet_frame, quiet_ram)) {
+        char message[200];
+        if (!collision_run_to_frame(&fire, frame_number, &fire_frame, fire_ram,
+                                    rejected) ||
+            !collision_run_to_frame(&quiet, frame_number, &quiet_frame, quiet_ram,
+                                    1)) {
             oddytwo_machine_destroy(fire.machine);
             oddytwo_machine_destroy(quiet.machine);
             return 0;
@@ -2699,47 +2732,28 @@ static int collision_run_fire_route(const uint8_t *firmware,
             }
             continue;
         }
-        if (frame_number < COLLISION_FIRE_FIRST_DISPATCH &&
-            ((fire_ram[0x3Fu] & 0x40u) != 0u || fire_ram[0x2Cu] != 0u ||
-             fire_ram[0x2Bu] != 0u || fire_ram[0x25u] != 0u)) {
-            oddytwo_machine_destroy(fire.machine);
-            oddytwo_machine_destroy(quiet.machine);
-            return collision_failure(
-                "Fire sound state advanced before the derived first-dispatch frame");
-        }
-        if (frame_number == COLLISION_FIRE_FIRST_DISPATCH &&
-            ((fire_ram[0x3Fu] & 0x40u) == 0u || fire_ram[0x2Cu] != 0x2Eu)) {
-            oddytwo_machine_destroy(fire.machine);
-            oddytwo_machine_destroy(quiet.machine);
-            return collision_failure(
-                "Fire admission did not set the active flag and selector by the first dispatch");
-        }
-        uint32_t expected_dispatch = 0u;
-        if (frame_number >= COLLISION_FIRE_FIRST_DISPATCH) {
-            expected_dispatch = (frame_number - COLLISION_FIRE_FIRST_DISPATCH) /
-                                    COLLISION_FIRE_CADENCE + 1u;
-        }
-        if (fire_ram[0x2Bu] != expected_dispatch) {
+        const collision_fire_expectation *expected =
+            &fire_schedule[frame_number - 1u];
+        uint8_t active = (uint8_t)((fire_ram[0x3Fu] & 0x40u) != 0u ? 1u : 0u);
+        if (fire_ram[0x2Bu] != expected->dispatch ||
+            fire_ram[0x25u] != expected->remaining ||
+            active != expected->active) {
             snprintf(message, sizeof(message),
-                     "Fire dispatch marker %u at frame %u, expected %u",
-                     (unsigned)fire_ram[0x2Bu], (unsigned)frame_number,
-                     (unsigned)expected_dispatch);
+                     "Fire schedule mismatch at frame %u: dispatch=%u expected=%u remaining=%u expected=%u active=%u expected=%u",
+                     (unsigned)frame_number, (unsigned)fire_ram[0x2Bu],
+                     (unsigned)expected->dispatch, (unsigned)fire_ram[0x25u],
+                     (unsigned)expected->remaining, (unsigned)active,
+                     (unsigned)expected->active);
             oddytwo_machine_destroy(fire.machine);
             oddytwo_machine_destroy(quiet.machine);
             return collision_failure(message);
         }
-        uint8_t expected_remaining = 0u;
-        if (frame_number >= COLLISION_FIRE_FIRST_DISPATCH) {
-            expected_remaining =
-                (uint8_t)(COLLISION_FIRE_CADENCE -
-                          ((frame_number - COLLISION_FIRE_FIRST_DISPATCH) %
-                           COLLISION_FIRE_CADENCE));
-        }
-        if (fire_ram[0x25u] != expected_remaining) {
+        if (expected->dispatch != 0u ? fire_ram[0x2Cu] != 0x2Eu
+                                     : fire_ram[0x2Cu] != 0u) {
             snprintf(message, sizeof(message),
-                     "Fire countdown %u at frame %u, expected %u",
-                     (unsigned)fire_ram[0x25u], (unsigned)frame_number,
-                     (unsigned)expected_remaining);
+                     "Fire selector %02Xh at frame %u, expected %s",
+                     (unsigned)fire_ram[0x2Cu], (unsigned)frame_number,
+                     expected->dispatch != 0u ? "2Eh" : "0");
             oddytwo_machine_destroy(fire.machine);
             oddytwo_machine_destroy(quiet.machine);
             return collision_failure(message);
@@ -2765,9 +2779,9 @@ static int collision_run_fire_route(const uint8_t *firmware,
         if (control_reached != NULL) *control_reached = 1;
         return 1;
     }
-    printf("consumer_collision_fire: PASS first_dispatch=%u cadence=%u\n",
-           (unsigned)COLLISION_FIRE_FIRST_DISPATCH,
-           (unsigned)COLLISION_FIRE_CADENCE);
+    printf("consumer_collision_fire: PASS first_dispatch=%u events=%u stop_frame=%u\n",
+           (unsigned)COLLISION_FIRE_FIRST_DISPATCH, 6u,
+           (unsigned)COLLISION_FIRE_LAST_FRAME);
     return 1;
 }
 

@@ -58,18 +58,36 @@ table services. Graphics-off uses A0 `08h` and graphics-on uses `28h`, leaving
 the grid enabled while foreground characters are blanked for direct writes.
 
 The firmware supplies the guest’s `playsound` entry at `01A2h` and `soundirq`
-entry at `0044h` as 2-byte page-0 `JMP`s. The sound bodies, the parser home and
-the tune-table home share page 0 at `0044h`–`0077h`, so `MOVP` never crosses a
-page; the checker only requires these symbols to remain below `0100h` until
-Phase 15 adds the parser and tone bodies. The printchar body moves to `01A4h`
-behind the `01A2h` entry and keeps its `03EAh` target. Sound state occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh`
-reserved), with `03Fh` bit 6 as the documented sound-active flag. `playsound`
-admits only the exact `2Eh` selector, records the selector, and ignores held
-Fire while the flag is set. After the snapshot and table copy, the frame IRQ
-counts the tune down and calls the guest’s `040Ah` vector; the periodic
-`soundirq` stub increments the dispatch marker at `02Bh` and reloads the
-countdown at `025h` to three frames. The 24-shift sound service stays disabled.
-Tone writes, the authored score and sample evidence are Phase 15.
+entry at `0044h` as 2-byte page-0 `JMP`s. The `soundirq` entry jumps to the
+74-byte parser at `0097h`–`00E0h`, and the original 32-byte tune record
+occupies `0077h`–`0096h`; all three stay in page 0, so `MOVP` never crosses a
+page, and the layout checker pins each symbol’s range. The printchar body moves
+to `01A4h` behind the `01A2h` entry and keeps its `03EAh` target. Sound state
+occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh` reserved), with `03Fh` bit 6 as the
+documented sound-active flag. `playsound` admits only the exact `2Eh` selector,
+records the selector, and ignores held Fire while the flag is set. After the
+snapshot and table copy, the frame IRQ decrements the `025h` countdown and
+dispatches the guest’s `040Ah` vector on expiry; the `soundirq` body at `0097h`
+parses the record at `0077h`, increments the dispatch marker at `02Bh`, applies
+the tone command (bit 7 set, frame duration in bits 0–6) or the silence command
+(bit 5 set) with `P1=0B7h` before every `A7h`–`AAh` write, stores the new
+duration in `025h`, and clears `03Fh` bit 6 at the `00h` stop terminator. The
+record’s 2/3/2/2/2/3-frame events and one-frame silence are the cadence; no
+stub or fixed three-frame reload remains. The 24-shift sound service stays
+disabled.
+
+The original six-event record is an Apache-2.0 project work, not BIOS,
+disassembly or recorded material. Its command vocabulary is a tone command
+(bit 7 set, frame duration in bits 0–6, four inline `A7`/`A8`/`A9`/`AA` bytes),
+a silence command (bit 5 set, no parameters) and a stop command (neither bit).
+The six tone events last 2, 3, 2, 2, 2 and 3 frames with a one-frame silence
+after the fourth; volumes alternate 15 and 10, the record ends in the `00h`
+stop terminator, and no event sets AA bit 6. The first audible sample is
+sequence 64 at tick 5824 and the last is sequence 1047 at tick 95277, with
+every sample from 1048 zero. Holding Fire repeats the tune sample-exactly 1052
+samples later, because the stop and the next `playsound` land on frames 15 and
+16 and 16 frames are exactly 95,732 ticks. A warm reset clears IRAM
+`024h`–`03Fh` and writes `AA=0`, so the tune stops and the active flag clears.
 
 The original snapshot read/store sequence begins at firmware offset `0x217`.
 The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
