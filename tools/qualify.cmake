@@ -914,7 +914,8 @@ function(qualify_report_control_names output)
     missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
     missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control
     missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control
-    wrong_collision_selector wrong_collision_fire_anchor wrong_collision_control_outcome)
+    wrong_collision_selector wrong_collision_fire_anchor wrong_collision_control_outcome
+    wrong_collision_last_anchor wrong_collision_counts)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -1022,6 +1023,13 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_collision_fire_anchor")
       string(JSON mutated SET "${mutated}" collision_fixture fire_first_audible_sequence "64")
       set(expected_text "Collision first-audible sample differs")
+    elseif(control STREQUAL "wrong_collision_last_anchor")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_last_audible_tick "64")
+      set(expected_text "Collision last-audible sample differs")
+    elseif(control STREQUAL "wrong_collision_counts")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_nonzero_count "0")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_sample_count "0")
+      set(expected_text "Collision last-audible sample differs")
     elseif(control STREQUAL "wrong_collision_control_outcome")
       string(JSON mutated SET "${mutated}" collision_fixture no_fire "\"unexpected-pass\"")
       set(expected_text "Collision control outcome differs")
