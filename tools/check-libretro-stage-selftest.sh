@@ -2,8 +2,9 @@
 # Prove the libretro stage assertion is not vacuous.
 #
 # A valid stage must pass, and each planted failure must be rejected with its
-# named cause: a generated .bin, a generated .rom, a missing core, a missing
-# stage, an unexpected empty directory and an ordinary extra file.
+# named cause: a generated .bin, a generated .rom, a missing core, a required
+# member replaced by a directory, a missing stage, an unexpected empty
+# directory and an ordinary extra file.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -66,6 +67,12 @@ make_valid "$missing_stage"
 rm "$missing_stage/cores/oddytwo_libretro.so"
 expect_failure 'required package file is missing' sh "$check" "$missing_stage"
 
+dir_member_stage="$scratch/dir-member"
+make_valid "$dir_member_stage"
+rm "$dir_member_stage/cores/oddytwo_libretro.so"
+mkdir "$dir_member_stage/cores/oddytwo_libretro.so"
+expect_failure 'required package file is missing' sh "$check" "$dir_member_stage"
+
 empty_stage="$scratch/empty"
 mkdir -p "$empty_stage"
 expect_failure 'required package file is missing' sh "$check" "$empty_stage"
@@ -80,4 +87,4 @@ make_valid "$extra_dir_stage"
 mkdir "$extra_dir_stage/extra-empty-dir"
 expect_failure 'unexpected package entry' sh "$check" "$extra_dir_stage"
 
-printf '%s\n' 'libretro_stage_selftest: PASS valid=pass bin=rejected rom=rejected media=rejected missing=rejected empty=rejected extra=rejected extra-dir=rejected'
+printf '%s\n' 'libretro_stage_selftest: PASS valid=pass bin=rejected rom=rejected media=rejected missing=rejected dir-member=rejected empty=rejected extra=rejected extra-dir=rejected'

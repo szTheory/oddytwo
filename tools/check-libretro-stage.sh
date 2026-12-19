@@ -3,11 +3,11 @@
 #
 # The staged directory is the last gate before tar. Generated images and media
 # must never ship, and the archive must carry exactly the eight expected
-# members, so a missing or extra entry fails before an archive exists. Only the
-# expected files and the `bin` and `cores` directories may appear; any other
-# entry, file or directory, fails closed. An otherwise valid stage with no
-# generated image passes: the exclusion is a rule, not a requirement that an
-# image be present.
+# members, each a regular file (the generator also executable), so a missing,
+# mistyped or extra entry fails before an archive exists. Only the expected
+# files and the `bin` and `cores` directories may appear; any other entry, file
+# or directory, fails closed. An otherwise valid stage with no generated image
+# passes: the exclusion is a rule, not a requirement that an image be present.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -58,7 +58,7 @@ EOF
 [ "$bad" -eq 0 ] || exit 1
 
 for path in $expected; do
-    if ! printf '%s\n' "$actual" | grep -Fxq -e "$path"; then
+    if [ ! -f "$package/$path" ]; then
         printf '%s\n' "required package file is missing: $path" >&2
         exit 1
     fi
@@ -76,8 +76,9 @@ done <<EOF
 $actual
 EOF
 
-if [ ! -x "$package/bin/generate-docking-beacon" ]; then
-    printf '%s\n' 'package generator is not executable' >&2
+if [ ! -f "$package/bin/generate-docking-beacon" ] ||
+    [ ! -x "$package/bin/generate-docking-beacon" ]; then
+    printf '%s\n' 'package generator is missing or not executable' >&2
     exit 1
 fi
 
