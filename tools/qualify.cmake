@@ -97,6 +97,29 @@ function(qualify_current_source_snapshot digest_output base_output)
   set(QUALIFY_SOURCE_INPUTS_JSON "${json_inputs}" PARENT_SCOPE)
 endfunction()
 
+function(qualify_check_bundled_readme)
+  execute_process(
+    COMMAND sh "${SOURCE_DIR}/tools/check-bundled-readme.sh" "${SOURCE_DIR}/docs/steam-deck.md"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 30
+    RESULT_VARIABLE bundled_readme_result
+    OUTPUT_VARIABLE bundled_readme_output
+    ERROR_VARIABLE bundled_readme_error
+  )
+  execute_process(
+    COMMAND sh "${SOURCE_DIR}/tools/check-bundled-readme-selftest.sh"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60
+    RESULT_VARIABLE bundled_readme_selftest_result
+    OUTPUT_VARIABLE bundled_readme_selftest_output
+    ERROR_VARIABLE bundled_readme_selftest_error
+  )
+  if(NOT bundled_readme_result EQUAL 0 OR NOT bundled_readme_selftest_result EQUAL 0)
+    qualify_fail("bundled README release gate: ${bundled_readme_output}${bundled_readme_error}${bundled_readme_selftest_output}${bundled_readme_selftest_error}")
+  endif()
+  message(STATUS "qualification_bundled_readme: PASS source=docs/steam-deck.md planted=rejected")
+endfunction()
+
 function(qualify_validate_character_fixture report_json artifact_root installed_digest)
   qualify_json_get(character_evidence "${report_json}" character_fixture)
   qualify_json_get(character_route "${character_evidence}" route_id)
@@ -1554,6 +1577,11 @@ if(QUALIFY_MODE STREQUAL "lifecycle-controls")
   message(STATUS "qualification lifecycle controls: PASS")
   return()
 endif()
+if(QUALIFY_MODE STREQUAL "release-gate")
+  qualify_check_bundled_readme()
+  message(STATUS "qualification release gate: PASS; no lane was built and no report was published")
+  return()
+endif()
 
 qualify_current_source_snapshot(_source_digest _source_base)
 set(_source_inputs_json "${QUALIFY_SOURCE_INPUTS_JSON}")
@@ -1663,6 +1691,7 @@ if(QUALIFY_WORKER)
      NOT EXISTS "${joystick_build_dir}/joystick-provenance.txt")
     qualify_fail("joystick source build failed: ${joystick_build_result}; ${joystick_build_output}${joystick_build_error}")
   endif()
+  qualify_check_bundled_readme()
   set(_lane_names ordinary)
   if(SANITIZERS)
     list(APPEND _lane_names sanitized)
@@ -1790,6 +1819,11 @@ if(NOT worker_result EQUAL 0)
   file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
   qualify_fail("qualification worker failed or timed out: ${worker_result}; ${worker_log}")
 endif()
+if(NOT worker_log MATCHES "qualification_bundled_readme: PASS")
+  file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
+  qualify_fail("worker did not run the bundled README release gate")
+endif()
+message(STATUS "qualification_bundled_readme: PASS; observed in qualification worker")
 qualify_timed_span(_outer_worker_seconds "${worker_log}" "outer worker")
 if(NOT EXISTS "${_qualify_candidate}")
   qualify_fail("completed worker did not produce a candidate report")
