@@ -3269,15 +3269,20 @@ static int collision_run_sound_disabled_control(const uint8_t *firmware,
         oddytwo_machine_destroy(state.machine);
         return collision_failure("sound-disabled control Fire scheduling failed");
     }
+    uint8_t final_ram[ODDYTWO_RAM_BYTES];
     for (uint32_t frame_number = 1u; frame_number <= 20u; ++frame_number) {
         collision_frame_output frame;
-        uint8_t ram[ODDYTWO_RAM_BYTES];
-        if (!collision_run_to_frame(&state, frame_number, &frame, ram, 1)) {
+        if (!collision_run_to_frame(&state, frame_number, &frame, final_ram, 1)) {
             oddytwo_machine_destroy(state.machine);
             return 0;
         }
     }
     oddytwo_machine_destroy(state.machine);
+    if (final_ram[0x2Bu] != 8u || final_ram[0x25u] != 0u ||
+        (final_ram[0x3Fu] & 0x40u) != 0u) {
+        return collision_failure(
+            "sound-disabled control did not dispatch the tune to its stop terminator");
+    }
     capture.sample_count = state.sample_count;
     if (capture.sample_count != COLLISION_FIRE_SAMPLE_COUNT) {
         return collision_failure(
