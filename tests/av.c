@@ -1624,6 +1624,18 @@ static int create_collision_firmware_machine(
 #define TUNE_QUALIFIED_SAMPLES 1115u
 #define TUNE_CONTROL_TARGET_TICK 95459u
 #define TUNE_CONTROL_SAMPLES 1049u
+#define TUNE_WARM_RESET_TICK 30000u
+#define TUNE_WARM_RESET_CLEAR_OFFSET 130u
+#define TUNE_WARM_RESET_ASSERT_OFFSET 140u
+#define TUNE_WARM_RESET_END_OFFSET 220u
+#define TUNE_WARM_RESET_SAMPLES 400u
+#define TUNE_HELD_FIRE_TARGET_TICK 191100u
+#define TUNE_HELD_FIRE_SAMPLES 2100u
+#define TUNE_HELD_FIRE_REPEAT_OFFSET 1052u
+#define TUNE_HELD_FIRE_REPEAT_TICK_SHIFT 95732u
+#define TUNE_HELD_FIRE_FIRST_STOP_TICK 95400u
+#define TUNE_HELD_FIRE_RESTART_TICK 96000u
+#define TUNE_HELD_FIRE_STOP_SETTLE_TICK 191120u
 
 typedef struct tune_write {
     unsigned frame;
@@ -2014,6 +2026,45 @@ static void build_no_fire_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
     memcpy(&cartridge[13u], program, sizeof(program));
 }
 
+/* Boot-count guest: 020h is outside the 024h-03Fh range selectgame clears, so
+ * only the first boot (count 1) calls playsound. A warm reset then leaves the
+ * tune stopped instead of re-arming it from the guest. */
+static void build_boot_count_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
+    memcpy(cartridge, fire_tune_vectors, sizeof(fire_tune_vectors));
+    static const uint8_t program[15] = {
+        0xB8u, 0x20u,       /* MOV R0,#020h */
+        0xF0u,              /* MOV A,@R0 */
+        0x17u,              /* INC A */
+        0xA0u,              /* MOV @R0,A */
+        0xD3u, 0x01u,       /* XRL A,#01h */
+        0x96u, 0xFEu,       /* JNZ 0414h (not the first boot: loop) */
+        0x23u, 0x2Eu,       /* MOV A,#2Eh */
+        0x34u, 0xA2u,       /* CALL 01A2h (playsound) */
+        0x84u, 0x1Au        /* JMP 041Ah */
+    };
+    memcpy(&cartridge[13u], program, sizeof(program));
+}
+
+/* Held Fire: one boot call, then a call after every waitvsync. The guard
+ * rejects the per-frame calls until the stop clears the active flag; the
+ * frame-15 call then restarts the tune at frame 16, exactly 1052 samples on. */
+static void build_held_fire_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
+    memcpy(cartridge, fire_tune_vectors, sizeof(fire_tune_vectors));
+    static const uint8_t program[12] = {
+        0x23u, 0x2Eu,       /* MOV A,#2Eh */
+        0x34u, 0xA2u,       /* CALL 01A2h (boot playsound) */
+        0x34u, 0x76u,       /* CALL 0176h (waitvsync) */
+        0x23u, 0x2Eu,       /* MOV A,#2Eh */
+        0x34u, 0xA2u,       /* CALL 01A2h */
+        0x84u, 0x11u        /* JMP 0411h */
+    };
+    memcpy(&cartridge[13u], program, sizeof(program));
+}
+
 static int run_qualified_subrun(void)
 {
     const char *case_name = "guest_fire_tune";
@@ -2362,6 +2413,200 @@ static int run_wrong_tune_subrun(void)
     return valid;
 }
 
+static int run_warm_reset_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_boot_count_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name,
+                create_collision_firmware_machine(firmware, cartridge, &machine),
+                "warm-reset: collision tune machine must create")) {
+        return 0;
+    }
+
+    static oddytwo_audio_sample samples[TUNE_WARM_RESET_SAMPLES];
+    size_t count = 0u;
+    int valid = run_fire_tune_to(case_name, machine, 0u, TUNE_WARM_RESET_TICK, 91u,
+                                 samples, TUNE_WARM_RESET_SAMPLES, &count);
+    if (valid) {
+        valid = expect(case_name,
+                       count == TUNE_WARM_RESET_TICK / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS,
+                       "warm-reset: mid-tune run must publish 329 samples");
+    }
+    if (valid) {
+        valid = expect(case_name, oddytwo_machine_reset(machine) == ODDYTWO_STATUS_OK,
+                       "warm-reset: warm reset must succeed");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, TUNE_WARM_RESET_TICK,
+                                 TUNE_WARM_RESET_TICK + TUNE_WARM_RESET_ASSERT_OFFSET,
+                                 91u, samples, TUNE_WARM_RESET_SAMPLES, &count);
+    }
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    static const uint8_t zeros[28] = {0};
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) &&
+                           (ram[0x3Fu] & 0x40u) == 0u &&
+                           memcmp(ram + 0x24u, zeros, sizeof(zeros)) == 0,
+                       "warm-reset: selectgame must clear 024h-03Fh and 03Fh bit 6");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine,
+                                 TUNE_WARM_RESET_TICK + TUNE_WARM_RESET_ASSERT_OFFSET,
+                                 TUNE_WARM_RESET_TICK + TUNE_WARM_RESET_END_OFFSET,
+                                 91u, samples, TUNE_WARM_RESET_SAMPLES, &count);
+    }
+    for (size_t index = 0u; valid && index < count; ++index) {
+        if (samples[index].guest_tick >
+                (uint64_t)TUNE_WARM_RESET_TICK + TUNE_WARM_RESET_CLEAR_OFFSET &&
+            samples[index].value != 0) {
+            fprintf(stderr,
+                    "guest_fire_tune: warm-reset post_reset_sample sequence=%llu tick=%llu value=%d\n",
+                    (unsigned long long)samples[index].sequence,
+                    (unsigned long long)samples[index].guest_tick,
+                    (int)samples[index].value);
+            valid = 0;
+        }
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int run_held_fire_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    static int16_t model[TUNE_HELD_FIRE_SAMPLES + 1u];
+    expected_tune_samples(qualified_tune_writes,
+                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
+                          TUNE_HELD_FIRE_SAMPLES, model);
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_held_fire_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name,
+                create_collision_firmware_machine(firmware, cartridge, &machine),
+                "held-fire: collision tune machine must create")) {
+        return 0;
+    }
+
+    static oddytwo_audio_sample samples[TUNE_HELD_FIRE_SAMPLES + 1u];
+    size_t count = 0u;
+    int valid = run_fire_tune_to(case_name, machine, 0u, TUNE_HELD_FIRE_FIRST_STOP_TICK,
+                                 91u, samples, TUNE_HELD_FIRE_SAMPLES + 1u, &count);
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) == 0u,
+                       "held-fire: the first stop must clear 03Fh bit 6");
+    }
+    ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, TUNE_HELD_FIRE_FIRST_STOP_TICK,
+                                 TUNE_HELD_FIRE_RESTART_TICK, 91u, samples,
+                                 TUNE_HELD_FIRE_SAMPLES + 1u, &count);
+    }
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) != 0u,
+                       "held-fire: the frame-15 playsound must re-arm 03Fh bit 6");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, TUNE_HELD_FIRE_RESTART_TICK,
+                                 TUNE_HELD_FIRE_TARGET_TICK, 91u, samples,
+                                 TUNE_HELD_FIRE_SAMPLES + 1u, &count);
+    }
+    if (valid) {
+        valid = expect(case_name, count == TUNE_HELD_FIRE_SAMPLES,
+                       "held-fire: run must publish 2100 samples");
+    }
+    for (size_t sequence = 1u; valid && sequence <= 1047u; ++sequence) {
+        if (samples[sequence - 1u].value != model[sequence]) {
+            fprintf(stderr,
+                    "guest_fire_tune: held-fire first_tune_mismatch sequence=%zu expected=%d actual=%d\n",
+                    sequence, (int)model[sequence], (int)samples[sequence - 1u].value);
+            valid = 0;
+        }
+    }
+    if (valid) {
+        valid = expect(case_name,
+                       samples[1046u].value == 21844 &&
+                           samples[1046u].guest_tick == 95277u &&
+                           samples[1047u].value == 0 &&
+                           samples[1047u].guest_tick == 95368u &&
+                           samples[1115u].value == 32767 &&
+                           samples[1115u].guest_tick == 101556u &&
+                           samples[2098u].value == 21844 &&
+                           samples[2098u].guest_tick == 191009u &&
+                           samples[2099u].value == 0 &&
+                           samples[2099u].guest_tick == 191100u,
+                       "held-fire: adjacency 1047/1048/1116 and repeat endpoints mismatch");
+    }
+    for (size_t sequence = 1048u; valid && sequence <= 1115u; ++sequence) {
+        if (samples[sequence - 1u].value != 0) {
+            fprintf(stderr,
+                    "guest_fire_tune: held-fire gap_sample_mismatch sequence=%zu value=%d\n",
+                    sequence, (int)samples[sequence - 1u].value);
+            valid = 0;
+        }
+    }
+    for (size_t sequence = 1116u; valid && sequence <= 2099u; ++sequence) {
+        const oddytwo_audio_sample *repeat = &samples[sequence - 1u];
+        const oddytwo_audio_sample *original =
+            &samples[sequence - 1u - TUNE_HELD_FIRE_REPEAT_OFFSET];
+        if (repeat->value != original->value ||
+            repeat->guest_tick !=
+                original->guest_tick + TUNE_HELD_FIRE_REPEAT_TICK_SHIFT) {
+            fprintf(stderr,
+                    "guest_fire_tune: held-fire repeat_mismatch sequence=%zu expected_value=%d actual_value=%d expected_tick=%llu actual_tick=%llu\n",
+                    sequence, (int)original->value, (int)repeat->value,
+                    (unsigned long long)(original->guest_tick +
+                                         TUNE_HELD_FIRE_REPEAT_TICK_SHIFT),
+                    (unsigned long long)repeat->guest_tick);
+            valid = 0;
+        }
+    }
+    ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, TUNE_HELD_FIRE_TARGET_TICK,
+                                 TUNE_HELD_FIRE_STOP_SETTLE_TICK, 91u, samples,
+                                 TUNE_HELD_FIRE_SAMPLES + 1u, &count);
+    }
+    ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && ram[0x2Bu] == 16u &&
+                           ram[0x25u] == 0u && (ram[0x3Fu] & 0x40u) == 0u,
+                       "held-fire: the repeat's stop must leave dispatch count 16 and 03Fh bit 6 clear");
+        if (!valid) {
+            fprintf(stderr,
+                    "guest_fire_tune: held-fire repeat_stop_state dispatch=%u active=%u remaining=%u step=%02X\n",
+                    (unsigned)ram[0x2Bu], (unsigned)((ram[0x3Fu] & 0x40u) != 0u),
+                    (unsigned)ram[0x25u], (unsigned)ram[0x24u]);
+        }
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
 static int case_guest_fire_tune(const char *control)
 {
     /* Service-level seam: one synthetic Fire-equivalent call exercises the real
@@ -2381,6 +2626,12 @@ static int case_guest_fire_tune(const char *control)
     }
     if (control == NULL || strcmp(control, "wrong-tune") == 0) {
         valid &= run_wrong_tune_subrun();
+    }
+    if (control == NULL || strcmp(control, "warm-reset") == 0) {
+        valid &= run_warm_reset_subrun();
+    }
+    if (control == NULL || strcmp(control, "held-fire") == 0) {
+        valid &= run_held_fire_subrun();
     }
     return valid ? 0 : 1;
 }
@@ -2421,7 +2672,9 @@ int main(int argc, char **argv)
             strcmp(argv[2], "partition") == 0 ||
             strcmp(argv[2], "no-fire") == 0 ||
             strcmp(argv[2], "sound-disabled") == 0 ||
-            strcmp(argv[2], "wrong-tune") == 0) {
+            strcmp(argv[2], "wrong-tune") == 0 ||
+            strcmp(argv[2], "warm-reset") == 0 ||
+            strcmp(argv[2], "held-fire") == 0) {
             return case_guest_fire_tune(argv[2]);
         }
         fprintf(stderr, "unknown guest_fire_tune sub-run: %s\n", argv[2]);
