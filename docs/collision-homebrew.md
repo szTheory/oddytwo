@@ -20,7 +20,7 @@ is excluded from release archives.
 | Shared `g7000.h` include | 9,263 bytes | `4fb1e7c65f833386bd0d580f11f8de5b1de8e25cff5ebdaa68cc4b6fea28176d` |
 | GPL text `COPYING` | 17,984 bytes | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
 | Rebuilt cartridge | 2,048 bytes | `dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af` |
-| Collision replacement firmware | 1,024 bytes | `2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50` |
+| Collision replacement firmware | 1,024 bytes | `6de5b4cbc858edfd90436b35cedd8afdcb1dcb72526f7ddad80ef835a790d087` |
 | Authored glyph table | 512 bytes | `ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6` |
 
 ## Rebuild the local images
@@ -55,6 +55,19 @@ the wait flag and bounded descending table. The firmware also supplies the
 guest’s `vdcenable`, `gfxoff`, `gfxon`, `waitvsync`, `printchar`, joystick and
 table services. Graphics-off uses A0 `08h` and graphics-on uses `28h`, leaving
 the grid enabled while foreground characters are blanked for direct writes.
+
+The firmware supplies the guest’s `playsound` entry at `01A2h` and `soundirq`
+entry at `0044h` as 2-byte page-0 `JMP`s. The sound bodies, the parser home and
+the tune-table home share page 0 at `001Ch`–`00E6h`, so `MOVP` never crosses a
+page; the printchar body moves to `01A4h` behind the `01A2h` entry and keeps its
+`03EAh` target. Sound state occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh`
+reserved), with `03Fh` bit 6 as the documented sound-active flag. `playsound`
+admits only the exact `2Eh` selector, records the selector, and ignores held
+Fire while the flag is set. After the snapshot and table copy, the frame IRQ
+counts the tune down and calls the guest’s `040Ah` vector; the periodic
+`soundirq` stub increments the dispatch marker at `02Bh` and reloads the
+countdown at `025h` to three frames. The 24-shift sound service stays disabled.
+Tone writes, the authored score and sample evidence are Phase 15.
 
 The original snapshot read/store sequence begins at firmware offset `0x217`.
 The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
@@ -115,5 +128,5 @@ The regular-character test uses an opaque literal pixel with sprite 0 selected
 and expects destination mask `80h`; same-bounds transparent, separated and
 foreground-disabled controls expect zero. A second A2 read after the contact
 expects zero. The source route qualifies the synthetic destination-only latch,
-not hardware ghosting, quad collisions, stock firmware, Fire-triggered sound,
-regional variants, physical hardware or general console compatibility.
+not hardware ghosting, quad collisions, stock firmware, audible Fire-triggered
+sound, regional variants, physical hardware or general console compatibility.
