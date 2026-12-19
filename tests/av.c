@@ -1616,11 +1616,14 @@ static int create_collision_firmware_machine(
 /* The authored record and parser live at page-0 0077h-0096h. The test-local
  * controls locate the exact 32-byte record, assert the preimage, and patch a
  * copy; a missing or duplicate record fails closed. */
+#define TUNE_RECORD_BYTES 32u
 #define TUNE_TONE_WRITE_OFFSET 126u
 #define TUNE_SILENCE_WRITE_OFFSET 97u
 #define TUNE_STOP_WRITE_OFFSET 92u
 #define TUNE_QUALIFIED_TARGET_TICK 101465u
 #define TUNE_QUALIFIED_SAMPLES 1115u
+#define TUNE_CONTROL_TARGET_TICK 95459u
+#define TUNE_CONTROL_SAMPLES 1049u
 
 typedef struct tune_write {
     unsigned frame;
@@ -1636,6 +1639,39 @@ typedef struct tune_literal {
     int16_t value;
 } tune_literal;
 
+static const uint8_t qualified_tune_record[TUNE_RECORD_BYTES] = {
+    0x82u, 0x00u, 0x00u, 0x01u, 0x8Fu,
+    0x83u, 0x00u, 0x10u, 0x01u, 0x8Au,
+    0x82u, 0x01u, 0x01u, 0x01u, 0x8Fu,
+    0x82u, 0x04u, 0x10u, 0x41u, 0x8Au,
+    0x21u,
+    0x82u, 0x11u, 0x11u, 0x11u, 0x8Fu,
+    0x83u, 0x24u, 0x92u, 0x49u, 0x8Au,
+    0x00u
+};
+
+static const uint8_t wrong_tune_record[TUNE_RECORD_BYTES] = {
+    0x82u, 0x24u, 0x92u, 0x49u, 0x8Fu,
+    0x83u, 0x11u, 0x11u, 0x11u, 0x8Au,
+    0x82u, 0x04u, 0x10u, 0x41u, 0x8Fu,
+    0x82u, 0x01u, 0x01u, 0x01u, 0x8Au,
+    0x21u,
+    0x82u, 0x00u, 0x10u, 0x01u, 0x8Fu,
+    0x83u, 0x00u, 0x00u, 0x01u, 0x8Au,
+    0x00u
+};
+
+static const uint8_t sound_disabled_tune_record[TUNE_RECORD_BYTES] = {
+    0x82u, 0x00u, 0x00u, 0x01u, 0x0Fu,
+    0x83u, 0x00u, 0x10u, 0x01u, 0x0Au,
+    0x82u, 0x01u, 0x01u, 0x01u, 0x0Fu,
+    0x82u, 0x04u, 0x10u, 0x41u, 0x0Au,
+    0x21u,
+    0x82u, 0x11u, 0x11u, 0x11u, 0x0Fu,
+    0x83u, 0x24u, 0x92u, 0x49u, 0x0Au,
+    0x00u
+};
+
 /* The write tick is the frame IRQ assertion plus the parser latency. A tone
  * write replaces the 24-bit ring and the AA byte; silence and stop write AA=0.
  * Neither resets shifted_bit or the low-rate phase. */
@@ -1647,6 +1683,17 @@ static const tune_write qualified_tune_writes[] = {
     {9u, TUNE_SILENCE_WRITE_OFFSET, 0u, 0u, 0},
     {10u, TUNE_TONE_WRITE_OFFSET, 0x111111u, 0x8Fu, 1},
     {12u, TUNE_TONE_WRITE_OFFSET, 0x249249u, 0x8Au, 1},
+    {15u, TUNE_STOP_WRITE_OFFSET, 0u, 0u, 0}
+};
+
+static const tune_write wrong_tune_writes[] = {
+    {0u, TUNE_TONE_WRITE_OFFSET, 0x249249u, 0x8Fu, 1},
+    {2u, TUNE_TONE_WRITE_OFFSET, 0x111111u, 0x8Au, 1},
+    {5u, TUNE_TONE_WRITE_OFFSET, 0x041041u, 0x8Fu, 1},
+    {7u, TUNE_TONE_WRITE_OFFSET, 0x010101u, 0x8Au, 1},
+    {9u, TUNE_SILENCE_WRITE_OFFSET, 0u, 0u, 0},
+    {10u, TUNE_TONE_WRITE_OFFSET, 0x001001u, 0x8Fu, 1},
+    {12u, TUNE_TONE_WRITE_OFFSET, 0x000001u, 0x8Au, 1},
     {15u, TUNE_STOP_WRITE_OFFSET, 0u, 0u, 0}
 };
 
@@ -1675,6 +1722,30 @@ static const tune_literal qualified_tune_literals[] = {
     {984u, 89544u, 21844}, {996u, 90636u, 21844},
     {1008u, 91728u, 21844}, {1020u, 92820u, 21844},
     {1032u, 93912u, 21844}, {1044u, 95004u, 21844}
+};
+
+static const tune_literal wrong_tune_literals[] = {
+    {64u, 5824u, 32767},   {76u, 6916u, 32767},
+    {88u, 8008u, 32767},   {100u, 9100u, 32767},
+    {112u, 10192u, 32767}, {124u, 11284u, 32767},
+    {136u, 12376u, 32767}, {148u, 13468u, 32767},
+    {160u, 14560u, 32767}, {172u, 15652u, 32767},
+    {184u, 16744u, 32767}, {196u, 17836u, 21844},
+    {212u, 19292u, 21844}, {228u, 20748u, 21844},
+    {244u, 22204u, 21844}, {260u, 23660u, 21844},
+    {276u, 25116u, 21844}, {292u, 26572u, 21844},
+    {308u, 28028u, 21844}, {324u, 29484u, 21844},
+    {340u, 30940u, 21844}, {356u, 32396u, 21844},
+    {372u, 33852u, 21844}, {388u, 35308u, 21844},
+    {391u, 35581u, 32767}, {416u, 37856u, 32767},
+    {440u, 40040u, 32767}, {464u, 42224u, 32767},
+    {488u, 44408u, 32767}, {512u, 46592u, 32767},
+    {524u, 47684u, 21844}, {556u, 50596u, 21844},
+    {588u, 53508u, 21844}, {620u, 56420u, 21844},
+    {652u, 59332u, 21844}, {720u, 65520u, 32767},
+    {768u, 69888u, 32767}, {816u, 74256u, 32767},
+    {852u, 77532u, 21844}, {948u, 86268u, 21844},
+    {1044u, 95004u, 21844}
 };
 
 static uint64_t frame_irq_tick(unsigned frame)
@@ -1722,6 +1793,30 @@ static void expected_tune_samples(const tune_write *writes, size_t write_count,
         }
         out[sample] = value;
     }
+}
+
+static int find_unique_tune_record(const char *case_name, const uint8_t *image,
+                                   size_t image_size, const uint8_t *record,
+                                   size_t record_size, size_t *out_offset)
+{
+    size_t matches = 0u;
+    size_t offset = 0u;
+    if (record_size == 0u || record_size > image_size) {
+        fprintf(stderr, "%s: tune_record_extent_invalid\n", case_name);
+        return 0;
+    }
+    for (size_t index = 0u; index + record_size <= image_size; ++index) {
+        if (memcmp(image + index, record, record_size) == 0) {
+            ++matches;
+            offset = index;
+        }
+    }
+    if (matches != 1u) {
+        fprintf(stderr, "%s: tune_record_matches=%zu expected=1\n", case_name, matches);
+        return 0;
+    }
+    *out_offset = offset;
+    return 1;
 }
 
 static int drain_fire_tune_outputs(const char *case_name, oddytwo_machine *machine,
@@ -1911,6 +2006,14 @@ static void build_fire_tune_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES]
     memcpy(&cartridge[13u], program, sizeof(program));
 }
 
+static void build_no_fire_cartridge(uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES])
+{
+    memset(cartridge, 0, ODDYTWO_CARTRIDGE_BYTES);
+    memcpy(cartridge, fire_tune_vectors, sizeof(fire_tune_vectors));
+    static const uint8_t program[2] = {0x84u, 0x0Du};
+    memcpy(&cartridge[13u], program, sizeof(program));
+}
+
 static int run_qualified_subrun(void)
 {
     const char *case_name = "guest_fire_tune";
@@ -2040,6 +2143,225 @@ static int run_partition_subrun(void)
     return valid;
 }
 
+static int run_no_fire_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_no_fire_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_collision_firmware_machine(firmware, cartridge, &machine),
+                "no-fire: collision tune machine must create")) {
+        return 0;
+    }
+
+    static oddytwo_audio_sample samples[TUNE_CONTROL_SAMPLES + 1u];
+    size_t count = 0u;
+    int valid = run_fire_tune_to(case_name, machine, 0u, TUNE_CONTROL_TARGET_TICK,
+                                 91u, samples, TUNE_CONTROL_SAMPLES + 1u, &count);
+    if (valid) {
+        valid = expect(case_name, count == TUNE_CONTROL_SAMPLES,
+                       "no-fire: run must publish 1049 samples");
+    }
+    for (size_t index = 0u; valid && index < count; ++index) {
+        if (samples[index].value != 0) {
+            fprintf(stderr,
+                    "guest_fire_tune: no-fire sample_mismatch sequence=%llu value=%d\n",
+                    (unsigned long long)samples[index].sequence,
+                    (int)samples[index].value);
+            valid = 0;
+        }
+    }
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    static const uint8_t zeros[10] = {0};
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) == 0u &&
+                           memcmp(ram + 0x24u, zeros, sizeof(zeros)) == 0,
+                       "no-fire: 03Fh bit 6 must be clear and 024h-02Dh zero");
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int run_sound_disabled_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    size_t record_offset = 0u;
+    if (!find_unique_tune_record(case_name, firmware, sizeof(firmware),
+                                 qualified_tune_record, sizeof(qualified_tune_record),
+                                 &record_offset)) {
+        return 0;
+    }
+    if (!expect(case_name,
+                memcmp(firmware + record_offset, qualified_tune_record,
+                       sizeof(qualified_tune_record)) == 0,
+                "sound-disabled: qualified record preimage mismatch")) {
+        return 0;
+    }
+
+    uint8_t patched[ODDYTWO_SHIM_BYTES];
+    memcpy(patched, firmware, sizeof(patched));
+    memcpy(patched + record_offset, sound_disabled_tune_record,
+           sizeof(sound_disabled_tune_record));
+
+    static const size_t aa_offsets[6] = {4u, 9u, 14u, 19u, 25u, 30u};
+    static const uint8_t aa_expected[6] = {0x0Fu, 0x0Au, 0x0Fu, 0x0Au, 0x0Fu, 0x0Au};
+    for (size_t index = 0u; index < 6u; ++index) {
+        uint8_t actual = patched[record_offset + aa_offsets[index]];
+        if (actual != aa_expected[index]) {
+            fprintf(stderr,
+                    "guest_fire_tune: sound-disabled aa_mismatch offset=%zu expected=%02Xh actual=%02Xh\n",
+                    aa_offsets[index], (unsigned)aa_expected[index], (unsigned)actual);
+            return 0;
+        }
+    }
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_fire_tune_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_collision_firmware_machine(patched, cartridge, &machine),
+                "sound-disabled: collision tune machine must create")) {
+        return 0;
+    }
+
+    static oddytwo_audio_sample samples[TUNE_CONTROL_SAMPLES + 1u];
+    size_t count = 0u;
+    int valid = run_fire_tune_to(case_name, machine, 0u, 35581u, 91u, samples,
+                                 TUNE_CONTROL_SAMPLES + 1u, &count);
+
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    size_t ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) != 0u,
+                       "sound-disabled: parser must still set 03Fh bit 6 by frame 5");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, 35581u, 95400u, 91u, samples,
+                                 TUNE_CONTROL_SAMPLES + 1u, &count);
+    }
+    /* The synthetic guest re-calls playsound after the stop, so the guard
+     * re-sets bit 6 by the next admitted call. Observe the stop's clear at
+     * tick 95400, inside the frame-15 window before that restart. */
+    ram_capacity = sizeof(ram);
+    if (valid) {
+        valid = expect(case_name,
+                       oddytwo_machine_read_ram(machine, ram, &ram_capacity) ==
+                               ODDYTWO_STATUS_OK &&
+                           ram_capacity == sizeof(ram) && (ram[0x3Fu] & 0x40u) == 0u,
+                       "sound-disabled: stop must clear 03Fh bit 6 at frame 15");
+    }
+    if (valid) {
+        valid = run_fire_tune_to(case_name, machine, 95400u, TUNE_CONTROL_TARGET_TICK,
+                                 91u, samples, TUNE_CONTROL_SAMPLES + 1u, &count);
+    }
+    if (valid) {
+        valid = expect(case_name, count == TUNE_CONTROL_SAMPLES,
+                       "sound-disabled: run must publish 1049 samples");
+    }
+    for (size_t index = 0u; valid && index < count; ++index) {
+        if (samples[index].value != 0) {
+            fprintf(stderr,
+                    "guest_fire_tune: sound-disabled sample_mismatch sequence=%llu value=%d\n",
+                    (unsigned long long)samples[index].sequence,
+                    (int)samples[index].value);
+            valid = 0;
+        }
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
+static int run_wrong_tune_subrun(void)
+{
+    const char *case_name = "guest_fire_tune";
+    uint8_t firmware[ODDYTWO_SHIM_BYTES];
+    if (!read_collision_firmware(case_name, firmware)) return 0;
+
+    size_t record_offset = 0u;
+    if (!find_unique_tune_record(case_name, firmware, sizeof(firmware),
+                                 qualified_tune_record, sizeof(qualified_tune_record),
+                                 &record_offset)) {
+        return 0;
+    }
+    if (!expect(case_name,
+                memcmp(firmware + record_offset, qualified_tune_record,
+                       sizeof(qualified_tune_record)) == 0,
+                "wrong-tune: qualified record preimage mismatch")) {
+        return 0;
+    }
+
+    uint8_t patched[ODDYTWO_SHIM_BYTES];
+    memcpy(patched, firmware, sizeof(patched));
+    memcpy(patched + record_offset, wrong_tune_record, sizeof(wrong_tune_record));
+
+    static int16_t qualified_model[TUNE_CONTROL_SAMPLES + 1u];
+    static int16_t wrong_model[TUNE_CONTROL_SAMPLES + 1u];
+    expected_tune_samples(qualified_tune_writes,
+                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
+                          TUNE_CONTROL_SAMPLES, qualified_model);
+    expected_tune_samples(wrong_tune_writes,
+                          sizeof(wrong_tune_writes) / sizeof(wrong_tune_writes[0]),
+                          TUNE_CONTROL_SAMPLES, wrong_model);
+    if (!assert_tune_run_table(case_name, wrong_model, 1u, 1047u,
+                               wrong_tune_literals,
+                               sizeof(wrong_tune_literals) /
+                                   sizeof(wrong_tune_literals[0]))) {
+        return 0;
+    }
+
+    size_t first_difference = 0u;
+    for (size_t sequence = 1u; sequence <= TUNE_CONTROL_SAMPLES; ++sequence) {
+        if (qualified_model[sequence] != wrong_model[sequence]) {
+            first_difference = sequence;
+            break;
+        }
+    }
+    if (!expect(case_name, first_difference == 76u,
+                "wrong-tune: first difference must be sequence 76")) {
+        return 0;
+    }
+
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    build_fire_tune_cartridge(cartridge);
+    oddytwo_machine *machine = NULL;
+    if (!expect(case_name, create_collision_firmware_machine(patched, cartridge, &machine),
+                "wrong-tune: collision tune machine must create")) {
+        return 0;
+    }
+
+    static oddytwo_audio_sample samples[TUNE_CONTROL_SAMPLES + 1u];
+    size_t count = 0u;
+    int valid = run_fire_tune_to(case_name, machine, 0u, TUNE_CONTROL_TARGET_TICK,
+                                 91u, samples, TUNE_CONTROL_SAMPLES + 1u, &count);
+    if (valid) {
+        valid = assert_tune_samples(case_name, samples, count, wrong_model,
+                                    TUNE_CONTROL_SAMPLES);
+    }
+    if (valid) {
+        valid = expect(case_name,
+                       samples[390u].value == 32767 &&
+                           samples[63u].value == 32767 &&
+                           samples[75u].value == 32767 &&
+                           qualified_model[76u] == 0,
+                       "wrong-tune: carry-over 391/64/76 mismatch");
+    }
+    oddytwo_machine_destroy(machine);
+    return valid;
+}
+
 static int case_guest_fire_tune(const char *control)
 {
     /* Service-level seam: one synthetic Fire-equivalent call exercises the real
@@ -2050,6 +2372,15 @@ static int case_guest_fire_tune(const char *control)
     }
     if (control == NULL || strcmp(control, "partition") == 0) {
         valid &= run_partition_subrun();
+    }
+    if (control == NULL || strcmp(control, "no-fire") == 0) {
+        valid &= run_no_fire_subrun();
+    }
+    if (control == NULL || strcmp(control, "sound-disabled") == 0) {
+        valid &= run_sound_disabled_subrun();
+    }
+    if (control == NULL || strcmp(control, "wrong-tune") == 0) {
+        valid &= run_wrong_tune_subrun();
     }
     return valid ? 0 : 1;
 }
@@ -2087,7 +2418,10 @@ int main(int argc, char **argv)
     }
     if (argc == 3 && strcmp(argv[1], "guest_fire_tune") == 0) {
         if (strcmp(argv[2], "qualified") == 0 ||
-            strcmp(argv[2], "partition") == 0) {
+            strcmp(argv[2], "partition") == 0 ||
+            strcmp(argv[2], "no-fire") == 0 ||
+            strcmp(argv[2], "sound-disabled") == 0 ||
+            strcmp(argv[2], "wrong-tune") == 0) {
             return case_guest_fire_tune(argv[2]);
         }
         fprintf(stderr, "unknown guest_fire_tune sub-run: %s\n", argv[2]);
