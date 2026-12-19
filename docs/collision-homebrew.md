@@ -58,9 +58,10 @@ the grid enabled while foreground characters are blanked for direct writes.
 
 The firmware supplies the guest’s `playsound` entry at `01A2h` and `soundirq`
 entry at `0044h` as 2-byte page-0 `JMP`s. The sound bodies, the parser home and
-the tune-table home share page 0 at `001Ch`–`00E6h`, so `MOVP` never crosses a
-page; the printchar body moves to `01A4h` behind the `01A2h` entry and keeps its
-`03EAh` target. Sound state occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh`
+the tune-table home share page 0 at `0044h`–`0077h`, so `MOVP` never crosses a
+page; the checker only requires these symbols to remain below `0100h` until
+Phase 15 adds the parser and tone bodies. The printchar body moves to `01A4h`
+behind the `01A2h` entry and keeps its `03EAh` target. Sound state occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh`
 reserved), with `03Fh` bit 6 as the documented sound-active flag. `playsound`
 admits only the exact `2Eh` selector, records the selector, and ignores held
 Fire while the flag is set. After the snapshot and table copy, the frame IRQ
