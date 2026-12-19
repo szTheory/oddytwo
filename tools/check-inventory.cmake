@@ -57,6 +57,7 @@ set(_oddytwo_expected_av_cases
   guest_vdc_collision
   guest_audio_pattern
   guest_sound_service_irq
+  guest_fire_tune
 )
 set(_oddytwo_expected_fixture_cases
   fixture_rebuild_digest

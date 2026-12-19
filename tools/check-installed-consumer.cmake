@@ -241,6 +241,70 @@ function(oddytwo_extract_benchmark_json output json_variable count_variable)
   set(${count_variable} "${count}" PARENT_SCOPE)
 endfunction()
 
+function(oddytwo_extract_collision_fire_record output
+    first_sequence_variable first_tick_variable first_value_variable
+    last_sequence_variable last_tick_variable last_value_variable
+    nonzero_variable sample_count_variable count_variable)
+  string(REPLACE "\r\n" "\n" lines "${output}")
+  string(REPLACE ";" "\\;" lines "${lines}")
+  string(REPLACE "\n" ";" lines "${lines}")
+  set(count 0)
+  set(first_sequence "")
+  set(first_tick "")
+  set(first_value "")
+  set(last_sequence "")
+  set(last_tick "")
+  set(last_value "")
+  set(nonzero "")
+  set(sample_count "")
+  foreach(line IN LISTS lines)
+    if(line MATCHES "^[0-9]+: ")
+      string(LENGTH "${CMAKE_MATCH_0}" prefix_length)
+      string(SUBSTRING "${line}" ${prefix_length} -1 line)
+    endif()
+    if(line MATCHES "^consumer_collision_fire: PASS first_audible=([0-9]+)/([0-9]+)/(-?[0-9]+) last_audible=([0-9]+)/([0-9]+)/(-?[0-9]+) nonzero=([0-9]+) samples=([0-9]+)$")
+      math(EXPR count "${count} + 1")
+      set(first_sequence "${CMAKE_MATCH_1}")
+      set(first_tick "${CMAKE_MATCH_2}")
+      set(first_value "${CMAKE_MATCH_3}")
+      set(last_sequence "${CMAKE_MATCH_4}")
+      set(last_tick "${CMAKE_MATCH_5}")
+      set(last_value "${CMAKE_MATCH_6}")
+      set(nonzero "${CMAKE_MATCH_7}")
+      set(sample_count "${CMAKE_MATCH_8}")
+    endif()
+  endforeach()
+  set(${first_sequence_variable} "${first_sequence}" PARENT_SCOPE)
+  set(${first_tick_variable} "${first_tick}" PARENT_SCOPE)
+  set(${first_value_variable} "${first_value}" PARENT_SCOPE)
+  set(${last_sequence_variable} "${last_sequence}" PARENT_SCOPE)
+  set(${last_tick_variable} "${last_tick}" PARENT_SCOPE)
+  set(${last_value_variable} "${last_value}" PARENT_SCOPE)
+  set(${nonzero_variable} "${nonzero}" PARENT_SCOPE)
+  set(${sample_count_variable} "${sample_count}" PARENT_SCOPE)
+  set(${count_variable} "${count}" PARENT_SCOPE)
+endfunction()
+
+function(oddytwo_extract_collision_control_record output control_name outcome_variable count_variable)
+  string(REPLACE "\r\n" "\n" lines "${output}")
+  string(REPLACE ";" "\\;" lines "${lines}")
+  string(REPLACE "\n" ";" lines "${lines}")
+  set(count 0)
+  set(outcome "")
+  foreach(line IN LISTS lines)
+    if(line MATCHES "^[0-9]+: ")
+      string(LENGTH "${CMAKE_MATCH_0}" prefix_length)
+      string(SUBSTRING "${line}" ${prefix_length} -1 line)
+    endif()
+    if(line MATCHES "^consumer_collision_control: ${control_name} outcome=([A-Za-z0-9-]+)$")
+      math(EXPR count "${count} + 1")
+      set(outcome "${CMAKE_MATCH_1}")
+    endif()
+  endforeach()
+  set(${outcome_variable} "${outcome}" PARENT_SCOPE)
+  set(${count_variable} "${count}" PARENT_SCOPE)
+endfunction()
+
 function(oddytwo_classify_control result output error expected_record accepted_variable reason_variable)
   set(accepted FALSE)
   set(reason "child exit was not exactly 1")
@@ -678,7 +742,7 @@ function(oddytwo_run_installed_consumer)
       if(asset STREQUAL "firmware")
         set(asset_name collision-firmware.bin)
         set(expected_extent 1024)
-        set(expected_digest "2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50")
+        set(expected_digest "3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296")
       elseif(asset STREQUAL "cartridge")
         set(asset_name collision.rom)
         set(expected_extent 2048)
@@ -768,6 +832,13 @@ function(oddytwo_run_installed_consumer)
   endif()
   if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
     list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
+    list(APPEND _oddytwo_required_consumer_markers
+      "consumer_collision_fire_partition: PASS samples=1315"
+      "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
+      "consumer_collision_control: no-fire outcome=silent"
+      "consumer_collision_control: sound-disabled outcome=silent"
+      "consumer_collision_control: wrong-tune outcome=first-difference-340"
+      "consumer_collision_control: held-fire outcome=repeat-1052")
   endif()
   if(_oddytwo_sanitizers_supported)
     file(APPEND "${_oddytwo_local_report}" "consumer_sanitizers=address,undefined\n")
@@ -1041,6 +1112,37 @@ function(oddytwo_run_installed_consumer)
   endif()
   if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
     oddytwo_assert_installed_test("${child_junit}" installed_consumer_collision "consumer_collision_route: PASS")
+    oddytwo_extract_collision_fire_record("${positive_test_log}"
+      fire_first_audible_sequence fire_first_audible_tick fire_first_audible_value
+      fire_last_audible_sequence fire_last_audible_tick fire_last_audible_value
+      fire_nonzero_count fire_sample_count
+      collision_fire_record_count)
+    if(NOT collision_fire_record_count EQUAL 1 OR
+       fire_first_audible_sequence STREQUAL "" OR
+       fire_first_audible_tick STREQUAL "" OR
+       fire_first_audible_value STREQUAL "" OR
+       fire_last_audible_sequence STREQUAL "" OR
+       fire_last_audible_tick STREQUAL "" OR
+       fire_last_audible_value STREQUAL "" OR
+       fire_nonzero_count STREQUAL "" OR
+       fire_sample_count STREQUAL "")
+      oddytwo_fail("installed Collision consumer emitted ${collision_fire_record_count} complete Fire records")
+    endif()
+    message(STATUS "consumer_collision_fire: PASS first_audible=${fire_first_audible_sequence}/${fire_first_audible_tick}/${fire_first_audible_value} last_audible=${fire_last_audible_sequence}/${fire_last_audible_tick}/${fire_last_audible_value} nonzero=${fire_nonzero_count} samples=${fire_sample_count}")
+    oddytwo_extract_collision_control_record("${positive_test_log}" "no-fire"
+      no_fire_outcome no_fire_count)
+    oddytwo_extract_collision_control_record("${positive_test_log}" "sound-disabled"
+      sound_disabled_outcome sound_disabled_count)
+    oddytwo_extract_collision_control_record("${positive_test_log}" "wrong-tune"
+      wrong_tune_outcome wrong_tune_count)
+    oddytwo_extract_collision_control_record("${positive_test_log}" "held-fire"
+      held_fire_outcome held_fire_count)
+    if(NOT no_fire_count EQUAL 1 OR NOT sound_disabled_count EQUAL 1 OR
+       NOT wrong_tune_count EQUAL 1 OR NOT held_fire_count EQUAL 1 OR
+       no_fire_outcome STREQUAL "" OR sound_disabled_outcome STREQUAL "" OR
+       wrong_tune_outcome STREQUAL "" OR held_fire_outcome STREQUAL "")
+      oddytwo_fail("installed Collision consumer did not emit each control outcome exactly once")
+    endif()
     set(expected_record "consumer_collision_control_rejected: disabled-snapshot; cause=collision-snapshot")
     oddytwo_run_sandbox("${_oddytwo_policy}" "collision_control_disabled_snapshot"
       control_output control_error control_result
@@ -1053,6 +1155,19 @@ function(oddytwo_run_installed_consumer)
       "${control_error}" "${expected_record}" control_accepted control_reason)
     if(NOT control_accepted)
       oddytwo_fail("disabled Collision snapshot did not produce the expected collision failure: ${control_reason}; output=${control_output}${control_error}")
+    endif()
+    set(expected_record "consumer_collision_control_rejected: wrong-selector; cause=selector-rejected")
+    oddytwo_run_sandbox("${_oddytwo_policy}" "collision_control_wrong_selector"
+      control_output control_error control_result
+      "${consumer_executable}" --collision
+      "${_oddytwo_detached_collision_firmware}"
+      "${_oddytwo_detached_collision_cartridge}"
+      "${_oddytwo_detached_collision_glyphs}"
+      --collision-control=wrong-selector)
+    oddytwo_classify_control("${control_result}" "${control_output}"
+      "${control_error}" "${expected_record}" control_accepted control_reason)
+    if(NOT control_accepted)
+      oddytwo_fail("wrong Collision selector did not produce the expected rejection: ${control_reason}; output=${control_output}${control_error}")
     endif()
   endif()
   foreach(marker IN LISTS _oddytwo_required_consumer_markers)
@@ -1233,7 +1348,20 @@ function(oddytwo_run_installed_consumer)
     string(JSON collision_evidence SET "${collision_evidence}" test_case "\"installed_consumer_collision\"")
     string(JSON collision_evidence SET "${collision_evidence}" result "\"passed\"")
     string(JSON collision_evidence SET "${collision_evidence}" disabled_snapshot "\"collision-snapshot\"")
+    string(JSON collision_evidence SET "${collision_evidence}" wrong_selector "\"selector-rejected\"")
     string(JSON collision_evidence SET "${collision_evidence}" installed_library_sha256 "\"${original_digest}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_first_audible_sequence "${fire_first_audible_sequence}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_first_audible_tick "${fire_first_audible_tick}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_first_audible_value "${fire_first_audible_value}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_last_audible_sequence "${fire_last_audible_sequence}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_last_audible_tick "${fire_last_audible_tick}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_last_audible_value "${fire_last_audible_value}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_nonzero_count "${fire_nonzero_count}")
+    string(JSON collision_evidence SET "${collision_evidence}" fire_sample_count "${fire_sample_count}")
+    string(JSON collision_evidence SET "${collision_evidence}" no_fire "\"${no_fire_outcome}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" sound_disabled "\"${sound_disabled_outcome}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" wrong_tune "\"${wrong_tune_outcome}\"")
+    string(JSON collision_evidence SET "${collision_evidence}" held_fire "\"${held_fire_outcome}\"")
     string(JSON collision_evidence SET "${collision_evidence}" assets "${collision_assets}")
     file(WRITE "${collision_report}" "${collision_evidence}\n")
   endif()

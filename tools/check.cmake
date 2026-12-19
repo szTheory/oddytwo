@@ -17,6 +17,35 @@ set(_oddytwo_check_script "${CMAKE_CURRENT_LIST_FILE}")
 set(_oddytwo_report "${BUILD_DIR}/check-report.txt")
 include("${SOURCE_DIR}/tools/check-inventory.cmake")
 
+function(check_native_stage_guard stage_dir)
+  file(GLOB_RECURSE installed_test_assets LIST_DIRECTORIES FALSE
+    "${stage_dir}/character-cartridge.bin"
+    "${stage_dir}/character-table.bin"
+    "${stage_dir}/oddytwo_emit_character_cartridge"
+    "${stage_dir}/oddytwo_emit_character_cartridge.exe"
+    "${stage_dir}/hello.rom"
+    "${stage_dir}/hello-*.bin"
+    "${stage_dir}/oddytwo_emit_hello_firmware*"
+    "${stage_dir}/joystick.rom"
+    "${stage_dir}/joystick-firmware.bin"
+    "${stage_dir}/collision.rom"
+    "${stage_dir}/collision-firmware.bin"
+    "${stage_dir}/collision-glyphs.bin"
+    "${stage_dir}/docking-beacon.bin"
+    "${stage_dir}/docking-beacon-shim.bin"
+    "${stage_dir}/oddytwo_emit_docking_beacon*")
+  if(installed_test_assets)
+    message(FATAL_ERROR "native package staging contains test inputs or their emitters")
+  endif()
+endfunction()
+
+if(DEFINED CHECK_STAGE_GUARD_DIR AND NOT CHECK_STAGE_GUARD_DIR STREQUAL "")
+  get_filename_component(_check_stage_guard_dir "${CHECK_STAGE_GUARD_DIR}" ABSOLUTE)
+  check_native_stage_guard("${_check_stage_guard_dir}")
+  message(STATUS "native_stage_guard: PASS")
+  return()
+endif()
+
 function(oddytwo_count_proof_marker output marker transport count_variable)
   # Compare complete records; only CTest/CMake's known output prefixes are
   # transport decoration. Preserve semicolons while splitting into lines.
@@ -87,7 +116,14 @@ elseif(QUALIFICATION_RUN_ID OR ODDYTWO_JOYSTICK_CARTRIDGE_PATH OR ODDYTWO_JOYSTI
   message(FATAL_ERROR "joystick qualification requires both rebuilt cartridge and firmware")
 endif()
 if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
-  list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
+  list(APPEND _oddytwo_required_consumer_markers
+    "consumer_collision_route: PASS"
+    "consumer_collision_fire_partition: PASS samples=1315"
+    "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
+    "consumer_collision_control: no-fire outcome=silent"
+    "consumer_collision_control: sound-disabled outcome=silent"
+    "consumer_collision_control: wrong-tune outcome=first-difference-340"
+    "consumer_collision_control: held-fire outcome=repeat-1052")
 elseif(QUALIFICATION_RUN_ID)
   message(FATAL_ERROR "full qualification requires the rebuilt Collision firmware, cartridge and glyph inputs")
 endif()
@@ -1396,19 +1432,7 @@ if(NOT DEFINED NEGATIVE_CONTROL OR NEGATIVE_CONTROL STREQUAL "")
 
   set(stage_dir "${BUILD_DIR}/stage")
   run_timed("install" "${CMAKE_COMMAND}" --install "${BUILD_DIR}" --config Release --prefix "${stage_dir}")
-  file(GLOB_RECURSE installed_test_assets LIST_DIRECTORIES FALSE
-    "${stage_dir}/character-cartridge.bin"
-    "${stage_dir}/character-table.bin"
-    "${stage_dir}/oddytwo_emit_character_cartridge"
-    "${stage_dir}/oddytwo_emit_character_cartridge.exe"
-    "${stage_dir}/hello.rom"
-    "${stage_dir}/hello-*.bin"
-    "${stage_dir}/oddytwo_emit_hello_firmware*"
-    "${stage_dir}/joystick.rom"
-    "${stage_dir}/joystick-firmware.bin")
-  if(installed_test_assets)
-    message(FATAL_ERROR "native package staging contains test inputs or their emitters")
-  endif()
+  check_native_stage_guard("${stage_dir}")
   if(NOT EXISTS "${stage_dir}/include/oddytwo/machine.h")
     message(FATAL_ERROR "installed native header is missing")
   endif()

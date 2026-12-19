@@ -32,6 +32,146 @@ joystick_y_delta	equ	03Dh
 joystick_inputs	equ	03Eh
 	ENDIF
 
+; Sound service state lives in IRAM 024h-02Fh so the frame IRQ's table copy,
+; which uses bank-zero R3/R4/R6, cannot clobber it. 02Eh-02Fh stay reserved.
+	IFDEF	COLLISION_DEMO
+sound_step		equ	024h
+sound_remaining		equ	025h
+sound_duration		equ	026h
+sound_tone0		equ	027h
+sound_tone1		equ	028h
+sound_tone2		equ	029h
+sound_control		equ	02Ah
+sound_dispatch_count	equ	02Bh
+sound_selector		equ	02Ch
+sound_saved_a		equ	02Dh
+; First address past the authored 32-byte record at 0077h-0096h.
+sound_tune_end		equ	097h
+	ENDIF
+
+; The guest calls the public sound entries at fixed page addresses. Each entry
+; is a 2-byte page-0 JMP; the bodies, parser and tune-table home stay together
+; in page 0 so MOVP never crosses a page and pages 1-3 are untouched.
+	IFDEF	COLLISION_DEMO
+	org	soundirq
+sound_irq_entry:
+	JMP	sound_irq_body
+
+	org	0046h
+sound_playsound_body:
+	DIS	I
+	SEL	RB0
+	MOV	R6,A			; selector survives the active-flag read
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	JB6	sound_playsound_done	; held Fire does not restart the tune
+	MOV	A,R6
+	XRL	A,#tune_explode		; admit only the exact documented selector
+	JNZ	sound_playsound_done
+	MOV	R0,#sound_step
+	MOV	A,#sound_tune_table & 0ffh
+	MOV	@R0,A
+	INC	R0
+	MOV	A,#1
+	MOV	@R0,A			; documented first-command delay
+	INC	R0
+	CLR	A
+	MOV	@R0,A
+	MOV	R0,#sound_selector
+	MOV	A,#tune_explode
+	MOV	@R0,A			; Phase 15 derives the score from this
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	ORL	A,#irq_sound
+	MOV	@R0,A
+sound_playsound_done:
+	SEL	RB1
+	EN	I
+	RET
+
+; The authored record occupies the reserved page-0 tune-table home at 0077h.
+; It is spliced in here so the default joystick image, assembled without
+; COLLISION_DEMO, never sees the include.
+	org	0077h
+	include	"collision-tune.a48"
+
+; The frame countdown calls this parser through the guest's 040Ah vector. It
+; parses exactly one command per call, writes the tone registers only after
+; selecting VDC-only P1, advances the stream pointer monotonically and returns
+; with RET. It must not clear the active flag, read A1h, or emit SEL/DIS/EN;
+; the stop command clears 03Fh bit 6 and the frame IRQ keeps the only RETR.
+	org	0097h
+sound_irq_body:
+	MOV	R0,#sound_dispatch_count
+	MOV	A,@R0
+	INC	A
+	MOV	@R0,A
+	MOV	R0,#sound_step
+	MOV	A,@R0
+	MOV	R1,A
+	MOVP	A,@A
+	MOV	R2,A
+	JB7	sound_tone
+	JB5	sound_silence
+	JMP	sound_stop
+sound_tone:
+	MOV	A,R2
+	ANL	A,#07Fh
+	MOV	R0,#sound_remaining
+	MOV	@R0,A
+	INC	R1
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0A7h
+	MOV	R4,#4
+sound_tone_loop:
+	MOV	A,R1
+	MOVP	A,@A
+	MOVX	@R0,A
+	INC	R0
+	INC	R1
+	DJNZ	R4,sound_tone_loop
+	JMP	sound_store_pointer
+sound_silence:
+	MOV	A,R2
+	ANL	A,#01Fh
+	MOV	R0,#sound_remaining
+	MOV	@R0,A
+	INC	R1
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0AAh
+	CLR	A
+	MOVX	@R0,A
+	JMP	sound_store_pointer
+sound_stop:
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R0,#0AAh
+	CLR	A
+	MOVX	@R0,A
+	MOV	R0,#03Fh
+	MOV	A,@R0
+	ANL	A,#0BFh
+	MOV	@R0,A
+sound_store_pointer:
+	MOV	A,R1
+	ADD	A,#(100h - sound_tune_end)
+	JC	sound_store_out_of_range
+	MOV	R0,#sound_step
+	MOV	A,R1
+	MOV	@R0,A
+	RET
+
+; A record that advances past 0096h must not dispatch another command. Clamp
+; the pointer to the terminator and take the stop path, which clears 03Fh bit 6
+; so the frame IRQ stops dispatching even when the 00h terminator is missing.
+	org	0F0h
+sound_store_out_of_range:
+	MOV	R1,#sound_tune_end - 1
+	JMP	sound_stop
+	ENDIF
+
 ; Direct graphics access for Collision leaves the grid enabled while blanking foreground.
 	IFDEF	COLLISION_DEMO
 	org	vdcenable
@@ -98,6 +238,20 @@ waitvsync_loop:
 selectgame_service:
 	DIS	I
 	SEL	RB0
+	IFDEF	COLLISION_DEMO
+	MOV	R0,#sound_step
+	CLR	A
+	MOV	R1,#01Ch		; 28 bytes: sound state through 03Fh
+selectgame_clear:
+	MOV	@R0,A
+	INC	R0
+	DJNZ	R1,selectgame_clear
+	MOV	A,#0B7h
+	OUTL	P1,A
+	MOV	R1,#0AAh
+	CLR	A
+	MOVX	@R1,A			; stop a tone left by a warm reset
+	ELSE
 	MOV	R0,#irq_wait_flag
 	CLR	A
 	MOV	@R0,A
@@ -115,6 +269,7 @@ selectgame_service:
 	MOV	@R0,A
 	INC	R0
 	MOV	@R0,A
+	ENDIF
 	SEL	RB1
 	EN	I
 	JMP	0408h
@@ -292,7 +447,11 @@ collision_snapshot_store:
 	MOV	R0,#03Fh
 	MOV	A,@R0
 	JB7	frame_irq_copy_table
+	IFDEF	COLLISION_DEMO
+	JMP	frame_irq_sound_check
+	ELSE
 	JMP	frame_irq_restore
+	ENDIF
 
 ; tableend leaves a zero count terminator at the descending table end.
 ; Counts and target addresses are guest data. R6 caps all copied bytes.
@@ -332,6 +491,23 @@ frame_irq_table_done:
 	MOV	A,@R0
 	ANL	A,#07Fh
 	MOV	@R0,A
+	IFDEF	COLLISION_DEMO
+; The tune advances only on the frame clock, after the snapshot and table work,
+; and only while the documented sound-active flag is set.
+frame_irq_sound_check:
+	JB6	frame_irq_sound_due
+	JMP	frame_irq_restore
+frame_irq_sound_due:
+	MOV	R0,#sound_remaining
+	MOV	A,@R0
+	JZ	frame_irq_sound_fire
+	DEC	A
+	MOV	@R0,A
+	JNZ	frame_irq_restore
+frame_irq_sound_fire:
+	CALL	040Ah
+	JMP	frame_irq_restore
+	ENDIF
 frame_irq_restore:
 	MOV	R0,#saved_p1
 	MOV	A,@R0
@@ -360,12 +536,14 @@ tableend_body:
 	RET
 
 ; The character ABI preserves the demo’s packed result in R7 across both digits.
+; The playsound entry takes the 2 bytes at 01A2h; the printchar body moves to
+; 01A4h so both guest-visible entry addresses stay fixed.
 	IFDEF	COLLISION_DEMO
-	org	printchar
-collision_printchar_entry:
-	JMP	collision_printchar_body
+	org	playsound
+sound_playsound_entry:
+	JMP	sound_playsound_body
 
-	org	01A0h
+	org	01A4h
 collision_printchar_body:
 	MOV	A,R0
 	MOV	R2,A
@@ -438,6 +616,10 @@ collision_printchar_merge:
 	MOV	A,R2
 	MOV	R0,A
 	RET
+
+	org	printchar
+collision_printchar_entry:
+	JMP	collision_printchar_body
 	ENDIF
 
 	end

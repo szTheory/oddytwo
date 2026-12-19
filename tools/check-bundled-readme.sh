@@ -1,54 +1,51 @@
 #!/bin/sh
-# Assert that the README bundled in a release archive is version-free.
+# Fail closed if the bundled README names a release version or tag.
 #
-# Usage: tools/check-bundled-readme.sh <libretro-archive|README.md>
-#
-# The bundled guide describes the latest download. A hard-coded release tag or
-# archive name goes stale the moment the next release is cut, so the release
-# workflow rejects one before it reaches users. Plain tool versions such as
-# "ES-DE 3.5.0" are not release references and are allowed.
+# The packaged README is the first thing a downloader reads, so a pinned
+# version there becomes a shipped defect: the text ages out with every
+# release. This check rejects any v/V-prefixed version token with two or more
+# components, any OddyTwo or release identifier followed by a dotted version
+# (with or without the word "version"), any releases/download/<version> path,
+# and any releases/tag/ link, wherever they appear, including across a line
+# wrap. Bare third-party versions such as ES-DE 3.5.0 or RetroArch 1.22.2 are
+# intentionally permitted, so a bare x.y.z token with no v/V prefix and no
+# OddyTwo/release context is not caught. It is invoked by
+# tools/package-libretro.sh on the staged README.md before the archive is
+# created.
 set -eu
 
-[ "$#" -eq 1 ] || {
-    printf 'Usage: %s <libretro-archive|README.md>\n' "$0" >&2
+if [ "$#" -ne 1 ]; then
+    printf '%s\n' "Usage: $0 <README path>" >&2
     exit 2
-}
+fi
 
-input=$1
-[ -f "$input" ] || {
-    printf 'check-bundled-readme: input-missing: %s\n' "$input" >&2
-    exit 1
-}
-
-scratch=$(mktemp -d)
-trap 'rm -rf -- "$scratch"' EXIT
-
-case "$input" in
-    *.tar.gz|*.tgz)
-        member=$(tar -tzf "$input" | grep -E '(^|/)README\.md$' | head -n 1 || :)
-        [ -n "$member" ] || {
-            printf 'check-bundled-readme: bundled-readme-missing: no README.md in %s\n' "$input" >&2
-            exit 1
-        }
-        tar -xzf "$input" -C "$scratch" "$member"
-        readme="$scratch/$member"
-        ;;
-    *)
-        readme=$input
-        ;;
-esac
-
-[ -f "$readme" ] || {
-    printf 'check-bundled-readme: bundled-readme-missing: %s\n' "$readme" >&2
-    exit 1
-}
-
-if matches=$(grep -nE \
-    '(^|[^A-Za-z0-9])(v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?|oddytwo-v?[0-9]+\.[0-9]+\.[0-9]+)' \
-    "$readme"); then
-    printf 'check-bundled-readme: bundled-readme-versioned: %s names a release version:\n%s\n' \
-        "$readme" "$matches" >&2
+readme=$1
+if [ ! -f "$readme" ] || [ ! -r "$readme" ]; then
+    printf '%s\n' "bundled README is missing or unreadable: $readme" >&2
     exit 1
 fi
 
-printf 'check-bundled-readme: ok: %s is version-free\n' "$readme"
+# Two passes per pattern. The line pass names the offending lines; the
+# stripped pass catches a token split across a source line wrap, which the
+# line pass cannot see. Either pass matching fails closed.
+scan() {
+    pattern=$1
+    cause=$2
+    line_matches=$(grep -n -E "$pattern" "$readme" || true)
+    if [ -n "$line_matches" ]; then
+        printf '%s\n%s\n' "bundled README $cause:" "$line_matches" >&2
+        return 1
+    fi
+    if tr -d '\n' < "$readme" | grep -q -E "$pattern"; then
+        printf '%s\n' "bundled README $cause: token split across a line wrap" >&2
+        return 1
+    fi
+    return 0
+}
+
+scan '[vV][0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan '([Oo]ddy[Tt]wo|[Rr]elease)[^0-9]{0,8}([Vv]ersion[^0-9]{0,8})?[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan 'releases/download/[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan 'releases/tag/' 'links a release tag' || exit 1
+
+printf '%s\n' 'bundled README is version-free.'

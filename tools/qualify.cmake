@@ -97,6 +97,29 @@ function(qualify_current_source_snapshot digest_output base_output)
   set(QUALIFY_SOURCE_INPUTS_JSON "${json_inputs}" PARENT_SCOPE)
 endfunction()
 
+function(qualify_check_bundled_readme)
+  execute_process(
+    COMMAND sh "${SOURCE_DIR}/tools/check-bundled-readme.sh" "${SOURCE_DIR}/docs/steam-deck.md"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 30
+    RESULT_VARIABLE bundled_readme_result
+    OUTPUT_VARIABLE bundled_readme_output
+    ERROR_VARIABLE bundled_readme_error
+  )
+  execute_process(
+    COMMAND sh "${SOURCE_DIR}/tools/check-bundled-readme-selftest.sh"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60
+    RESULT_VARIABLE bundled_readme_selftest_result
+    OUTPUT_VARIABLE bundled_readme_selftest_output
+    ERROR_VARIABLE bundled_readme_selftest_error
+  )
+  if(NOT bundled_readme_result EQUAL 0 OR NOT bundled_readme_selftest_result EQUAL 0)
+    qualify_fail("bundled README release gate: ${bundled_readme_output}${bundled_readme_error}${bundled_readme_selftest_output}${bundled_readme_selftest_error}")
+  endif()
+  message(STATUS "qualification_bundled_readme: PASS source=docs/steam-deck.md planted=rejected")
+endfunction()
+
 function(qualify_validate_character_fixture report_json artifact_root installed_digest)
   qualify_json_get(character_evidence "${report_json}" character_fixture)
   qualify_json_get(character_route "${character_evidence}" route_id)
@@ -267,7 +290,7 @@ endfunction()
 function(qualify_validate_collision_fixture report_json artifact_root installed_digest)
   qualify_json_get(collision "${report_json}" collision_fixture)
   foreach(field IN ITEMS profile_id board_id firmware_route_id cartridge_route_id
-      character_route_id test_case result disabled_snapshot installed_library_sha256)
+      character_route_id test_case result disabled_snapshot wrong_selector installed_library_sha256)
     qualify_json_get(${field} "${collision}" "${field}")
   endforeach()
   if(NOT profile_id STREQUAL "synthetic_ntsc_8244_frame_irq" OR
@@ -282,6 +305,75 @@ function(qualify_validate_collision_fixture report_json artifact_root installed_
   if(NOT disabled_snapshot STREQUAL "collision-snapshot")
     qualify_fail("Collision control cause differs from the required snapshot failure")
   endif()
+  if(NOT wrong_selector STREQUAL "selector-rejected")
+    qualify_fail("Collision selector control cause differs")
+  endif()
+  qualify_json_get(fire_first_audible_sequence "${collision}" fire_first_audible_sequence)
+  qualify_json_type(fire_first_audible_sequence_type "${collision}" fire_first_audible_sequence)
+  if(NOT fire_first_audible_sequence_type STREQUAL "NUMBER")
+    qualify_fail("Collision first-audible sample differs: sequence is not numeric")
+  endif()
+  if(NOT fire_first_audible_sequence STREQUAL "328")
+    qualify_fail("Collision first-audible sample differs: sequence ${fire_first_audible_sequence}")
+  endif()
+  qualify_json_get(fire_first_audible_tick "${collision}" fire_first_audible_tick)
+  qualify_json_type(fire_first_audible_tick_type "${collision}" fire_first_audible_tick)
+  if(NOT fire_first_audible_tick_type STREQUAL "NUMBER")
+    qualify_fail("Collision first-audible sample differs: tick is not numeric")
+  endif()
+  if(NOT fire_first_audible_tick STREQUAL "29848")
+    qualify_fail("Collision first-audible sample differs: tick ${fire_first_audible_tick}")
+  endif()
+  qualify_json_get(fire_first_audible_value "${collision}" fire_first_audible_value)
+  qualify_json_type(fire_first_audible_value_type "${collision}" fire_first_audible_value)
+  if(NOT fire_first_audible_value_type STREQUAL "NUMBER")
+    qualify_fail("Collision first-audible sample differs: value is not numeric")
+  endif()
+  if(NOT fire_first_audible_value STREQUAL "32767")
+    qualify_fail("Collision first-audible sample differs: value ${fire_first_audible_value}")
+  endif()
+  foreach(field IN ITEMS fire_last_audible_sequence fire_last_audible_tick
+      fire_last_audible_value fire_nonzero_count fire_sample_count)
+    qualify_json_get(${field} "${collision}" ${field})
+    qualify_json_type(${field}_type "${collision}" ${field})
+    if(field STREQUAL "fire_nonzero_count")
+      set(field_cause "Collision nonzero sample count differs")
+    elseif(field STREQUAL "fire_sample_count")
+      set(field_cause "Collision sample count differs")
+    else()
+      set(field_cause "Collision last-audible sample differs")
+    endif()
+    if(NOT ${field}_type STREQUAL "NUMBER")
+      qualify_fail("${field_cause}: ${field} is not numeric")
+    endif()
+  endforeach()
+  if(NOT fire_last_audible_sequence STREQUAL "1311")
+    qualify_fail("Collision last-audible sample differs: sequence ${fire_last_audible_sequence}")
+  endif()
+  if(NOT fire_last_audible_tick STREQUAL "119301")
+    qualify_fail("Collision last-audible sample differs: tick ${fire_last_audible_tick}")
+  endif()
+  if(NOT fire_last_audible_value STREQUAL "21844")
+    qualify_fail("Collision last-audible sample differs: value ${fire_last_audible_value}")
+  endif()
+  if(NOT fire_nonzero_count STREQUAL "176")
+    qualify_fail("Collision nonzero sample count differs: ${fire_nonzero_count}")
+  endif()
+  if(NOT fire_sample_count STREQUAL "1315")
+    qualify_fail("Collision sample count differs: ${fire_sample_count}")
+  endif()
+  foreach(field IN ITEMS no_fire sound_disabled wrong_tune held_fire)
+    qualify_json_get(${field} "${collision}" ${field})
+    qualify_json_type(${field}_type "${collision}" ${field})
+    if(NOT ${field}_type STREQUAL "STRING")
+      qualify_fail("Collision control outcome differs: ${field} is not a string")
+    endif()
+  endforeach()
+  if(NOT no_fire STREQUAL "silent" OR NOT sound_disabled STREQUAL "silent" OR
+     NOT wrong_tune STREQUAL "first-difference-340" OR
+     NOT held_fire STREQUAL "repeat-1052")
+    qualify_fail("Collision control outcome differs")
+  endif()
   foreach(asset IN ITEMS cartridge firmware glyphs)
     if(asset STREQUAL "cartridge")
       set(expected_extent 2048)
@@ -290,7 +382,7 @@ function(qualify_validate_collision_fixture report_json artifact_root installed_
     elseif(asset STREQUAL "firmware")
       set(expected_extent 1024)
       set(basename "collision-firmware.bin")
-      set(expected_digest "2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50")
+      set(expected_digest "3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296")
     else()
       set(expected_extent 512)
       set(basename "collision-glyphs.bin")
@@ -554,6 +646,12 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
     "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
     "consumer_joystick_route: PASS" "consumer_collision_route: PASS"
+    "consumer_collision_fire_partition: PASS samples=1315"
+    "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
+    "consumer_collision_control: no-fire outcome=silent"
+    "consumer_collision_control: sound-disabled outcome=silent"
+    "consumer_collision_control: wrong-tune outcome=first-difference-340"
+    "consumer_collision_control: held-fire outcome=repeat-1052"
     "package_source_denied: PASS"
     "package_missing_config: PASS" "package_missing_header: PASS"
     "package_missing_library: PASS" "package_noop_rejected: PASS"
@@ -845,7 +943,12 @@ function(qualify_report_control_names output)
     wrong_fixture_extent fixture_bytes_tampered wrong_character_control
     missing_hello_evidence wrong_hello_case wrong_hello_extent wrong_hello_digest wrong_hello_control
     missing_joystick_evidence wrong_joystick_case wrong_joystick_firmware wrong_joystick_control
-    missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control)
+    missing_collision_evidence wrong_collision_case wrong_collision_digest wrong_collision_control
+    wrong_collision_selector wrong_collision_fire_anchor wrong_collision_control_outcome
+    wrong_collision_last_anchor wrong_collision_counts
+    wrong_collision_sample_count wrong_collision_last_sequence
+    wrong_collision_last_value wrong_collision_first_tick
+    wrong_collision_first_value)
   if(ARGC GREATER 1 AND ARGV1 STREQUAL "ordinary")
     list(APPEND control_names zero_benchmark zero_driver_trial inconsistent_call_count inconsistent_buffer_total)
   endif()
@@ -947,6 +1050,37 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
     elseif(control STREQUAL "wrong_collision_control")
       string(JSON mutated SET "${mutated}" collision_fixture disabled_snapshot "\"unexpected-pass\"")
       set(expected_text "Collision control cause differs")
+    elseif(control STREQUAL "wrong_collision_selector")
+      string(JSON mutated SET "${mutated}" collision_fixture wrong_selector "\"unexpected-pass\"")
+      set(expected_text "Collision selector control cause differs")
+    elseif(control STREQUAL "wrong_collision_fire_anchor")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_first_audible_sequence "64")
+      set(expected_text "Collision first-audible sample differs")
+    elseif(control STREQUAL "wrong_collision_last_anchor")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_last_audible_tick "64")
+      set(expected_text "Collision last-audible sample differs")
+    elseif(control STREQUAL "wrong_collision_sample_count")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_sample_count "0")
+      set(expected_text "Collision sample count differs")
+    elseif(control STREQUAL "wrong_collision_last_sequence")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_last_audible_sequence "0")
+      set(expected_text "Collision last-audible sample differs: sequence")
+    elseif(control STREQUAL "wrong_collision_last_value")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_last_audible_value "0")
+      set(expected_text "Collision last-audible sample differs: value")
+    elseif(control STREQUAL "wrong_collision_first_tick")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_first_audible_tick "0")
+      set(expected_text "Collision first-audible sample differs: tick")
+    elseif(control STREQUAL "wrong_collision_first_value")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_first_audible_value "0")
+      set(expected_text "Collision first-audible sample differs: value")
+    elseif(control STREQUAL "wrong_collision_counts")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_nonzero_count "0")
+      string(JSON mutated SET "${mutated}" collision_fixture fire_sample_count "0")
+      set(expected_text "Collision nonzero sample count differs")
+    elseif(control STREQUAL "wrong_collision_control_outcome")
+      string(JSON mutated SET "${mutated}" collision_fixture no_fire "\"unexpected-pass\"")
+      set(expected_text "Collision control outcome differs")
     elseif(control STREQUAL "unknown_private_field")
       string(JSON mutated SET "${mutated}" unexpected_private_path "\"/outside/private/secret\"")
       set(expected_text "unknown report field")
@@ -1443,6 +1577,11 @@ if(QUALIFY_MODE STREQUAL "lifecycle-controls")
   message(STATUS "qualification lifecycle controls: PASS")
   return()
 endif()
+if(QUALIFY_MODE STREQUAL "release-gate")
+  qualify_check_bundled_readme()
+  message(STATUS "qualification release gate: PASS; no lane was built and no report was published")
+  return()
+endif()
 
 qualify_current_source_snapshot(_source_digest _source_base)
 set(_source_inputs_json "${QUALIFY_SOURCE_INPUTS_JSON}")
@@ -1518,7 +1657,7 @@ if(QUALIFY_WORKER)
       "-DCOLLISION_BUILD_DIR=${collision_build_dir}"
       -P "${SOURCE_DIR}/tools/build-collision.cmake"
     WORKING_DIRECTORY "${SOURCE_DIR}"
-    TIMEOUT 80 RESULT_VARIABLE collision_build_result
+    TIMEOUT 120 RESULT_VARIABLE collision_build_result
     OUTPUT_VARIABLE collision_build_output ERROR_VARIABLE collision_build_error)
   if(NOT collision_build_result EQUAL 0 OR
      NOT EXISTS "${collision_build_dir}/collision.rom" OR
@@ -1527,6 +1666,18 @@ if(QUALIFY_WORKER)
     qualify_fail("Collision source build failed: ${collision_build_result}; ${collision_build_output}${collision_build_error}")
   endif()
   qualify_timed_span(collision_build_seconds "${collision_build_output}${collision_build_error}" "Collision source build")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      "-DWORK_DIR=${QUALIFY_DIR}/firmware-layout-selftest"
+      "-DHELLO_BUILD_DIR=${hello_build_dir}"
+      -P "${SOURCE_DIR}/tools/check-firmware-layout-selftest.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60 RESULT_VARIABLE firmware_layout_selftest_result
+    OUTPUT_VARIABLE firmware_layout_selftest_output
+    ERROR_VARIABLE firmware_layout_selftest_error)
+  if(NOT firmware_layout_selftest_result EQUAL 0)
+    qualify_fail("firmware layout checker self-test failed: ${firmware_layout_selftest_result}; ${firmware_layout_selftest_output}${firmware_layout_selftest_error}")
+  endif()
   set(joystick_build_dir "${QUALIFY_DIR}/joystick-source-build")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" "-DHELLO_BUILD_DIR=${hello_build_dir}"
@@ -1540,6 +1691,22 @@ if(QUALIFY_WORKER)
      NOT EXISTS "${joystick_build_dir}/joystick-provenance.txt")
     qualify_fail("joystick source build failed: ${joystick_build_result}; ${joystick_build_output}${joystick_build_error}")
   endif()
+  qualify_check_bundled_readme()
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      "-DREBUILD_DIR=${collision_build_dir}"
+      "-DJOYSTICK_BUILD_DIR=${joystick_build_dir}"
+      "-DREADME=${SOURCE_DIR}/docs/steam-deck.md"
+      -P "${SOURCE_DIR}/tools/check-release-reproducibility.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60
+    RESULT_VARIABLE release_reproducibility_result
+    OUTPUT_VARIABLE release_reproducibility_output
+    ERROR_VARIABLE release_reproducibility_error)
+  if(NOT release_reproducibility_result EQUAL 0)
+    qualify_fail("release reproducibility: ${release_reproducibility_output}${release_reproducibility_error}")
+  endif()
+  message(STATUS "release_reproducibility: PASS")
   set(_lane_names ordinary)
   if(SANITIZERS)
     list(APPEND _lane_names sanitized)
@@ -1667,6 +1834,16 @@ if(NOT worker_result EQUAL 0)
   file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
   qualify_fail("qualification worker failed or timed out: ${worker_result}; ${worker_log}")
 endif()
+if(NOT worker_log MATCHES "qualification_bundled_readme: PASS")
+  file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
+  qualify_fail("worker did not run the bundled README release gate")
+endif()
+message(STATUS "qualification_bundled_readme: PASS; observed in qualification worker")
+if(NOT worker_log MATCHES "release_reproducibility: PASS")
+  file(REMOVE "${_qualify_candidate}" "${_qualify_temporary}" "${_qualify_final}")
+  qualify_fail("worker did not run the release reproducibility gate")
+endif()
+message(STATUS "release_reproducibility: PASS; observed in qualification worker")
 qualify_timed_span(_outer_worker_seconds "${worker_log}" "outer worker")
 if(NOT EXISTS "${_qualify_candidate}")
   qualify_fail("completed worker did not produce a candidate report")

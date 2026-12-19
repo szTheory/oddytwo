@@ -39,6 +39,8 @@ jobs:
         run: sh tools/check-version-consistency-selftest.sh
       - name: Check the bundled README is version-free
         run: tools/check-bundled-readme.sh docs/steam-deck.md
+      - name: Bundled README gate self-test
+        run: sh tools/check-bundled-readme-selftest.sh
       - name: Self-test the character fixture checker
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest

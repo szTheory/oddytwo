@@ -332,10 +332,12 @@ if(BUILD_TESTING)
       guest_raster_status
       guest_vdc_collision
       guest_audio_pattern
-      guest_sound_service_irq)
+      guest_sound_service_irq
+      guest_fire_tune)
     add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
   endforeach()
+  set_tests_properties(guest_fire_tune PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
 
   foreach(case_name IN ITEMS
       api_null_refusal
@@ -409,6 +411,8 @@ if(BUILD_TESTING)
     if(ODDYTWO_COLLISION_FIXTURE_DIR STREQUAL "")
       message(FATAL_ERROR "ODDYTWO_COLLISION_FIXTURE_DIR was configured but is empty")
     endif()
+    target_compile_definitions(oddytwo_av_tests PRIVATE
+      ODDYTWO_COLLISION_FIRMWARE_PATH="${ODDYTWO_COLLISION_FIXTURE_DIR}/collision-firmware.bin")
     list(APPEND installed_consumer_collision_args
       "-DODDYTWO_COLLISION_FIXTURE_DIR=${ODDYTWO_COLLISION_FIXTURE_DIR}")
   endif()
@@ -421,7 +425,9 @@ if(BUILD_TESTING)
     "-DODDYTWO_JOYSTICK_FIRMWARE_PATH=${ODDYTWO_JOYSTICK_FIRMWARE_PATH}"
     ${installed_consumer_collision_args}
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check.cmake")
-  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 30)
+  # The sanitized wrapper rebuilds the expanded Collision consumer before it runs;
+  # 30s sat within ~0.2s of the observed ceiling, so leave headroom instead of flaking.
+  set_tests_properties(installed_consumer_smoke PROPERTIES TIMEOUT 120)
 endif()
 
 if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")

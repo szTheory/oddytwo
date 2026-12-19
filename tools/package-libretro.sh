@@ -32,6 +32,12 @@ install -m 0644 "$root/packaging/libretro/THIRD-PARTY-NOTICES" "$package/"
 install -m 0644 "$root/LICENSE" "$package/"
 install -m 0644 "$root/docs/steam-deck.md" "$package/README.md"
 
+"$root/tools/check-libretro-stage.sh" "$package"
+cmp "$package/cores/oddytwo_libretro.so" "$build/oddytwo_libretro.so"
+cmp "$package/cores/oddytwo_libretro.info" "$root/src/libretro/oddytwo_libretro.info"
+cmp "$package/README.md" "$root/docs/steam-deck.md"
+"$root/tools/check-bundled-readme.sh" "$package/README.md"
+
 tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
 (cd "$stage" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 mv -- "$stage/$name.tar.gz" "$stage/$name.tar.gz.sha256" "$out/"

@@ -20,8 +20,9 @@ is excluded from release archives.
 | Shared `g7000.h` include | 9,263 bytes | `4fb1e7c65f833386bd0d580f11f8de5b1de8e25cff5ebdaa68cc4b6fea28176d` |
 | GPL text `COPYING` | 17,984 bytes | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
 | Rebuilt cartridge | 2,048 bytes | `dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af` |
-| Collision replacement firmware | 1,024 bytes | `2cc633584fc70a8404ad58b0cc16d68cec8a6297b4791fd11dfcba0583067f50` |
+| Collision replacement firmware | 1,024 bytes | `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296` |
 | Authored glyph table | 512 bytes | `ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6` |
+| Original tune source | 1,104 bytes | `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32` |
 
 ## Rebuild the local images
 
@@ -55,6 +56,67 @@ the wait flag and bounded descending table. The firmware also supplies the
 guest’s `vdcenable`, `gfxoff`, `gfxon`, `waitvsync`, `printchar`, joystick and
 table services. Graphics-off uses A0 `08h` and graphics-on uses `28h`, leaving
 the grid enabled while foreground characters are blanked for direct writes.
+
+The firmware supplies the guest’s `playsound` entry at `01A2h` and `soundirq`
+entry at `0044h` as 2-byte page-0 `JMP`s. The `soundirq` entry jumps to the
+79-byte parser body at `0097h`–`00E5h` with a 4-byte out-of-range stop handler
+at `00F0h`–`00F3h`, and the original 32-byte tune record occupies
+`0077h`–`0096h`; all three stay in page 0, so `MOVP` never crosses a page, and
+the layout checker pins each symbol’s range. The parser bounds the advanced
+record pointer against `0097h`; a truncated record that runs past `0096h`
+clamps to the `00h` terminator and takes the stop path, so it terminates and
+clears `03Fh` bit 6 without relying on finding a stop byte. The printchar body
+moves to `01A4h` behind the `01A2h` entry and keeps its `03EAh` target. Sound state
+occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh` reserved), with `03Fh` bit 6 as the
+documented sound-active flag. `playsound` admits only the exact `2Eh` selector,
+records the selector, and ignores held Fire while the flag is set. After the
+snapshot and table copy, the frame IRQ decrements the `025h` countdown and
+dispatches the guest’s `040Ah` vector on expiry; the `soundirq` body at `0097h`
+parses the record at `0077h`, increments the dispatch marker at `02Bh`, applies
+the tone command (bit 7 set, frame duration in bits 0–6) or the silence command
+(bit 5 set) with `P1=0B7h` before every `A7h`–`AAh` write, stores the new
+duration in `025h`, and clears `03Fh` bit 6 at the `00h` stop terminator. The
+record’s 2/3/2/2/2/3-frame events and one-frame silence are the cadence; no
+stub or fixed three-frame reload remains. The 24-shift sound service stays
+disabled.
+
+The original six-event record is an Apache-2.0 project work, not BIOS,
+disassembly or recorded material. Its command vocabulary is a tone command
+(bit 7 set, frame duration in bits 0–6, four inline `A7`/`A8`/`A9`/`AA` bytes),
+a silence command (bit 5 set, no parameters) and a stop command (neither bit).
+The six tone events last 2, 3, 2, 2, 2 and 3 frames with a one-frame silence
+after the fourth; volumes alternate 15 and 10, the record ends in the `00h`
+stop terminator, and no event sets AA bit 6. On the in-tree service-level
+timeline, the first audible sample is sequence 64 at tick 5824 and the last is
+sequence 1047 at tick 95277, with every sample from 1048 zero. Holding Fire
+repeats the tune sample-exactly 1052 samples later, because the stop and the
+next `playsound` land on frames 15 and 16 and 16 frames are exactly 95,732
+ticks. A warm reset clears IRAM
+`024h`–`03Fh` and writes `AA=0`, so the tune stops and the active flag clears.
+
+The relocated installed consumer runs the same unchanged guest with a one-frame
+Fire pulse (Fire at frame 3 + 100 ticks, release at frame 4 + 100 ticks) and
+drains the contiguous sample sequence through the frame-20 stop. Because the
+first dispatch IRQ shifts the absolute sequence, its timeline is not the
+in-tree offsets: the first audible sample is sequence 328 at tick 29848 with
+value 32767, the last audible sample is sequence 1311 at tick 119301 with value
+21844, samples from 1312 are zero, and 176 of the 1315 samples are nonzero. The
+first-to-last audible span is 983 samples, and the wrong-tune control's first
+difference is twelve samples after the first audible, at sequence 340. The
+installed consumer classifies four controls: `no-fire=silent`,
+`sound-disabled=silent`, `wrong-tune=first-difference-340` and
+`held-fire=repeat-1052`. Its 128-tick and 37-tick partitioned drains produce
+identical sequence, tick and value arrays, and the route reads only the public
+`read_audio`, `read_ram` and `copy_video` API.
+
+Evidence identity. The installed evidence is bound to the Collision replacement
+firmware `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`,
+the unchanged default joystick image
+`6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d`, and the
+original tune source
+`0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`. Each
+qualification lane executes 52 cases with 0 skipped, and 24 required proof
+markers (seven package and seventeen consumer) must each occur exactly once.
 
 The original snapshot read/store sequence begins at firmware offset `0x217`.
 The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
@@ -115,5 +177,5 @@ The regular-character test uses an opaque literal pixel with sprite 0 selected
 and expects destination mask `80h`; same-bounds transparent, separated and
 foreground-disabled controls expect zero. A second A2 read after the contact
 expects zero. The source route qualifies the synthetic destination-only latch,
-not hardware ghosting, quad collisions, stock firmware, Fire-triggered sound,
+not hardware ghosting, quad collisions, stock firmware, host audio playback,
 regional variants, physical hardware or general console compatibility.
