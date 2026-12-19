@@ -86,12 +86,28 @@ disassembly or recorded material. Its command vocabulary is a tone command
 a silence command (bit 5 set, no parameters) and a stop command (neither bit).
 The six tone events last 2, 3, 2, 2, 2 and 3 frames with a one-frame silence
 after the fourth; volumes alternate 15 and 10, the record ends in the `00h`
-stop terminator, and no event sets AA bit 6. The first audible sample is
-sequence 64 at tick 5824 and the last is sequence 1047 at tick 95277, with
-every sample from 1048 zero. Holding Fire repeats the tune sample-exactly 1052
-samples later, because the stop and the next `playsound` land on frames 15 and
-16 and 16 frames are exactly 95,732 ticks. A warm reset clears IRAM
+stop terminator, and no event sets AA bit 6. On the in-tree service-level
+timeline, the first audible sample is sequence 64 at tick 5824 and the last is
+sequence 1047 at tick 95277, with every sample from 1048 zero. Holding Fire
+repeats the tune sample-exactly 1052 samples later, because the stop and the
+next `playsound` land on frames 15 and 16 and 16 frames are exactly 95,732
+ticks. A warm reset clears IRAM
 `024h`–`03Fh` and writes `AA=0`, so the tune stops and the active flag clears.
+
+The relocated installed consumer runs the same unchanged guest with a one-frame
+Fire pulse (Fire at frame 3 + 100 ticks, release at frame 4 + 100 ticks) and
+drains the contiguous sample sequence through the frame-20 stop. Because the
+first dispatch IRQ shifts the absolute sequence, its timeline is not the
+in-tree offsets: the first audible sample is sequence 328 at tick 29848 with
+value 32767, the last audible sample is sequence 1311 at tick 119301 with value
+21844, samples from 1312 are zero, and 176 of the 1315 samples are nonzero. The
+first-to-last audible span is 983 samples, and the wrong-tune control's first
+difference is twelve samples after the first audible, at sequence 340. The
+installed consumer classifies four controls: `no-fire=silent`,
+`sound-disabled=silent`, `wrong-tune=first-difference-340` and
+`held-fire=repeat-1052`. Its 128-tick and 37-tick partitioned drains produce
+identical sequence, tick and value arrays, and the route reads only the public
+`read_audio`, `read_ram` and `copy_video` API.
 
 The original snapshot read/store sequence begins at firmware offset `0x217`.
 The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
@@ -152,5 +168,5 @@ The regular-character test uses an opaque literal pixel with sprite 0 selected
 and expects destination mask `80h`; same-bounds transparent, separated and
 foreground-disabled controls expect zero. A second A2 read after the contact
 expects zero. The source route qualifies the synthetic destination-only latch,
-not hardware ghosting, quad collisions, stock firmware, audible Fire-triggered
-sound, regional variants, physical hardware or general console compatibility.
+not hardware ghosting, quad collisions, stock firmware, host audio playback,
+regional variants, physical hardware or general console compatibility.
