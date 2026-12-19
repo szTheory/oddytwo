@@ -105,7 +105,7 @@ Debian x86-64 RetroArch. It checks steering, docking, the sound cue, restart,
 and refusal of modified content. ES-DE 3.5.0 on Linux passed a launch-argument
 probe with spaces in the directory and filename.
 
-On a physical Steam Deck, the v0.7.0-alpha.1 Linux x86-64 archive installed
+On a physical Steam Deck, the 2026-12-18 Linux x86-64 archive installed
 and ran over Flatpak RetroArch 1.22.2 at 360×243 and 59.83 Hz. The staged and
 installed cores loaded and unloaded cleanly, and the packaged generator
 produced the same bytes as the existing ES-DE fixture. Physical steering and
