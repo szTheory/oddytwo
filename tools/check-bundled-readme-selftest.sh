@@ -65,10 +65,18 @@ printf '%s\n' 'See https://github.com/szTheory/oddytwo/releases/tag/latest for t
     > "$tmp_root/tag.md"
 expect fail tag 'release tag' "$tmp_root/tag.md"
 
+# A token split across a source line wrap must be caught by the stripped pass.
+printf 'Built from v1.\n2.3 and released.\n' > "$tmp_root/wrapped.md"
+expect fail wrapped 'token split across a line wrap' "$tmp_root/wrapped.md"
+
+printf 'See https://github.com/szTheory/oddytwo/releases/ta\ng/latest for the archive.\n' \
+    > "$tmp_root/wrapped-tag.md"
+expect fail wrapped-tag 'token split across a line wrap' "$tmp_root/wrapped-tag.md"
+
 # A missing README must fail closed rather than compare as empty.
 expect fail missing 'missing or unreadable' "$tmp_root/absent.md"
 
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi
-printf '%s\n' 'bundled_readme_selftest: PASS version-free=pass pinned=rejected uppercase=rejected two-component=rejected oddy-context=rejected tag=rejected missing=rejected'
+printf '%s\n' 'bundled_readme_selftest: PASS version-free=pass pinned=rejected uppercase=rejected two-component=rejected oddy-context=rejected tag=rejected wrapped=rejected wrapped-tag=rejected missing=rejected'
