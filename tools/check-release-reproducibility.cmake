@@ -73,16 +73,16 @@ if(NOT _tune_sha STREQUAL "0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164
     "digest mismatch for ${_tune_source}: ${_tune_sha} != 0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32")
 endif()
 
-if(DEFINED JOYSTICK_BUILD_DIR AND NOT JOYSTICK_BUILD_DIR STREQUAL "")
-  get_filename_component(_joystick_dir "${JOYSTICK_BUILD_DIR}" ABSOLUTE)
-  release_check_identity(
-    "${_joystick_dir}/joystick-firmware.bin" 1024
-    "6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d"
-    _joystick_sha)
-  set(_joystick_identity "${_joystick_sha}")
-else()
-  set(_joystick_identity "skipped")
+if(NOT DEFINED JOYSTICK_BUILD_DIR OR JOYSTICK_BUILD_DIR STREQUAL "")
+  release_reproducibility_fail(
+    "Set JOYSTICK_BUILD_DIR to a completed joystick build directory")
 endif()
+get_filename_component(_joystick_dir "${JOYSTICK_BUILD_DIR}" ABSOLUTE)
+release_check_identity(
+  "${_joystick_dir}/joystick-firmware.bin" 1024
+  "6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d"
+  _joystick_sha)
+set(_joystick_identity "${_joystick_sha}")
 
 set(_provenance "${_rebuild_dir}/collision-provenance.txt")
 foreach(_record IN ITEMS
