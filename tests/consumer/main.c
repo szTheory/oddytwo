@@ -2512,11 +2512,11 @@ static int collision_enqueue_schedule(oddytwo_machine *machine,
     if (route->change_count + 1u > COLLISION_MAX_INPUT_EVENTS) return 0;
     oddytwo_input_event events[COLLISION_MAX_INPUT_EVENTS];
     memset(events, 0, sizeof(events));
-    events[0].guest_tick = collision_frame_tick(route->start_after_frame) + 1u;
+    events[0].guest_tick = collision_frame_tick(route->start_after_frame) + 100u;
     events[0].state.joystick_ports[0] = route->initial_buttons;
     for (size_t index = 0u; index < route->change_count; ++index) {
         events[index + 1u].guest_tick =
-            collision_frame_tick(route->changes[index].after_frame) + 1u;
+            collision_frame_tick(route->changes[index].after_frame) + 100u;
         events[index + 1u].state.joystick_ports[0] =
             route->changes[index].buttons;
     }
@@ -2613,6 +2613,146 @@ static int collision_run_route(const uint8_t *firmware,
         }
         *control_reached = 1;
     }
+    return 1;
+}
+
+static int collision_run_fire_route(const uint8_t *firmware,
+                                    const uint8_t *cartridge,
+                                    const uint8_t *glyphs,
+                                    int rejected,
+                                    int *control_reached)
+{
+    /* Fire held from the frame-three boundary admits the tune; the frame IRQ
+     * dispatches the guest vector on the fixed three-frame cadence. */
+    enum {
+        COLLISION_FIRE_LAST_FRAME = 12u,
+        COLLISION_FIRE_FIRST_DISPATCH = 5u,
+        COLLISION_FIRE_CADENCE = 3u
+    };
+    collision_run_state fire;
+    collision_run_state quiet;
+    memset(&fire, 0, sizeof(fire));
+    memset(&quiet, 0, sizeof(quiet));
+    fire.next_frame_sequence = 1u;
+    quiet.next_frame_sequence = 1u;
+    if (!collision_create_machine(firmware, cartridge, glyphs, &fire.machine) ||
+        !collision_create_machine(firmware, cartridge, glyphs, &quiet.machine)) {
+        oddytwo_machine_destroy(fire.machine);
+        oddytwo_machine_destroy(quiet.machine);
+        return collision_failure("Fire route machine creation failed");
+    }
+    oddytwo_input_event event;
+    memset(&event, 0, sizeof(event));
+    event.guest_tick = collision_frame_tick(3u) + 100u;
+    event.state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    if (oddytwo_machine_enqueue_input(fire.machine, &event, 1u) != ODDYTWO_STATUS_OK) {
+        oddytwo_machine_destroy(fire.machine);
+        oddytwo_machine_destroy(quiet.machine);
+        return collision_failure("Fire route bounded Fire scheduling failed");
+    }
+    memset(&event, 0xA5, sizeof(event));
+
+    for (uint32_t frame_number = 1u; frame_number <= COLLISION_FIRE_LAST_FRAME;
+         ++frame_number) {
+        collision_frame_output fire_frame;
+        collision_frame_output quiet_frame;
+        uint8_t fire_ram[ODDYTWO_RAM_BYTES];
+        uint8_t quiet_ram[ODDYTWO_RAM_BYTES];
+        char message[160];
+        if (!collision_run_to_frame(&fire, frame_number, &fire_frame, fire_ram) ||
+            !collision_run_to_frame(&quiet, frame_number, &quiet_frame, quiet_ram)) {
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return 0;
+        }
+        if (memcmp(fire_frame.pixels, quiet_frame.pixels,
+                   ODDYTWO_VIDEO_FRAME_BYTES) != 0 ||
+            fire_ram[0x20u] != quiet_ram[0x20u] ||
+            fire_ram[0x22u] != quiet_ram[0x22u] ||
+            fire_ram[0x3Du] != quiet_ram[0x3Du]) {
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return collision_failure(
+                "Fire route changed the raster, guest position, or snapshot");
+        }
+        if (rejected != 0) {
+            if ((fire_ram[0x3Fu] & 0x40u) != 0u || fire_ram[0x2Cu] != 0u ||
+                fire_ram[0x2Bu] != 0u) {
+                oddytwo_machine_destroy(fire.machine);
+                oddytwo_machine_destroy(quiet.machine);
+                return collision_failure("rejected selector changed the sound state");
+            }
+            continue;
+        }
+        if (frame_number < COLLISION_FIRE_FIRST_DISPATCH &&
+            ((fire_ram[0x3Fu] & 0x40u) != 0u || fire_ram[0x2Cu] != 0u ||
+             fire_ram[0x2Bu] != 0u || fire_ram[0x25u] != 0u)) {
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return collision_failure(
+                "Fire sound state advanced before the derived first-dispatch frame");
+        }
+        if (frame_number == COLLISION_FIRE_FIRST_DISPATCH &&
+            ((fire_ram[0x3Fu] & 0x40u) == 0u || fire_ram[0x2Cu] != 0x2Eu)) {
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return collision_failure(
+                "Fire admission did not set the active flag and selector by the first dispatch");
+        }
+        uint32_t expected_dispatch = 0u;
+        if (frame_number >= COLLISION_FIRE_FIRST_DISPATCH) {
+            expected_dispatch = (frame_number - COLLISION_FIRE_FIRST_DISPATCH) /
+                                    COLLISION_FIRE_CADENCE + 1u;
+        }
+        if (fire_ram[0x2Bu] != expected_dispatch) {
+            snprintf(message, sizeof(message),
+                     "Fire dispatch marker %u at frame %u, expected %u",
+                     (unsigned)fire_ram[0x2Bu], (unsigned)frame_number,
+                     (unsigned)expected_dispatch);
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return collision_failure(message);
+        }
+        uint8_t expected_remaining = 0u;
+        if (frame_number >= COLLISION_FIRE_FIRST_DISPATCH) {
+            expected_remaining =
+                (uint8_t)(COLLISION_FIRE_CADENCE -
+                          ((frame_number - COLLISION_FIRE_FIRST_DISPATCH) %
+                           COLLISION_FIRE_CADENCE));
+        }
+        if (fire_ram[0x25u] != expected_remaining) {
+            snprintf(message, sizeof(message),
+                     "Fire countdown %u at frame %u, expected %u",
+                     (unsigned)fire_ram[0x25u], (unsigned)frame_number,
+                     (unsigned)expected_remaining);
+            oddytwo_machine_destroy(fire.machine);
+            oddytwo_machine_destroy(quiet.machine);
+            return collision_failure(message);
+        }
+    }
+
+    uint64_t expected_samples = collision_frame_tick(COLLISION_FIRE_LAST_FRAME) / 91u;
+    uint64_t expected_tick = collision_frame_tick(COLLISION_FIRE_LAST_FRAME);
+    if (fire.guest_tick != expected_tick || quiet.guest_tick != expected_tick ||
+        fire.next_frame_sequence != (uint64_t)COLLISION_FIRE_LAST_FRAME + 1u ||
+        quiet.next_frame_sequence != (uint64_t)COLLISION_FIRE_LAST_FRAME + 1u ||
+        fire.next_sample_sequence != expected_samples ||
+        quiet.next_sample_sequence != expected_samples ||
+        fire.instructions == 0u || quiet.instructions == 0u) {
+        oddytwo_machine_destroy(fire.machine);
+        oddytwo_machine_destroy(quiet.machine);
+        return collision_failure(
+            "Fire route frame, audio, or instruction ledger did not complete exactly");
+    }
+    oddytwo_machine_destroy(fire.machine);
+    oddytwo_machine_destroy(quiet.machine);
+    if (rejected != 0) {
+        if (control_reached != NULL) *control_reached = 1;
+        return 1;
+    }
+    printf("consumer_collision_fire: PASS first_dispatch=%u cadence=%u\n",
+           (unsigned)COLLISION_FIRE_FIRST_DISPATCH,
+           (unsigned)COLLISION_FIRE_CADENCE);
     return 1;
 }
 
@@ -2728,6 +2868,8 @@ static int run_installed_collision(int argc, char **argv)
             if (!collision_run_route(firmware, cartridge, glyphs, routes[index],
                                      0, &control_reached)) return 1;
         }
+        if (!collision_run_fire_route(firmware, cartridge, glyphs, 0,
+                                      &control_reached)) return 1;
     }
     if (disabled_snapshot != 0) {
         if (control_reached == 0) return collision_failure("disabled snapshot control was not classified");
