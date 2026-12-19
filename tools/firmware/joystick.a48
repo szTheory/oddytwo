@@ -45,6 +45,8 @@ sound_control		equ	02Ah
 sound_dispatch_count	equ	02Bh
 sound_selector		equ	02Ch
 sound_saved_a		equ	02Dh
+; First address past the authored 32-byte record at 0077h-0096h.
+sound_tune_end		equ	097h
 	ENDIF
 
 ; The guest calls the public sound entries at fixed page addresses. Each entry
@@ -153,10 +155,21 @@ sound_stop:
 	ANL	A,#0BFh
 	MOV	@R0,A
 sound_store_pointer:
+	MOV	A,R1
+	ADD	A,#(100h - sound_tune_end)
+	JC	sound_store_out_of_range
 	MOV	R0,#sound_step
 	MOV	A,R1
 	MOV	@R0,A
 	RET
+
+; A record that advances past 0096h must not dispatch another command. Clamp
+; the pointer to the terminator and take the stop path, which clears 03Fh bit 6
+; so the frame IRQ stops dispatching even when the 00h terminator is missing.
+	org	0F0h
+sound_store_out_of_range:
+	MOV	R1,#sound_tune_end - 1
+	JMP	sound_stop
 	ENDIF
 
 ; Direct graphics access for Collision leaves the grid enabled while blanking foreground.

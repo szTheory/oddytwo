@@ -20,7 +20,7 @@ is excluded from release archives.
 | Shared `g7000.h` include | 9,263 bytes | `4fb1e7c65f833386bd0d580f11f8de5b1de8e25cff5ebdaa68cc4b6fea28176d` |
 | GPL text `COPYING` | 17,984 bytes | `edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6` |
 | Rebuilt cartridge | 2,048 bytes | `dda8e9be736b86d446f5ecd53b7972b50b05395d7a696392eb95186d3e9d21af` |
-| Collision replacement firmware | 1,024 bytes | `8c958f6d4350943de03424aa2262a70a366ddf092d205c720d41821cc37a9980` |
+| Collision replacement firmware | 1,024 bytes | `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296` |
 | Authored glyph table | 512 bytes | `ab8e9da70ab7401565c948ed2a65ca37ad5800598d76e08e0813bcafdfe113f6` |
 | Original tune source | 1,104 bytes | `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32` |
 
@@ -59,9 +59,13 @@ the grid enabled while foreground characters are blanked for direct writes.
 
 The firmware supplies the guest’s `playsound` entry at `01A2h` and `soundirq`
 entry at `0044h` as 2-byte page-0 `JMP`s. The `soundirq` entry jumps to the
-74-byte parser at `0097h`–`00E0h`, and the original 32-byte tune record
-occupies `0077h`–`0096h`; all three stay in page 0, so `MOVP` never crosses a
-page, and the layout checker pins each symbol’s range. The printchar body moves
+79-byte parser body at `0097h`–`00E5h` with a 4-byte out-of-range stop handler
+at `00F0h`–`00F3h`, and the original 32-byte tune record occupies
+`0077h`–`0096h`; all three stay in page 0, so `MOVP` never crosses a page, and
+the layout checker pins each symbol’s range. The parser bounds the advanced
+record pointer against `0097h`; a truncated record that runs past `0096h`
+clamps to the `00h` terminator and takes the stop path, so it terminates and
+clears `03Fh` bit 6 without relying on finding a stop byte. The printchar body moves
 to `01A4h` behind the `01A2h` entry and keeps its `03EAh` target. Sound state
 occupies IRAM `024h`–`02Fh` (`02Eh`–`02Fh` reserved), with `03Fh` bit 6 as the
 documented sound-active flag. `playsound` admits only the exact `2Eh` selector,

@@ -153,8 +153,9 @@ string(CONCAT _firmware_case_source
   "\tcpu\t8048\n"
   "\torg\t044h\n\tdb\t04h,97h\n"
   "\torg\t096h\n\tdb\t00h\n"
-  "\torg\t0E0h\n\tdb\t83h\n"
-  "\torg\t0F0h\n\tdb\t0B8h,0A7h,0B8h,0AAh,0B8h,0AAh\n"
+  "\torg\t0E5h\n\tdb\t83h\n"
+  "\torg\t0F0h\n\tdb\t0B9h,96h,04h,0CFh\n"
+  "\torg\t100h\n\tdb\t0B8h,0A7h,0B8h,0AAh,0B8h,0AAh\n"
   "\torg\t1A2h\n\tdb\t04h,46h\n"
   "\torg\t20Bh\n\tdb\t0B8h,0A1h,80h\n"
   "\torg\t217h\n\tdb\t0B8h,0A2h,80h,0B8h,3Dh,0A0h\n"
@@ -197,7 +198,7 @@ assemble_firmware_case(firmware_wrong_terminator "${_firmware_wrong_terminator_s
 run_case(firmware_wrong_terminator fail "tune record terminator"
   "${WORK_DIR}/firmware_wrong_terminator/firmware_wrong_terminator.bin")
 
-# The parser range 0x97-0xE0 may contain no RETR. Emit 93h at 0x97 and require
+# The parser range 0x97-0xE5 may contain no RETR. Emit 93h at 0x97 and require
 # the range-scoped check to reject it.
 string(REPLACE "\torg\t096h\n\tdb\t00h\n"
   "\torg\t096h\n\tdb\t00h\n\torg\t097h\n\tdb\t93h\n"

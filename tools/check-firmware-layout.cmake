@@ -277,7 +277,7 @@ if(_has_firmware)
   firmware_expect_byte(0x3EB "a4" "printchar entry operand")
 
   firmware_require_symbol(SOUND_PLAYSOUND_BODY 0 0xFF _playsound_body)
-  firmware_require_symbol(SOUND_IRQ_BODY 0x97 0xE0 _sound_irq_body)
+  firmware_require_symbol(SOUND_IRQ_BODY 0x97 0xE5 _sound_irq_body)
   firmware_require_symbol(SOUND_TUNE_TABLE 0x77 0x96 _sound_tune_table)
   firmware_require_symbol(COLLISION_PRINTCHAR_BODY 0x1A4 0x1FF _printchar_body)
   math(EXPR _playsound_low "${_playsound_body} & 0xFF")
@@ -309,11 +309,13 @@ if(_has_firmware)
   firmware_expect_occurrences("b8a7" 1 "tone-loop A7h base")
   firmware_expect_occurrences("b8aa" 2 "silence and stop AA=0 writes")
   # The authored record ends in its stop terminator at its last byte, and the
-  # parser's last byte is the RET. The parser range may contain no RETR, so the
-  # frame IRQ keeps the only RETR.
+  # parser's last byte is the RET. The out-of-range handler at 00F0h-00F3h
+  # clamps a record that advances past 0096h to the stop path. Neither range
+  # may contain a RETR, so the frame IRQ keeps the only RETR.
   firmware_expect_byte(0x96 "00" "tune record terminator")
-  firmware_expect_byte(0xE0 "83" "sound parser RET")
-  firmware_expect_occurrences_in_range(0x97 0xE0 "93" 0 "no RETR in the sound parser")
+  firmware_expect_byte(0xE5 "83" "sound parser RET")
+  firmware_expect_occurrences_in_range(0x97 0xE5 "93" 0 "no RETR in the sound parser")
+  firmware_expect_occurrences_in_range(0xF0 0xF3 "93" 0 "no RETR in the sound parser bound handler")
 
   # The ten IRAM equ values, selected by exact name, must be pairwise distinct
   # and inside the locked 024h-02Fh map.

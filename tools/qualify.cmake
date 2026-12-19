@@ -293,7 +293,7 @@ function(qualify_validate_collision_fixture report_json artifact_root installed_
     elseif(asset STREQUAL "firmware")
       set(expected_extent 1024)
       set(basename "collision-firmware.bin")
-      set(expected_digest "8c958f6d4350943de03424aa2262a70a366ddf092d205c720d41821cc37a9980")
+      set(expected_digest "3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296")
     else()
       set(expected_extent 512)
       set(basename "collision-glyphs.bin")
