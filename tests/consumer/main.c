@@ -2689,9 +2689,20 @@ static int collision_apply_tune_record(
     }
     if (patch_aa_only != 0) {
         static const size_t aa_offsets[6] = {4u, 9u, 14u, 19u, 25u, 30u};
+        for (size_t index = 0u; index < COLLISION_TUNE_RECORD_BYTES; ++index) {
+            int is_aa = 0;
+            for (size_t a = 0u; a < 6u; ++a) {
+                is_aa |= (index == aa_offsets[a]);
+            }
+            if (is_aa == 0 && replacement[index] != expected[index]) {
+                return collision_failure(
+                    "tune-record AA replacement changed a non-AA byte");
+            }
+        }
         for (size_t index = 0u; index < 6u; ++index) {
             size_t aa = aa_offsets[index];
-            if (replacement[aa] != (uint8_t)(expected[aa] & 0x7Fu)) {
+            if ((expected[aa] & 0x80u) == 0u ||
+                replacement[aa] != (uint8_t)(expected[aa] & 0x7Fu)) {
                 return collision_failure(
                     "tune-record AA replacement does not clear exactly bit 7");
             }
