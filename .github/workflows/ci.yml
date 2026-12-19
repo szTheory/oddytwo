@@ -1,10 +1,12 @@
-name: CI and prerelease
+name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
-    tags: ['v[0-9]*.[0-9]*.[0-9]*-alpha.*']
+    # Match stable and prerelease tags. The release workflow validates the
+    # exact version format before it packages anything.
+    tags: ['v*.*.*']
   schedule:
     - cron: '17 4 * * 1'
   workflow_dispatch:
@@ -13,8 +15,8 @@ permissions:
   contents: read
 
 # Superseded pull-request and branch runs are cancelled. A tag run is never
-# cancelled: it publishes a prerelease, so it must finish once started. The
-# event name is part of the group so a scheduled run cannot cancel a push run.
+# cancelled: it qualifies a release, so it must finish once started. The event
+# name is part of the group so a scheduled run cannot cancel a push run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
@@ -33,21 +35,26 @@ jobs:
         run: tools/check-public-tree.sh --history HEAD
       - name: Self-test the public tree guard
         run: sh tools/check-public-tree-selftest.sh
+      - name: Self-test the version consistency checker
+        run: sh tools/check-version-consistency-selftest.sh
+      - name: Check the bundled README is version-free
+        run: tools/check-bundled-readme.sh docs/steam-deck.md
+      - name: Bundled README gate self-test
+        run: sh tools/check-bundled-readme-selftest.sh
       - name: Self-test the character fixture checker
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest
           -P tools/check-character-fixture-selftest.cmake
-      - name: Self-test the bundled README release check
-        run: sh tools/check-bundled-readme-selftest.sh
-      - name: Self-test the libretro stage assertion
-        run: sh tools/check-libretro-stage-selftest.sh
-      - name: Self-test the native stage guard
-        run: sh tools/check-native-stage-guard-selftest.sh
       - name: Build and test
         run: |
           cmake -S . -B build/ci -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/ci --parallel
           ctest --test-dir build/ci --output-on-failure --no-tests=error -E '^installed_consumer_smoke$'
+      - name: Verify the tag matches the source versions
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: tools/check-version-consistency.sh "$VERSION"
       - name: Package tested native library
         if: github.ref_type == 'tag'
         env:
@@ -73,19 +80,43 @@ jobs:
               dpkg-query -W retroarch ffmpeg xvfb xdotool xauth libgl1-mesa-dri python3
               /verify/check-libretro-archive.sh "$1"
             ' oddytwo-verify "/release/oddytwo-$VERSION-linux-x86_64-libretro.tar.gz"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref_type == 'tag'
+
+  pr-gate:
+    name: PR canonical gate
+    # The intended full gate is
+    # `cmake -DSANITIZERS=OFF -P tools/qualify.cmake`. That route includes the
+    # installed-consumer source-read denial test, which is implemented with
+    # Darwin sandbox-exec and fails on non-Darwin hosts, so it cannot run here
+    # until the denial backend is portable. Pull requests instead run the same
+    # ordinary-lane configure, portable CTest suite and relocated native
+    # package smoke on Ubuntu. The full route remains on the macOS lane.
+    # This job is required only on pull requests; ci-gate allows it to be
+    # skipped elsewhere.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          name: linux-x86_64-release
-          path: dist/
-          if-no-files-found: error
-          retention-days: 7
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Configure and build the portable suite
+        run: |
+          cmake -S . -B build/pr-gate -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/pr-gate --parallel
+      - name: Run the portable suite
+        run: >-
+          ctest --test-dir build/pr-gate --output-on-failure --no-tests=error
+          -E '^installed_consumer_smoke$'
+      - name: Package and smoke the relocated native kit
+        run: tools/package-native.sh build/pr-gate dist pr-gate
 
   macos:
     name: macOS full qualification
     # macOS runners are shared across the account and queue for minutes. Run
     # this as a release gate, a weekly check and on demand, not per pull
-    # request. Do not make it a required status check; require the Linux job.
+    # request. ci-gate requires it on tag, schedule and manual runs and allows
+    # it to be skipped on pull requests and branch pushes.
     if: >-
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
@@ -99,31 +130,63 @@ jobs:
       - name: Qualify diagnostic and installed homebrew routes
         run: cmake -P tools/qualify.cmake
 
-  release:
-    name: Publish verified prerelease
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: [linux, macos]
+  # The only required status check. It waits for every job, then fails unless
+  # each job that applies to this event succeeded. A skipped job is accepted
+  # only where the event makes it inapplicable; an unexpected skip fails.
+  ci-gate:
+    name: ci-gate
+    if: always()
+    needs: [linux, pr-gate, macos]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
-    permissions:
-      contents: write
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: linux-x86_64-release
-          path: dist
-      - name: Publish
-        working-directory: dist
+      - name: Require every applicable job to succeed
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          PR_GATE_RESULT: ${{ needs.pr-gate.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
-          sha256sum --check SHA256SUMS
-          preview="oddytwo-$VERSION-linux-x86_64-libretro.tar.gz"
-          sha256sum --check --strict "$preview.sha256"
-          gh release create "$VERSION" --verify-tag --prerelease --latest=false \
-            --title "OddyTwo $VERSION" \
-            --notes "The Linux x86-64 libretro preview runs the original Docking Beacon guest and is exercised under pinned Linux RetroArch in CI. The native development kit qualifies the synthetic NTSC/8244 route with original replacement firmware across the original diagnostic and character cartridge, the original Docking Beacon, and Sören Gust's unmodified Hello v1.2, Joystick Demonstration v1.3 (eight directions and Fire) and Collision Demonstration v1.3 (four isolated collision classes and the original authored Fire-triggered tune), built, relocated and tested through its installed package. Stock firmware, PAL, host audio playback, and physical Steam Deck steering and docking-cue behavior remain unobserved." \
-            "$preview" "$preview.sha256" \
-            "oddytwo-$VERSION-linux-x86_64-native.tar.gz" SHA256SUMS
+          set -eu
+          failed=0
+
+          require_success() {
+            name=$1
+            result=$2
+            if [ "$result" != success ]; then
+              printf '::error title=ci-gate::%s did not succeed (result: %s)\n' "$name" "$result" >&2
+              failed=1
+            fi
+          }
+
+          allow_skip() {
+            name=$1
+            result=$2
+            case "$result" in
+              success) ;;
+              skipped) printf '%s skipped as expected for %s\n' "$name" "$EVENT_NAME" ;;
+              *)
+                printf '::error title=ci-gate::%s did not succeed (result: %s)\n' "$name" "$result" >&2
+                failed=1
+                ;;
+            esac
+          }
+
+          require_success linux "$LINUX_RESULT"
+
+          if [ "$EVENT_NAME" = pull_request ]; then
+            require_success pr-gate "$PR_GATE_RESULT"
+          else
+            allow_skip pr-gate "$PR_GATE_RESULT"
+          fi
+
+          if [ "$EVENT_NAME" = schedule ] ||
+             [ "$EVENT_NAME" = workflow_dispatch ] ||
+             [ "$REF_TYPE" = tag ]; then
+            require_success macos "$MACOS_RESULT"
+          else
+            allow_skip macos "$MACOS_RESULT"
+          fi
+
+          exit "$failed"

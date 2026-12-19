@@ -1,0 +1,84 @@
+# Release Please opens or updates a release pull request from conventional
+# commits on main. When that pull request merges, Release Please creates the
+# v* tag and the GitHub Release; release.yml then builds, attests and publishes
+# the assets. Release notes and CHANGELOG.md are owned by Release Please.
+#
+# Requires the RELEASE_PLEASE_TOKEN secret: a fine-grained PAT with contents
+# and pull-requests write access. GITHUB_TOKEN is intentionally not used
+# because a release created with it does not trigger release.yml.
+
+name: Release Please
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release Please
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+      version: ${{ steps.release.outputs.version }}
+      sha: ${{ steps.release.outputs.sha }}
+      prs_created: ${{ steps.release.outputs.prs_created }}
+    steps:
+      - name: Require RELEASE_PLEASE_TOKEN
+        env:
+          TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "${TOKEN:-}" ]; then
+            echo "::error::RELEASE_PLEASE_TOKEN is not configured. Add a fine-grained PAT with contents and pull-requests write access as an Actions secret. GITHUB_TOKEN is not used because its releases do not trigger release.yml."
+            exit 1
+          fi
+
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Skip a release commit that is already tagged
+        id: preflight
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -eu
+          should_run=true
+          case "${COMMIT_MESSAGE:-}" in
+            "chore(main): release "*)
+              version=${COMMIT_MESSAGE#chore(main): release }
+              version=${version%% (*}
+              tag="v$version"
+              if gh release view "$tag" >/dev/null 2>&1; then
+                echo "Release $tag already exists; skipping Release Please."
+                should_run=false
+              fi
+              ;;
+          esac
+          echo "should_run=$should_run" >> "$GITHUB_OUTPUT"
+
+      - name: Run Release Please
+        id: release
+        if: steps.preflight.outputs.should_run == 'true'
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json

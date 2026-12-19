@@ -26,6 +26,14 @@ qualification. The sanitizer lane is counted as passed only when the compiler
 probe succeeds and the instrumented semantics execute; an unavailable probe is
 reported explicitly and is not an instrumented pass.
 
+Pull requests run the ordinary-lane configure, the portable CTest suite and the
+relocated native package smoke on Ubuntu as the `PR canonical gate` job. The
+full qualifier's installed-consumer source-read denial test uses Darwin
+`sandbox-exec`, so macOS full qualification remains on the weekly, tag and
+manual lanes. The aggregate `ci-gate` job is the only required status check on
+`main`; it requires the Linux and PR gate jobs on pull requests and the macOS
+job on tag, schedule and manual runs.
+
 The qualifier locks its selected output root, uses separate ordinary and
 sanitized build trees, and serializes both lanes. Do not run concurrent checks
 against the same output root. The current report and per-lane evidence are
