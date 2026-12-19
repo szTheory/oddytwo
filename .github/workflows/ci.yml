@@ -37,6 +37,12 @@ jobs:
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest
           -P tools/check-character-fixture-selftest.cmake
+      - name: Self-test the bundled README release check
+        run: sh tools/check-bundled-readme-selftest.sh
+      - name: Self-test the libretro stage assertion
+        run: sh tools/check-libretro-stage-selftest.sh
+      - name: Self-test the native stage guard
+        run: sh tools/check-native-stage-guard-selftest.sh
       - name: Build and test
         run: |
           cmake -S . -B build/ci -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
