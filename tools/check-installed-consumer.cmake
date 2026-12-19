@@ -794,6 +794,8 @@ function(oddytwo_run_installed_consumer)
   endif()
   if(DEFINED ODDYTWO_COLLISION_FIXTURE_DIR)
     list(APPEND _oddytwo_required_consumer_markers "consumer_collision_route: PASS")
+    list(APPEND _oddytwo_required_consumer_markers
+      "consumer_collision_fire_partition: PASS samples=1315")
   endif()
   if(_oddytwo_sanitizers_supported)
     file(APPEND "${_oddytwo_local_report}" "consumer_sanitizers=address,undefined\n")

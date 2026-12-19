@@ -3079,6 +3079,33 @@ static int run_installed_collision(int argc, char **argv)
         }
         if (!collision_run_fire_route(firmware, cartridge, glyphs, 128u, 1, 0,
                                       NULL, &control_reached)) return 1;
+        static collision_fire_capture partition_full;
+        static collision_fire_capture partition_chunked;
+        memset(&partition_full, 0, sizeof(partition_full));
+        memset(&partition_chunked, 0, sizeof(partition_chunked));
+        if (!collision_run_fire_route(firmware, cartridge, glyphs, 128u, 0, 0,
+                                      &partition_full, &control_reached) ||
+            !collision_run_fire_route(firmware, cartridge, glyphs, 37u, 0, 0,
+                                      &partition_chunked, &control_reached)) {
+            return 1;
+        }
+        if (partition_full.sample_count != COLLISION_FIRE_SAMPLE_COUNT ||
+            partition_chunked.sample_count != COLLISION_FIRE_SAMPLE_COUNT) {
+            return collision_exit_failure(
+                "Fire partition sample counts differ from the frame-20 endpoint");
+        }
+        for (size_t index = 0u; index < partition_full.sample_count; ++index) {
+            if (partition_full.samples[index].sequence !=
+                    partition_chunked.samples[index].sequence ||
+                partition_full.samples[index].guest_tick !=
+                    partition_chunked.samples[index].guest_tick ||
+                partition_full.samples[index].value !=
+                    partition_chunked.samples[index].value) {
+                return collision_exit_failure(
+                    "Fire partition arrays differ by chunk size");
+            }
+        }
+        puts("consumer_collision_fire_partition: PASS samples=1315");
     }
     if (control == COLLISION_CONTROL_DISABLED_SNAPSHOT) {
         if (control_reached == 0) return collision_exit_failure("disabled snapshot control was not classified");
