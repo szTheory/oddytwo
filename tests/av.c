@@ -1772,10 +1772,26 @@ static int16_t tune_value(uint8_t volume)
 
 /* Stateful simulation of the VDC's published samples. It never calls
  * src/vdc8244.c and never reads the machine's audio queue. out is indexed by
- * sequence, so out[1] is sample 1 and out[0] is unused. */
-static void expected_tune_samples(const tune_write *writes, size_t write_count,
-                                  size_t target, int16_t *out)
+ * sequence, so out[1] is sample 1 and out[0] is unused.
+ *
+ * The core dispatches a guest write before the VDC publishes the sample for
+ * the same guest tick, so a write exactly on a sample tick is visible in that
+ * sample. This model applies writes with strict '<'. Requiring that no
+ * authored write lands on a sample boundary keeps both orderings in agreement
+ * and preserves the derived literal tables. */
+static int expected_tune_samples(const tune_write *writes, size_t write_count,
+                                 size_t target, int16_t *out)
 {
+    for (size_t index = 0u; index < write_count; ++index) {
+        uint64_t write_tick =
+            frame_irq_tick(writes[index].frame) + writes[index].offset;
+        if (write_tick % ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS == 0u) {
+            fprintf(stderr,
+                    "guest_fire_tune: tune_write_on_sample_boundary index=%zu tick=%llu\n",
+                    index, (unsigned long long)write_tick);
+            return 0;
+        }
+    }
     uint32_t tone_shift = 0u;
     uint8_t shifted_bit = 0u;
     uint8_t sound_control = 0u;
@@ -1805,6 +1821,7 @@ static void expected_tune_samples(const tune_write *writes, size_t write_count,
         }
         out[sample] = value;
     }
+    return 1;
 }
 
 static int find_unique_tune_record(const char *case_name, const uint8_t *image,
@@ -2072,9 +2089,12 @@ static int run_qualified_subrun(void)
     if (!read_collision_firmware(case_name, firmware)) return 0;
 
     static int16_t model[TUNE_QUALIFIED_SAMPLES + 1u];
-    expected_tune_samples(qualified_tune_writes,
-                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
-                          TUNE_QUALIFIED_SAMPLES, model);
+    if (!expected_tune_samples(qualified_tune_writes,
+                               sizeof(qualified_tune_writes) /
+                                   sizeof(qualified_tune_writes[0]),
+                               TUNE_QUALIFIED_SAMPLES, model)) {
+        return 0;
+    }
     if (!assert_tune_run_table(case_name, model, 1u, 1047u,
                                qualified_tune_literals,
                                sizeof(qualified_tune_literals) /
@@ -2360,12 +2380,16 @@ static int run_wrong_tune_subrun(void)
 
     static int16_t qualified_model[TUNE_CONTROL_SAMPLES + 1u];
     static int16_t wrong_model[TUNE_CONTROL_SAMPLES + 1u];
-    expected_tune_samples(qualified_tune_writes,
-                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
-                          TUNE_CONTROL_SAMPLES, qualified_model);
-    expected_tune_samples(wrong_tune_writes,
-                          sizeof(wrong_tune_writes) / sizeof(wrong_tune_writes[0]),
-                          TUNE_CONTROL_SAMPLES, wrong_model);
+    if (!expected_tune_samples(qualified_tune_writes,
+                               sizeof(qualified_tune_writes) /
+                                   sizeof(qualified_tune_writes[0]),
+                               TUNE_CONTROL_SAMPLES, qualified_model) ||
+        !expected_tune_samples(wrong_tune_writes,
+                               sizeof(wrong_tune_writes) /
+                                   sizeof(wrong_tune_writes[0]),
+                               TUNE_CONTROL_SAMPLES, wrong_model)) {
+        return 0;
+    }
     if (!assert_tune_run_table(case_name, wrong_model, 1u, 1047u,
                                wrong_tune_literals,
                                sizeof(wrong_tune_literals) /
@@ -2487,9 +2511,12 @@ static int run_held_fire_subrun(void)
     if (!read_collision_firmware(case_name, firmware)) return 0;
 
     static int16_t model[TUNE_HELD_FIRE_SAMPLES + 1u];
-    expected_tune_samples(qualified_tune_writes,
-                          sizeof(qualified_tune_writes) / sizeof(qualified_tune_writes[0]),
-                          TUNE_HELD_FIRE_SAMPLES, model);
+    if (!expected_tune_samples(qualified_tune_writes,
+                               sizeof(qualified_tune_writes) /
+                                   sizeof(qualified_tune_writes[0]),
+                               TUNE_HELD_FIRE_SAMPLES, model)) {
+        return 0;
+    }
 
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
     build_held_fire_cartridge(cartridge);
