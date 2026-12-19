@@ -185,8 +185,14 @@ foreach(_collision_pass IN ITEMS first second)
 
   collision_run("assemble Collision guest ${_collision_pass}" 30 "${_guest_stage}" "${_asl}" -q collision.a48)
   collision_run("extract Collision guest ${_collision_pass}" 30 "${_guest_stage}" "${_p2bin}" collision.p collision.rom -r 1024-3071)
-  collision_run("assemble Collision firmware ${_collision_pass}" 30 "${_firmware_stage}" "${_asl}" -q -D COLLISION_DEMO joystick.a48)
+  collision_run("assemble Collision firmware ${_collision_pass}" 30 "${_firmware_stage}" "${_asl}" -q -L -D COLLISION_DEMO joystick.a48)
   collision_run("extract Collision firmware ${_collision_pass}" 30 "${_firmware_stage}" "${_p2bin}" joystick.p collision-firmware.bin -r 0-1023)
+  collision_run("check Collision firmware layout ${_collision_pass}" 30 "${_firmware_stage}"
+    "${CMAKE_COMMAND}"
+    "-DLISTING=${_firmware_stage}/joystick.lst"
+    "-DFIRMWARE=${_firmware_stage}/collision-firmware.bin"
+    "-DRESULT=${_firmware_stage}/firmware-layout.txt"
+    -P "${_collision_project_root}/tools/check-firmware-layout.cmake")
   collision_run("assemble Collision glyphs ${_collision_pass}" 30 "${_glyph_stage}" "${_asl}" -q collision-glyphs.a48)
   collision_run("extract Collision glyphs ${_collision_pass}" 30 "${_glyph_stage}" "${_p2bin}" collision-glyphs.p collision-glyphs.bin -r 0-511)
 
@@ -213,6 +219,13 @@ foreach(_collision_pass IN ITEMS first second)
     set(_collision_${_asset}_${_collision_pass}_file "${_asset_file}")
   endforeach()
 endforeach()
+
+# Prove the layout checker itself is not a no-op, once per recipe run.
+collision_run("self-test Collision firmware layout checker" 60 "${_collision_work_dir}"
+  "${CMAKE_COMMAND}"
+  "-DWORK_DIR=${_collision_work_dir}/layout-selftest"
+  "-DHELLO_BUILD_DIR=${_hello_build_dir}"
+  -P "${_collision_project_root}/tools/check-firmware-layout-selftest.cmake")
 
 foreach(_asset IN ITEMS guest firmware glyphs)
   if(NOT _collision_${_asset}_first_sha256 STREQUAL _collision_${_asset}_second_sha256)
@@ -290,5 +303,26 @@ file(WRITE "${_collision_provenance}"
   "rom_extent=${_collision_rom_extent}\n"
   "rom_sha256=${_collision_final_rom_sha256}\n"
   "independent_assemblies=match\n")
+
+# Quote the first pass's listing proof so the provenance cannot claim a layout
+# check that did not run.
+set(_collision_layout_record "${_collision_work_dir}/firmware-first/firmware-layout.txt")
+if(NOT EXISTS "${_collision_layout_record}")
+  message(FATAL_ERROR "First Collision firmware layout check did not write its record")
+endif()
+foreach(_required IN ITEMS
+    "^firmware_layout=no-overlap$"
+    "^firmware_max_address=0x[0-9a-f]+$"
+    "^firmware_entry_playsound=0x1a2$"
+    "^firmware_entry_soundirq=0x44$"
+    "^firmware_sound_check=0x[0-9a-f]+$")
+  file(STRINGS "${_collision_layout_record}" _collision_layout_match REGEX "${_required}")
+  if(NOT _collision_layout_match)
+    message(FATAL_ERROR "First Collision firmware layout record is missing ${_required}")
+  endif()
+endforeach()
+file(READ "${_collision_layout_record}" _collision_layout_provenance)
+file(APPEND "${_collision_provenance}" "${_collision_layout_provenance}")
+
 file(WRITE "${_collision_complete}" "collision.rom, collision-firmware.bin, and collision-glyphs.bin validated\n")
 message(STATUS "Collision v1.3, original firmware, and authored glyphs reproduced: ${_collision_build_dir}")

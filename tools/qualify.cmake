@@ -1518,7 +1518,7 @@ if(QUALIFY_WORKER)
       "-DCOLLISION_BUILD_DIR=${collision_build_dir}"
       -P "${SOURCE_DIR}/tools/build-collision.cmake"
     WORKING_DIRECTORY "${SOURCE_DIR}"
-    TIMEOUT 80 RESULT_VARIABLE collision_build_result
+    TIMEOUT 120 RESULT_VARIABLE collision_build_result
     OUTPUT_VARIABLE collision_build_output ERROR_VARIABLE collision_build_error)
   if(NOT collision_build_result EQUAL 0 OR
      NOT EXISTS "${collision_build_dir}/collision.rom" OR
@@ -1527,6 +1527,18 @@ if(QUALIFY_WORKER)
     qualify_fail("Collision source build failed: ${collision_build_result}; ${collision_build_output}${collision_build_error}")
   endif()
   qualify_timed_span(collision_build_seconds "${collision_build_output}${collision_build_error}" "Collision source build")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}"
+      "-DWORK_DIR=${QUALIFY_DIR}/firmware-layout-selftest"
+      "-DHELLO_BUILD_DIR=${hello_build_dir}"
+      -P "${SOURCE_DIR}/tools/check-firmware-layout-selftest.cmake"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    TIMEOUT 60 RESULT_VARIABLE firmware_layout_selftest_result
+    OUTPUT_VARIABLE firmware_layout_selftest_output
+    ERROR_VARIABLE firmware_layout_selftest_error)
+  if(NOT firmware_layout_selftest_result EQUAL 0)
+    qualify_fail("firmware layout checker self-test failed: ${firmware_layout_selftest_result}; ${firmware_layout_selftest_output}${firmware_layout_selftest_error}")
+  endif()
   set(joystick_build_dir "${QUALIFY_DIR}/joystick-source-build")
   execute_process(
     COMMAND "${CMAKE_COMMAND}" "-DHELLO_BUILD_DIR=${hello_build_dir}"
