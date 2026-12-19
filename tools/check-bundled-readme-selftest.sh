@@ -60,6 +60,19 @@ expect fail two-component 'release version' "$tmp_root/two-component.md"
 printf '%s\n' 'OddyTwo 1.2.3 is the pinned build.' > "$tmp_root/oddy-context.md"
 expect fail oddy-context 'release version' "$tmp_root/oddy-context.md"
 
+# The natural "OddyTwo version 1.2.3" phrasing must be rejected.
+printf '%s\n' 'OddyTwo version 1.2.3 is the pinned build.' > "$tmp_root/oddy-version.md"
+expect fail oddy-version 'release version' "$tmp_root/oddy-version.md"
+
+# "release version" with the extra word must be rejected too.
+printf '%s\n' 'OddyTwo release version 1.2.3 is the pinned build.' > "$tmp_root/release-version.md"
+expect fail release-version 'release version' "$tmp_root/release-version.md"
+
+# A bare version in a releases/download/ path must be rejected.
+printf '%s\n' 'See https://github.com/szTheory/oddytwo/releases/download/1.2.3/x.tar.gz for the archive.' \
+    > "$tmp_root/download.md"
+expect fail download 'release version' "$tmp_root/download.md"
+
 # A releases/tag/ link with no version token must be rejected by name.
 printf '%s\n' 'See https://github.com/szTheory/oddytwo/releases/tag/latest for the archive.' \
     > "$tmp_root/tag.md"
@@ -79,4 +92,4 @@ expect fail missing 'missing or unreadable' "$tmp_root/absent.md"
 if [ "$fail" -ne 0 ]; then
     exit 1
 fi
-printf '%s\n' 'bundled_readme_selftest: PASS version-free=pass pinned=rejected uppercase=rejected two-component=rejected oddy-context=rejected tag=rejected wrapped=rejected wrapped-tag=rejected missing=rejected'
+printf '%s\n' 'bundled_readme_selftest: PASS version-free=pass pinned=rejected uppercase=rejected two-component=rejected oddy-context=rejected oddy-version=rejected release-version=rejected download=rejected tag=rejected wrapped=rejected wrapped-tag=rejected missing=rejected'

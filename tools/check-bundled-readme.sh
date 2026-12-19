@@ -4,7 +4,8 @@
 # The packaged README is the first thing a downloader reads, so a pinned
 # version there becomes a shipped defect: the text ages out with every
 # release. This check rejects any v/V-prefixed version token with two or more
-# components, any OddyTwo or release identifier followed by a dotted version,
+# components, any OddyTwo or release identifier followed by a dotted version
+# (with or without the word "version"), any releases/download/<version> path,
 # and any releases/tag/ link, wherever they appear, including across a line
 # wrap. Bare third-party versions such as ES-DE 3.5.0 or RetroArch 1.22.2 are
 # intentionally permitted, so a bare x.y.z token with no v/V prefix and no
@@ -43,7 +44,8 @@ scan() {
 }
 
 scan '[vV][0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
-scan '([Oo]ddy[Tt]wo|[Rr]elease)[^0-9]{0,8}[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan '([Oo]ddy[Tt]wo|[Rr]elease)[^0-9]{0,8}([Vv]ersion[^0-9]{0,8})?[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan 'releases/download/[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
 scan 'releases/tag/' 'links a release tag' || exit 1
 
 printf '%s\n' 'bundled README is version-free.'
