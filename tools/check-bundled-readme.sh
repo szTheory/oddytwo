@@ -3,10 +3,14 @@
 #
 # The packaged README is the first thing a downloader reads, so a pinned
 # version there becomes a shipped defect: the text ages out with every
-# release. This check rejects any three-component lowercase-v release token
+# release. This check rejects any v/V-prefixed version token with two or more
+# components, any OddyTwo or release identifier followed by a dotted version,
 # and any releases/tag/ link, wherever they appear, including across a line
-# wrap. It is invoked by tools/package-libretro.sh on the staged README.md
-# before the archive is created.
+# wrap. Bare third-party versions such as ES-DE 3.5.0 or RetroArch 1.22.2 are
+# intentionally permitted, so a bare x.y.z token with no v/V prefix and no
+# OddyTwo/release context is not caught. It is invoked by
+# tools/package-libretro.sh on the staged README.md before the archive is
+# created.
 set -eu
 
 if [ "$#" -ne 1 ]; then
@@ -38,7 +42,8 @@ scan() {
     return 0
 }
 
-scan 'v[0-9]+\.[0-9]+\.[0-9]+' 'names a release version' || exit 1
+scan '[vV][0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
+scan '([Oo]ddy[Tt]wo|[Rr]elease)[^0-9]{0,8}[0-9]+\.[0-9]+(\.[0-9]+)?' 'names a release version' || exit 1
 scan 'releases/tag/' 'links a release tag' || exit 1
 
 printf '%s\n' 'bundled README is version-free.'
