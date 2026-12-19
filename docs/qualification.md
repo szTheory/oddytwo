@@ -50,7 +50,7 @@ playback test. Its gameplay observations are independent of the installed
 diagnostic fixture and its benchmark.
 
 Each lane also retains the eight inherited behavior controls, seven separate
-installed-package outcomes, and eight installed-consumer proof markers. Added
+installed-package outcomes, and seventeen installed-consumer proof markers. Added
 controls exercise a real subprocess timeout, guest work-budget exhaustion,
 an unsupported-opcode guest stop, and missing, empty, or skipped execution
 records through the same classifier and parser used by the positive lane.

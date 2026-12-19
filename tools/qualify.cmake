@@ -616,6 +616,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
     "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
     "consumer_joystick_route: PASS" "consumer_collision_route: PASS"
+    "consumer_collision_fire_partition: PASS samples=1315"
     "consumer_collision_invariants: PASS frames=3-20 keyframes=7"
     "consumer_collision_control: no-fire outcome=silent"
     "consumer_collision_control: sound-disabled outcome=silent"
