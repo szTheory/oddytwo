@@ -2166,6 +2166,11 @@ static int run_installed_joystick(int argc, char **argv)
 #define COLLISION_AUDIO_CAPACITY 328u
 #define COLLISION_MAX_INPUT_EVENTS 8u
 #define COLLISION_MAX_ROUTE_FRAMES 152u
+#define COLLISION_FIRE_FIRST_AUDIBLE 328u
+#define COLLISION_FIRE_LAST_AUDIBLE 1311u
+#define COLLISION_FIRE_NONZERO 176u
+#define COLLISION_FIRE_SAMPLE_COUNT 1315u
+#define COLLISION_FIRE_SAMPLE_CAPACITY 1400u
 
 static const uint8_t collision_firmware_label[] = "installed Collision firmware";
 static const uint8_t collision_cartridge_label[] = "installed Collision cartridge";
@@ -2197,6 +2202,58 @@ typedef struct collision_route_case {
     uint32_t last_frame;
 } collision_route_case;
 
+typedef struct collision_fire_capture {
+    oddytwo_audio_sample samples[COLLISION_FIRE_SAMPLE_CAPACITY];
+    size_t sample_count;
+} collision_fire_capture;
+
+typedef struct collision_fire_run {
+    uint64_t sequence;
+    uint32_t count;
+    int16_t value;
+} collision_fire_run;
+
+/* The qualified installed Fire run, derived independently from the authored
+ * score and the frame-IRQ formula. Each entry covers [sequence, sequence+count)
+ * at the given value; every sequence not covered is zero.
+ *
+ * The installed guest calls playsound from inside its frame loop rather than at
+ * tick zero, so the parser's four-write span commits one sample (91 ticks)
+ * later than the synthetic Phase 15 guest's schedule. This table is exactly
+ * the Phase 15 independently derived in-tree run table shifted by 264 samples,
+ * the first-audible offset between the two schedules. */
+static const collision_fire_run collision_fire_runs[] = {
+    {328u, 4u, 32767},  {424u, 4u, 32767},  {460u, 4u, 21844},
+    {508u, 4u, 21844},  {556u, 4u, 21844},  {604u, 4u, 21844},
+    {652u, 3u, 21844},  {655u, 5u, 32767},  {688u, 4u, 32767},
+    {720u, 4u, 32767},  {752u, 4u, 32767},  {784u, 3u, 32767},
+    {787u, 5u, 21844},  {812u, 4u, 21844},  {836u, 4u, 21844},
+    {860u, 4u, 21844},  {884u, 4u, 21844},  {908u, 4u, 21844},
+    {984u, 4u, 32767},  {1000u, 4u, 32767}, {1016u, 4u, 32767},
+    {1032u, 4u, 32767}, {1048u, 4u, 32767}, {1064u, 4u, 32767},
+    {1080u, 4u, 32767}, {1096u, 4u, 32767}, {1112u, 4u, 32767},
+    {1116u, 4u, 21844}, {1128u, 4u, 21844}, {1140u, 4u, 21844},
+    {1152u, 4u, 21844}, {1164u, 4u, 21844}, {1176u, 4u, 21844},
+    {1188u, 4u, 21844}, {1200u, 4u, 21844}, {1212u, 4u, 21844},
+    {1224u, 4u, 21844}, {1236u, 4u, 21844}, {1248u, 4u, 21844},
+    {1260u, 4u, 21844}, {1272u, 4u, 21844}, {1284u, 4u, 21844},
+    {1296u, 4u, 21844}, {1308u, 4u, 21844}
+};
+
+static int16_t collision_fire_expected_value(uint64_t sequence)
+{
+    for (size_t index = 0u;
+         index < sizeof(collision_fire_runs) / sizeof(collision_fire_runs[0]);
+         ++index) {
+        const collision_fire_run *run = &collision_fire_runs[index];
+        if (sequence >= run->sequence &&
+            sequence < run->sequence + (uint64_t)run->count) {
+            return run->value;
+        }
+    }
+    return 0;
+}
+
 typedef struct collision_run_state {
     oddytwo_machine *machine;
     uint64_t guest_tick;
@@ -2204,6 +2261,11 @@ typedef struct collision_run_state {
     uint32_t applied_events;
     uint64_t next_frame_sequence;
     uint64_t next_sample_sequence;
+    uint32_t chunk_ticks;
+    oddytwo_audio_sample *samples;
+    size_t sample_capacity;
+    size_t sample_count;
+    int16_t (*expected_value)(uint64_t sequence);
 } collision_run_state;
 
 typedef struct collision_frame_output {
@@ -2355,10 +2417,28 @@ static int collision_drain(collision_run_state *state,
         for (size_t index = 0u; index < copied; ++index) {
             ++state->next_sample_sequence;
             if (samples[index].sequence != state->next_sample_sequence ||
-                samples[index].guest_tick != state->next_sample_sequence * 91u ||
-                (expect_silence != 0 && samples[index].value != 0)) {
+                samples[index].guest_tick != state->next_sample_sequence * 91u) {
                 return collision_failure(
                     "audio sequence, guest tick, or quiet level changed");
+            }
+            if (state->expected_value != NULL) {
+                if (samples[index].value !=
+                    state->expected_value(state->next_sample_sequence)) {
+                    fprintf(stderr,
+                            "installed_consumer_collision: audio value differs from the run table at sequence %llu: got %d expected %d\n",
+                            (unsigned long long)state->next_sample_sequence,
+                            (int)samples[index].value,
+                            (int)state->expected_value(
+                                state->next_sample_sequence));
+                    return 0;
+                }
+            } else if (expect_silence != 0 && samples[index].value != 0) {
+                return collision_failure(
+                    "audio sequence, guest tick, or quiet level changed");
+            }
+            if (state->samples != NULL &&
+                state->sample_count < state->sample_capacity) {
+                state->samples[state->sample_count++] = samples[index];
             }
         }
         *drained_output = 1;
@@ -2373,10 +2453,11 @@ static int collision_run_to_frame(collision_run_state *state,
                                   int expect_silence)
 {
     uint64_t target = collision_frame_tick(frame_number);
+    uint64_t chunk = state->chunk_ticks != 0u ? state->chunk_ticks : 128u;
     memset(frame, 0, sizeof(*frame));
     while (state->guest_tick < target) {
-        uint64_t call_target = target - state->guest_tick > 128u
-            ? state->guest_tick + 128u : target;
+        uint64_t call_target = target - state->guest_tick > chunk
+            ? state->guest_tick + chunk : target;
         oddytwo_run_result run;
         oddytwo_status status = oddytwo_machine_run_until(
             state->machine, call_target, call_target - state->guest_tick, &run);
@@ -2635,12 +2716,15 @@ static int collision_run_route(const uint8_t *firmware,
 static int collision_run_fire_route(const uint8_t *firmware,
                                     const uint8_t *cartridge,
                                     const uint8_t *glyphs,
+                                    uint32_t chunk_ticks,
+                                    int emit_records,
                                     int rejected,
+                                    collision_fire_capture *fire_capture,
                                     int *control_reached)
 {
-    /* Fire held from the frame-three boundary admits the authored tune. The
-     * guest's per-frame Fire check reaches the first dispatch at frame five,
-     * then the parser follows the record's 2/3/2/2/2/3-frame events, its
+    /* A one-frame Fire pulse during frame four admits the authored tune once.
+     * The guest's per-frame Fire check reaches the first dispatch at frame
+     * five, then the parser follows the record's 2/3/2/2/2/3-frame events, its
      * one-frame silence and the stop terminator. */
     enum {
         COLLISION_FIRE_LAST_FRAME = 20u,
@@ -2673,26 +2757,45 @@ static int collision_run_fire_route(const uint8_t *firmware,
     };
     collision_run_state fire;
     collision_run_state quiet;
+    collision_fire_capture captured_fire;
+    collision_fire_capture captured_quiet;
     memset(&fire, 0, sizeof(fire));
     memset(&quiet, 0, sizeof(quiet));
+    memset(&captured_fire, 0, sizeof(captured_fire));
+    memset(&captured_quiet, 0, sizeof(captured_quiet));
     fire.next_frame_sequence = 1u;
     quiet.next_frame_sequence = 1u;
+    fire.chunk_ticks = chunk_ticks;
+    quiet.chunk_ticks = chunk_ticks;
+    fire.samples = fire_capture != NULL ? fire_capture->samples
+                                        : captured_fire.samples;
+    fire.sample_capacity = COLLISION_FIRE_SAMPLE_CAPACITY;
+    quiet.samples = captured_quiet.samples;
+    quiet.sample_capacity = COLLISION_FIRE_SAMPLE_CAPACITY;
+    fire.expected_value = rejected != 0 ? NULL : collision_fire_expected_value;
     if (!collision_create_machine(firmware, cartridge, glyphs, &fire.machine) ||
         !collision_create_machine(firmware, cartridge, glyphs, &quiet.machine)) {
         oddytwo_machine_destroy(fire.machine);
         oddytwo_machine_destroy(quiet.machine);
         return collision_failure("Fire route machine creation failed");
     }
-    oddytwo_input_event event;
-    memset(&event, 0, sizeof(event));
-    event.guest_tick = collision_frame_tick(3u) + 100u;
-    event.state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
-    if (oddytwo_machine_enqueue_input(fire.machine, &event, 1u) != ODDYTWO_STATUS_OK) {
+    oddytwo_input_event fire_events[2];
+    oddytwo_input_event quiet_events[2];
+    memset(fire_events, 0, sizeof(fire_events));
+    memset(quiet_events, 0, sizeof(quiet_events));
+    fire_events[0].guest_tick = collision_frame_tick(3u) + 100u;
+    fire_events[0].state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    fire_events[1].guest_tick = collision_frame_tick(4u) + 100u;
+    quiet_events[0].guest_tick = collision_frame_tick(3u) + 100u;
+    quiet_events[1].guest_tick = collision_frame_tick(4u) + 100u;
+    if (oddytwo_machine_enqueue_input(fire.machine, fire_events, 2u) !=
+            ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(quiet.machine, quiet_events, 2u) !=
+            ODDYTWO_STATUS_OK) {
         oddytwo_machine_destroy(fire.machine);
         oddytwo_machine_destroy(quiet.machine);
         return collision_failure("Fire route bounded Fire scheduling failed");
     }
-    memset(&event, 0xA5, sizeof(event));
 
     for (uint32_t frame_number = 1u; frame_number <= COLLISION_FIRE_LAST_FRAME;
          ++frame_number) {
@@ -2767,6 +2870,7 @@ static int collision_run_fire_route(const uint8_t *firmware,
         quiet.next_frame_sequence != (uint64_t)COLLISION_FIRE_LAST_FRAME + 1u ||
         fire.next_sample_sequence != expected_samples ||
         quiet.next_sample_sequence != expected_samples ||
+        fire.applied_events != 2u || quiet.applied_events != 2u ||
         fire.instructions == 0u || quiet.instructions == 0u) {
         oddytwo_machine_destroy(fire.machine);
         oddytwo_machine_destroy(quiet.machine);
@@ -2779,9 +2883,64 @@ static int collision_run_fire_route(const uint8_t *firmware,
         if (control_reached != NULL) *control_reached = 1;
         return 1;
     }
-    printf("consumer_collision_fire: PASS first_dispatch=%u events=%u stop_frame=%u\n",
-           (unsigned)COLLISION_FIRE_FIRST_DISPATCH, 6u,
-           (unsigned)COLLISION_FIRE_LAST_FRAME);
+    if (fire_capture != NULL) {
+        fire_capture->sample_count = fire.sample_count;
+    } else {
+        captured_fire.sample_count = fire.sample_count;
+    }
+    captured_quiet.sample_count = quiet.sample_count;
+    const collision_fire_capture *observed_fire =
+        fire_capture != NULL ? fire_capture : &captured_fire;
+    if (observed_fire->sample_count != COLLISION_FIRE_SAMPLE_COUNT ||
+        captured_quiet.sample_count != COLLISION_FIRE_SAMPLE_COUNT) {
+        return collision_failure(
+            "Fire route capture did not reach the frame-20 sample endpoint");
+    }
+    const oddytwo_audio_sample *first_audible =
+        &observed_fire->samples[COLLISION_FIRE_FIRST_AUDIBLE - 1u];
+    const oddytwo_audio_sample *last_audible =
+        &observed_fire->samples[COLLISION_FIRE_LAST_AUDIBLE - 1u];
+    if (first_audible->sequence != COLLISION_FIRE_FIRST_AUDIBLE ||
+        first_audible->guest_tick != COLLISION_FIRE_FIRST_AUDIBLE * 91u ||
+        first_audible->value != 32767 ||
+        last_audible->sequence != COLLISION_FIRE_LAST_AUDIBLE ||
+        last_audible->guest_tick != COLLISION_FIRE_LAST_AUDIBLE * 91u ||
+        last_audible->value != 21844) {
+        return collision_failure(
+            "Fire first or last audible sample boundary changed");
+    }
+    for (uint64_t sequence = (uint64_t)COLLISION_FIRE_LAST_AUDIBLE + 1u;
+         sequence <= COLLISION_FIRE_SAMPLE_COUNT; ++sequence) {
+        const oddytwo_audio_sample *sample =
+            &observed_fire->samples[sequence - 1u];
+        if (sample->sequence != sequence || sample->value != 0) {
+            return collision_failure(
+                "Fire samples after the last audible sample are not zero");
+        }
+    }
+    size_t observed_nonzero = 0u;
+    for (size_t index = 0u; index < observed_fire->sample_count; ++index) {
+        if (observed_fire->samples[index].value != 0) {
+            ++observed_nonzero;
+        }
+    }
+    size_t table_nonzero = 0u;
+    for (size_t index = 0u;
+         index < sizeof(collision_fire_runs) / sizeof(collision_fire_runs[0]);
+         ++index) {
+        table_nonzero += collision_fire_runs[index].count;
+    }
+    if (observed_nonzero != COLLISION_FIRE_NONZERO ||
+        table_nonzero != COLLISION_FIRE_NONZERO) {
+        return collision_failure(
+            "Fire nonzero sample count differs from the run table");
+    }
+    if (emit_records != 0) {
+        printf("consumer_collision_fire: PASS first_audible=%llu/%llu/%d\n",
+               (unsigned long long)first_audible->sequence,
+               (unsigned long long)first_audible->guest_tick,
+               (int)first_audible->value);
+    }
     return 1;
 }
 
@@ -2908,8 +3067,8 @@ static int run_installed_collision(int argc, char **argv)
         if (!collision_run_route(firmware, cartridge, glyphs, &horizontal_route,
                                  1, &control_reached)) return 1;
     } else if (control == COLLISION_CONTROL_WRONG_SELECTOR) {
-        if (!collision_run_fire_route(firmware, route_cartridge, glyphs, 1,
-                                      &control_reached)) return 1;
+        if (!collision_run_fire_route(firmware, route_cartridge, glyphs, 128u,
+                                      0, 1, NULL, &control_reached)) return 1;
     } else {
         const collision_route_case *routes[] = {
             &horizontal_route, &triangle_route, &vertical_route, &ship_route
@@ -2918,8 +3077,8 @@ static int run_installed_collision(int argc, char **argv)
             if (!collision_run_route(firmware, cartridge, glyphs, routes[index],
                                      0, &control_reached)) return 1;
         }
-        if (!collision_run_fire_route(firmware, cartridge, glyphs, 0,
-                                      &control_reached)) return 1;
+        if (!collision_run_fire_route(firmware, cartridge, glyphs, 128u, 1, 0,
+                                      NULL, &control_reached)) return 1;
     }
     if (control == COLLISION_CONTROL_DISABLED_SNAPSHOT) {
         if (control_reached == 0) return collision_exit_failure("disabled snapshot control was not classified");
