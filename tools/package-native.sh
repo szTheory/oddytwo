@@ -20,6 +20,10 @@ build=$(CDPATH='' cd -- "$build" && pwd)
 
 cmake --install "$build" --config Release --prefix "$stage/$name"
 cp "$root/LICENSE" "$stage/$name/LICENSE"
+# Fail closed if the install prefix carries generated test inputs or emitters,
+# so the released native archive is guarded by the same check the canonical
+# qualification applies.
+cmake -DCHECK_STAGE_GUARD_DIR="$stage/$name" -P "$root/tools/check.cmake"
 tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
 mkdir "$stage/relocated"
 tar -C "$stage/relocated" -xzf "$stage/$name.tar.gz"
