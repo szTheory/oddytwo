@@ -53,7 +53,7 @@ evidence checks. The installed consumer independently exercises the relocated
 package under the observed Darwin source-read denial policy, then checks
 missing config/header/library, no-op success, wrong proof marker, and an
 unenforced denial policy. Together the report records seven package outcomes
-and seventeen consumer markers in a full qualification, alongside the required case
+and seventeen consumer markers (24 required proof markers) in a full qualification, alongside the required case
 inventory and disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
 

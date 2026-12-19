@@ -109,6 +109,15 @@ installed consumer classifies four controls: `no-fire=silent`,
 identical sequence, tick and value arrays, and the route reads only the public
 `read_audio`, `read_ram` and `copy_video` API.
 
+Evidence identity. The installed evidence is bound to the Collision replacement
+firmware `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`,
+the unchanged default joystick image
+`6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d`, and the
+original tune source
+`0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`. Each
+qualification lane executes 52 cases with 0 skipped, and 24 required proof
+markers (seven package and seventeen consumer) must each occur exactly once.
+
 The original snapshot read/store sequence begins at firmware offset `0x217`.
 The store opcode is at `0x21c` and its preimage is byte `A0` (`MOV @R0,A`). A
 cause-specific no-snapshot control replaces only that byte with `00` (`NOP`),

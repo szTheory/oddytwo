@@ -50,7 +50,8 @@ playback test. Its gameplay observations are independent of the installed
 diagnostic fixture and its benchmark.
 
 Each lane also retains the eight inherited behavior controls, seven separate
-installed-package outcomes, and seventeen installed-consumer proof markers. Added
+installed-package outcomes, and 24 required proof markers (seven package and
+seventeen consumer). Added
 controls exercise a real subprocess timeout, guest work-budget exhaustion,
 an unsupported-opcode guest stop, and missing, empty, or skipped execution
 records through the same classifier and parser used by the positive lane.
@@ -78,9 +79,22 @@ caller leaves owner evidence untouched. The outer worker and lane spans are
 reported separately from nested configure/build/install/CTest/consumer stages.
 Parent candidate validation and its four path-mutation controls, final JSON augmentation, rename, and console output are outside the worker span. The parent projects the whole candidate through explicit field allowlists and compares embedded lanes to their validated evidence before publication.
 
+## Current evidence identity
+
+The current inventory executes 52 cases per lane with 0 skipped and 24 required
+proof markers (seven package and seventeen consumer). The Collision evidence is
+bound to firmware
+`3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, tune source
+`0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32` and default
+joystick image
+`6e2634617fd2d8f22c015e938f1a747ede0bab6441e832319b6d7d778985f47d`. The tune
+runs on the VSYNC frame IRQ with the exact `2Eh` selector and the held-Fire
+retrigger guard. The focused release gate is
+`cmake -DQUALIFY_MODE=release-gate -P tools/qualify.cmake`.
+
 ## Observed local run
 
-An observed 49-case diagnostic run used AppleClang 21.0.0.21000101, CMake 4.4.3,
+An earlier observed 49-case diagnostic run used AppleClang 21.0.0.21000101, CMake 4.4.3,
 Unix Makefiles, Release, Darwin 25.6.0 and arm64. ASan/UBSan support and semantic
 execution were confirmed. The declared CMake3.21 minimum, GCC and other host
 backends remain unexecuted. These measurements use reused local build trees and

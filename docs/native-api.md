@@ -99,6 +99,25 @@ sprite, and grid coverage is accumulated independently of paint priority. This
 qualifies the named synthetic pixel-overlap cases only; quads and stock console
 collision behavior are not implied.
 
+### Collision tune on the frame IRQ
+
+On the Collision frame-IRQ route the tune advances on the VSYNC frame IRQ at
+line 242, dot 365. The frame IRQ reads `A1h` bit 3 once per interrupt and
+acknowledges it. The firmware exposes `playsound` at `01A2h` and `soundirq` at
+`0044h`. Two named deviations bound the sound path: `playsound` admits only the
+exact `2Eh` selector, the selector-admission deviation, and ignores held Fire
+while the active flag is set; the held-Fire retrigger guard then plays one
+bounded tune and repeats it exactly 1052 samples later. The 24-shift
+sound-service interrupt stays disabled. The installed anchors are the first
+audible sample 328 at tick 29848 with value 32767 and the last audible sample
+1311 at tick 119301 with value 21844, with 176 nonzero of 1315 samples. The
+evidence identity is the firmware
+`3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, the tune
+source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 52
+cases per lane and 24 required proof markers. This qualifies the named synthetic
+route only, not stock firmware, host audio playback, physical hardware or PAL
+tone.
+
 ## Hello replacement guest ABI
 
 `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` is an original project-authored
