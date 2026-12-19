@@ -44,14 +44,18 @@ is_expected() {
     return 1
 }
 
-printf '%s\n' "$actual" | while IFS= read -r path; do
+bad=0
+while IFS= read -r path; do
     case "$path" in
         *.bin|*.rom|*.od2p)
             printf '%s\n' "generated image or media is staged: $path" >&2
-            exit 1
+            bad=1
             ;;
     esac
-done
+done <<EOF
+$actual
+EOF
+[ "$bad" -eq 0 ] || exit 1
 
 for path in $expected; do
     if ! printf '%s\n' "$actual" | grep -Fxq -e "$path"; then

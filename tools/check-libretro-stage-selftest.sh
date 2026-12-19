@@ -56,6 +56,11 @@ make_valid "$rom_stage"
 : > "$rom_stage/collision.rom"
 expect_failure 'generated image or media' sh "$check" "$rom_stage"
 
+media_stage="$scratch/media"
+make_valid "$media_stage"
+: > "$media_stage/docking-beacon.od2p"
+expect_failure 'generated image or media' sh "$check" "$media_stage"
+
 missing_stage="$scratch/missing"
 make_valid "$missing_stage"
 rm "$missing_stage/cores/oddytwo_libretro.so"
@@ -75,4 +80,4 @@ make_valid "$extra_dir_stage"
 mkdir "$extra_dir_stage/extra-empty-dir"
 expect_failure 'unexpected package entry' sh "$check" "$extra_dir_stage"
 
-printf '%s\n' 'libretro_stage_selftest: PASS valid=pass bin=rejected rom=rejected missing=rejected empty=rejected extra=rejected extra-dir=rejected'
+printf '%s\n' 'libretro_stage_selftest: PASS valid=pass bin=rejected rom=rejected media=rejected missing=rejected empty=rejected extra=rejected extra-dir=rejected'
