@@ -27,6 +27,10 @@ set(_asl "${_hello_build_dir}/work/asl-releases/asl")
 if(NOT EXISTS "${_asl}")
   message(FATAL_ERROR "HELLO_BUILD_DIR must contain the pinned asl: ${_asl}")
 endif()
+set(_p2bin "${_hello_build_dir}/work/asl-releases/p2bin")
+if(NOT EXISTS "${_p2bin}")
+  message(FATAL_ERROR "HELLO_BUILD_DIR must contain the pinned p2bin: ${_p2bin}")
+endif()
 
 function(assemble_case label source)
   file(MAKE_DIRECTORY "${WORK_DIR}/${label}")
@@ -43,11 +47,34 @@ function(assemble_case label source)
   endif()
 endfunction()
 
-# run_case(<label> <expect pass|fail> <expected message fragment or empty>)
+# assemble_firmware_case(<label> <source>): assemble a synthetic firmware source
+# and extract its 1024-byte image so the FIRMWARE-dependent checker section can
+# be exercised.
+function(assemble_firmware_case label source)
+  assemble_case("${label}" "${source}")
+  execute_process(
+    COMMAND "${_p2bin}" "${label}.p" "${label}.bin" -r 0-1023
+    WORKING_DIRECTORY "${WORK_DIR}/${label}"
+    RESULT_VARIABLE _result
+    OUTPUT_VARIABLE _output
+    ERROR_VARIABLE _error
+  )
+  if(NOT _result EQUAL 0)
+    message(FATAL_ERROR "self-test ${label}: image extraction failed:\n${_output}${_error}")
+  endif()
+endfunction()
+
+# run_case(<label> <expect pass|fail> <expected message fragment or empty>
+#          [<firmware image>])
 function(run_case label expect fragment)
+  set(_firmware_argument "")
+  if(ARGC GREATER 3)
+    set(_firmware_argument "-DFIRMWARE=${ARGV3}")
+  endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}"
       "-DLISTING=${WORK_DIR}/${label}/${label}.lst"
+      ${_firmware_argument}
       -P "${_checker}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output
@@ -117,5 +144,46 @@ run_case(wrapped pass "maximum address 0x63")
 # A listing with no emitted bytes must fail closed, not pass vacuously.
 assemble_case(empty "\tcpu\t8048\n\t; no emitted bytes\n")
 run_case(empty fail "no emitted-byte ranges")
+
+# The FIRMWARE-dependent section proves the entry encodings, symbol ranges,
+# occurrence counts, IRAM map and MOVP boundaries. Assemble a synthetic image
+# that satisfies every check, then flip one entry operand and require rejection,
+# so a regression that turns that section into a no-op cannot pass this test.
+string(CONCAT _firmware_case_source
+  "\tcpu\t8048\n"
+  "\torg\t044h\n\tdb\t04h,48h\n"
+  "\torg\t1A2h\n\tdb\t04h,46h\n"
+  "\torg\t20Bh\n\tdb\t0B8h,0A1h,80h\n"
+  "\torg\t217h\n\tdb\t0B8h,0A2h,80h,0B8h,3Dh,0A0h\n"
+  "\torg\t300h\n\tdb\t0D3h,2Eh,94h,0Ah,23h,08h,23h,28h,0B9h,0AAh\n"
+  "\torg\t3EAh\n\tdb\t24h,0A4h\n"
+  "\n"
+  "SOUND_STEP\tequ\t024h\n"
+  "SOUND_REMAINING\tequ\t025h\n"
+  "SOUND_DURATION\tequ\t026h\n"
+  "SOUND_TONE0\tequ\t027h\n"
+  "SOUND_TONE1\tequ\t028h\n"
+  "SOUND_TONE2\tequ\t029h\n"
+  "SOUND_CONTROL\tequ\t02Ah\n"
+  "SOUND_DISPATCH_COUNT\tequ\t02Bh\n"
+  "SOUND_SELECTOR\tequ\t02Ch\n"
+  "SOUND_SAVED_A\tequ\t02Dh\n"
+  "SOUND_PLAYSOUND_BODY\tequ\t046h\n"
+  "SOUND_IRQ_BODY\tequ\t048h\n"
+  "SOUND_TUNE_TABLE\tequ\t04Ah\n"
+  "COLLISION_PRINTCHAR_BODY\tequ\t01A4h\n"
+  "FRAME_IRQ_SOUND_CHECK\tequ\t0300h\n"
+  "COLLISION_SNAPSHOT_STORE\tequ\t0217h\n"
+)
+assemble_firmware_case(firmware_match "${_firmware_case_source}")
+run_case(firmware_match pass "" "${WORK_DIR}/firmware_match/firmware_match.bin")
+
+# The playsound entry at 01A2h must load the body's low byte. Change only that
+# operand and require the checker to reject it, proving the FIRMWARE path runs.
+string(REPLACE "\tdb\t04h,46h" "\tdb\t04h,47h"
+  _firmware_wrong_source "${_firmware_case_source}")
+assemble_firmware_case(firmware_wrong_entry "${_firmware_wrong_source}")
+run_case(firmware_wrong_entry fail "playsound entry operand"
+  "${WORK_DIR}/firmware_wrong_entry/firmware_wrong_entry.bin")
 
 message(STATUS "firmware layout checker self-test passed")
