@@ -2550,8 +2550,11 @@ static int collision_drain(collision_run_state *state,
                 return collision_failure(
                     "audio sequence, guest tick, or quiet level changed");
             }
-            if (state->samples != NULL &&
-                state->sample_count < state->sample_capacity) {
+            if (state->samples != NULL) {
+                if (state->sample_count >= state->sample_capacity) {
+                    return collision_failure(
+                        "bounded audio capture overflowed its caller ledger");
+                }
                 state->samples[state->sample_count++] = samples[index];
             }
         }
