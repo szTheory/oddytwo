@@ -33,12 +33,14 @@ typedef enum oddytwo_status {
     ODDYTWO_STATUS_BUFFER_TOO_SMALL,
     ODDYTWO_STATUS_UNSUPPORTED,
     ODDYTWO_STATUS_NO_DATA,
-    ODDYTWO_STATUS_INPUT_QUEUE_FULL
+    ODDYTWO_STATUS_INPUT_QUEUE_FULL,
+    ODDYTWO_STATUS_DIGEST_MISMATCH
 } oddytwo_status;
 
 typedef enum oddytwo_profile_id {
     ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 = 1,
-    ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ = 2
+    ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ = 2,
+    ODDYTWO_PROFILE_STOCK_NTSC_8244 = 3
 } oddytwo_profile_id;
 
 typedef enum oddytwo_board_id {
@@ -52,7 +54,10 @@ typedef enum oddytwo_asset_route_id {
     ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE = 4,
     ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE = 5,
     ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE = 6,
-    ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE = 7
+    ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE = 7,
+    ODDYTWO_ROUTE_STOCK_NTSC_BIOS = 8,
+    ODDYTWO_ROUTE_STOCK_CARTRIDGE = 9,
+    ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE = 10
 } oddytwo_asset_route_id;
 
 typedef struct oddytwo_span {
@@ -103,6 +108,25 @@ typedef struct oddytwo_character_identity {
     size_t label_size;
     uint8_t label[ODDYTWO_ID_LABEL_CAPACITY];
 } oddytwo_character_identity;
+
+/* Expected SHA-256 digest for one owner-supplied stock media span. */
+typedef struct oddytwo_sha256_digest {
+    uint8_t bytes[32];
+} oddytwo_sha256_digest;
+
+/*
+ * Stock owner media bundles the existing config and character descriptor with
+ * one expected SHA-256 digest per span. Only the stock-aware entry points
+ * accept this tuple. Route IDs remain descriptive labels; the digests are the
+ * content authentication. Every span is validated and hashed before any copy.
+ */
+typedef struct oddytwo_stock_media {
+    oddytwo_machine_config config;
+    oddytwo_character_descriptor characters;
+    oddytwo_sha256_digest bios_digest;
+    oddytwo_sha256_digest cartridge_digest;
+    oddytwo_sha256_digest character_digest;
+} oddytwo_stock_media;
 
 /* Stable electrical port IDs; these values do not assign game players. */
 typedef enum oddytwo_joystick_port_id {
@@ -231,6 +255,29 @@ oddytwo_status oddytwo_machine_replace_routes_with_characters(
     oddytwo_machine *machine,
     const oddytwo_machine_config *config,
     const oddytwo_character_descriptor *characters);
+
+/*
+ * Stock creation admits the stock NTSC BIOS, 8244 charset and cartridge tuple
+ * only when every span has its exact size and its SHA-256 matches the
+ * descriptor. A wrong size or malformed label returns INVALID_MEDIA, a wrong
+ * digest returns DIGEST_MISMATCH, and a mixed, unknown or unsupported-board
+ * tuple returns UNSUPPORTED. A null output handle or null media returns
+ * INVALID_ARGUMENT. Every refusal returns a named status, publishes no
+ * machine, and leaves all machine state untouched. Success copies the media
+ * before returning and starts a fresh zero-time epoch.
+ */
+oddytwo_status oddytwo_machine_create_stock(
+    const oddytwo_stock_media *media,
+    oddytwo_machine **out_machine);
+
+/*
+ * Stock replacement validates and copies the complete replacement before
+ * commit. Refusals use the same named statuses as stock creation and preserve
+ * the old route and all machine state; success starts a fresh zero-time epoch.
+ */
+oddytwo_status oddytwo_machine_replace_routes_stock(
+    oddytwo_machine *machine,
+    const oddytwo_stock_media *media);
 
 /*
  * Enqueue complete electrical-state snapshots by guest tick. Each snapshot is

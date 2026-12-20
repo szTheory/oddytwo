@@ -1,6 +1,7 @@
 #include "oddytwo/machine.h"
 
 #include "cpu8048.h"
+#include "sha256.h"
 #include "vdc8244.h"
 
 #include <stdio.h>
@@ -51,6 +52,8 @@ static const uint8_t cartridge_image[ODDYTWO_CARTRIDGE_BYTES] = {
 
 static const char *hello_firmware_path;
 static const char *hello_glyphs_path;
+static const char *media_contract_paths[3];
+static const char *media_contract_digest_hex[3];
 
 static int expect_true(const char *case_name, int condition, const char *message)
 {
@@ -5572,6 +5575,191 @@ cleanup:
     return failed;
 }
 
+static int hex_nibble(char value)
+{
+    if (value >= '0' && value <= '9') return value - '0';
+    if (value >= 'a' && value <= 'f') return value - 'a' + 10;
+    if (value >= 'A' && value <= 'F') return value - 'A' + 10;
+    return -1;
+}
+
+static int parse_sha256_digest(const char *hex, oddytwo_sha256_digest *digest)
+{
+    if (hex == NULL || digest == NULL || strlen(hex) != 64u) return 0;
+    for (size_t index = 0u; index < 32u; ++index) {
+        int high = hex_nibble(hex[index * 2u]);
+        int low = hex_nibble(hex[index * 2u + 1u]);
+        if (high < 0 || low < 0) return 0;
+        digest->bytes[index] = (uint8_t)((high << 4) | low);
+    }
+    return 1;
+}
+
+static void digest_to_hex(const uint8_t digest[32], char hex[65])
+{
+    static const char digits[] = "0123456789abcdef";
+    for (size_t index = 0u; index < 32u; ++index) {
+        hex[index * 2u] = digits[digest[index] >> 4u];
+        hex[index * 2u + 1u] = digits[digest[index] & 0x0Fu];
+    }
+    hex[64] = '\0';
+}
+
+static int case_sha256_vectors(void)
+{
+    const char *case_name = "sha256_vectors";
+    int failed = 0;
+    static const char two_block_text[] =
+        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    static const uint8_t abc[3] = {'a', 'b', 'c'};
+    uint8_t a55[55];
+    uint8_t a56[56];
+    uint8_t a64[64];
+    uint8_t *million = NULL;
+    char hex[65];
+
+    memset(a55, 'a', sizeof(a55));
+    memset(a56, 'a', sizeof(a56));
+    memset(a64, 'a', sizeof(a64));
+    million = malloc(1000000u);
+    EXPECT_CLEAN(case_name, million != NULL,
+                 "one-million-byte vector allocation failed");
+    memset(million, 'a', 1000000u);
+
+    struct sha256_vector {
+        const uint8_t *data;
+        size_t size;
+        const char *expected;
+    };
+    const struct sha256_vector vectors[] = {
+        {NULL, 0u,
+         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+        {abc, sizeof(abc),
+         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+        {(const uint8_t *)two_block_text, sizeof(two_block_text) - 1u,
+         "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"},
+        {a55, sizeof(a55),
+         "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"},
+        {a56, sizeof(a56),
+         "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"},
+        {a64, sizeof(a64),
+         "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"},
+        {million, 1000000u,
+         "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"}
+    };
+    for (size_t index = 0u; index < sizeof(vectors) / sizeof(vectors[0]);
+         ++index) {
+        oddytwo_sha256_digest digest;
+        oddytwo_sha256(vectors[index].data, vectors[index].size, digest.bytes);
+        digest_to_hex(digest.bytes, hex);
+        EXPECT_CLEAN(case_name,
+                     strcmp(hex, vectors[index].expected) == 0,
+                     "SHA-256 vector did not match its NIST digest");
+    }
+
+cleanup:
+    free(million);
+    return failed;
+}
+
+static void fill_stock_media(oddytwo_stock_media *media,
+                             uint8_t *shim,
+                             uint8_t *cartridge,
+                             uint8_t *character)
+{
+    memset(media, 0, sizeof(*media));
+    media->config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    media->config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    media->config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
+    media->config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
+    media->config.shim.data = shim;
+    media->config.shim.size = ODDYTWO_SHIM_BYTES;
+    media->config.cartridge.data = cartridge;
+    media->config.cartridge.size = ODDYTWO_CARTRIDGE_BYTES;
+    media->characters.route_id = ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE;
+    media->characters.table.data = character;
+    media->characters.table.size = ODDYTWO_CHARACTER_BYTES;
+}
+
+static int case_media_contract(void)
+{
+    const char *case_name = "media_contract";
+    int failed = 0;
+    uint8_t shim[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t character[ODDYTWO_CHARACTER_BYTES];
+    oddytwo_stock_media media;
+    oddytwo_machine *machine = NULL;
+    oddytwo_identity identity;
+    oddytwo_character_identity character_identity;
+    size_t identity_capacity;
+    size_t character_capacity;
+
+    EXPECT_CLEAN(case_name,
+                 media_contract_paths[0] != NULL &&
+                     media_contract_paths[1] != NULL &&
+                     media_contract_paths[2] != NULL &&
+                     media_contract_digest_hex[0] != NULL &&
+                     media_contract_digest_hex[1] != NULL &&
+                     media_contract_digest_hex[2] != NULL,
+                 "media_contract requires three paths and three digests");
+    EXPECT_CLEAN(case_name,
+                 read_exact_file(media_contract_paths[0], shim, sizeof(shim)),
+                 "shim fixture is missing, truncated, or oversized");
+    EXPECT_CLEAN(case_name,
+                 read_exact_file(media_contract_paths[1], cartridge,
+                                 sizeof(cartridge)),
+                 "cartridge fixture is missing, truncated, or oversized");
+    EXPECT_CLEAN(case_name,
+                 read_exact_file(media_contract_paths[2], character,
+                                 sizeof(character)),
+                 "character fixture is missing, truncated, or oversized");
+
+    fill_stock_media(&media, shim, cartridge, character);
+    EXPECT_CLEAN(case_name,
+                 parse_sha256_digest(media_contract_digest_hex[0],
+                                     &media.bios_digest),
+                 "BIOS digest argument is not 64 hexadecimal characters");
+    EXPECT_CLEAN(case_name,
+                 parse_sha256_digest(media_contract_digest_hex[1],
+                                     &media.cartridge_digest),
+                 "cartridge digest argument is not 64 hexadecimal characters");
+    EXPECT_CLEAN(case_name,
+                 parse_sha256_digest(media_contract_digest_hex[2],
+                                     &media.character_digest),
+                 "character digest argument is not 64 hexadecimal characters");
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_create_stock(&media, &machine) ==
+                         ODDYTWO_STATUS_OK &&
+                     machine != NULL,
+                 "exact-size stock tuple with matching digests must be admitted");
+    identity_capacity = sizeof(identity);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_identity(machine, &identity,
+                                               &identity_capacity) ==
+                         ODDYTWO_STATUS_OK &&
+                     identity_capacity == sizeof(identity) &&
+                     identity.profile_id == ODDYTWO_PROFILE_STOCK_NTSC_8244 &&
+                     identity.shim_route_id == ODDYTWO_ROUTE_STOCK_NTSC_BIOS &&
+                     identity.cartridge_route_id ==
+                         ODDYTWO_ROUTE_STOCK_CARTRIDGE,
+                 "admitted stock identity must report profile 3 and routes 8/9");
+    character_capacity = sizeof(character_identity);
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_copy_character_identity(
+                     machine, &character_identity, &character_capacity) ==
+                         ODDYTWO_STATUS_OK &&
+                     character_capacity == sizeof(character_identity) &&
+                     character_identity.route_id ==
+                         ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE,
+                 "admitted stock character identity must report route 10");
+
+cleanup:
+    oddytwo_machine_destroy(machine);
+    return failed;
+}
+
 static const struct api_case {
     const char *name;
     int (*run)(void);
@@ -5593,7 +5781,9 @@ static const struct api_case {
     {"api_av_time_edges", case_api_av_time_edges},
     {"api_av_lifecycle", case_api_av_lifecycle},
     {"api_av_joystick_frame_irq", case_api_av_joystick_frame_irq},
-    {"api_av_partition", case_api_av_partition}
+    {"api_av_partition", case_api_av_partition},
+    {"sha256_vectors", case_sha256_vectors},
+    {"media_contract", case_media_contract}
 };
 
 int main(int argc, char **argv)
@@ -5604,7 +5794,12 @@ int main(int argc, char **argv)
         }
         return 0;
     }
-    if (argc == 4 && strcmp(argv[1], "api_av_lifecycle") == 0) {
+    if (argc == 8 && strcmp(argv[1], "media_contract") == 0) {
+        for (size_t index = 0u; index < 3u; ++index) {
+            media_contract_paths[index] = argv[2u + index];
+            media_contract_digest_hex[index] = argv[5u + index];
+        }
+    } else if (argc == 4 && strcmp(argv[1], "api_av_lifecycle") == 0) {
         hello_firmware_path = argv[2];
         hello_glyphs_path = argv[3];
     } else if (argc != 2) {

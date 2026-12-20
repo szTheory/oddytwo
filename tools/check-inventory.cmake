@@ -49,6 +49,8 @@ set(_oddytwo_expected_api_cases
   api_av_lifecycle
   api_av_partition
   api_av_joystick_frame_irq
+  sha256_vectors
+  media_contract
 )
 set(_oddytwo_expected_av_cases
   guest_av_tracer

@@ -54,7 +54,7 @@ if(ODDYTWO_SANITIZERS)
   endif()
 endif()
 
-add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c)
+add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
 add_library(OddyTwo::oddytwo ALIAS oddytwo)
 target_include_directories(oddytwo
   PUBLIC
@@ -260,7 +260,7 @@ if(BUILD_TESTING)
     C_EXTENSIONS OFF
   )
 
-  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c)
+  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
   target_include_directories(oddytwo_api_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -272,6 +272,7 @@ if(BUILD_TESTING)
     C_EXTENSIONS OFF
   )
   add_dependencies(oddytwo_api_tests oddytwo_hello_firmware)
+  add_dependencies(oddytwo_api_tests oddytwo_fixture_images oddytwo_character_fixture)
 
   add_executable(oddytwo_av_tests tests/av.c)
   target_link_libraries(oddytwo_av_tests PRIVATE OddyTwo::oddytwo)
@@ -370,10 +371,19 @@ if(BUILD_TESTING)
       api_av_coincident
       api_av_time_edges
       api_av_partition
-      api_av_joystick_frame_irq)
+      api_av_joystick_frame_irq
+      sha256_vectors)
     add_test(NAME "${case_name}" COMMAND oddytwo_api_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 15)
   endforeach()
+
+  add_test(NAME media_contract COMMAND "${CMAKE_COMMAND}"
+    "-DAPI_EXECUTABLE=$<TARGET_FILE:oddytwo_api_tests>"
+    "-DSHIM=${ODDYTWO_FIXTURE_DIR}/shim.bin"
+    "-DCARTRIDGE=${ODDYTWO_FIXTURE_DIR}/cartridge.bin"
+    "-DCHARACTER=${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-media-contract.cmake")
+  set_tests_properties(media_contract PROPERTIES TIMEOUT 15)
 
   add_test(NAME api_av_lifecycle COMMAND oddytwo_api_tests api_av_lifecycle
     "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-firmware.bin"
