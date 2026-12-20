@@ -5681,17 +5681,54 @@ static void fill_stock_media(oddytwo_stock_media *media,
     media->characters.table.size = ODDYTWO_CHARACTER_BYTES;
 }
 
+static int stock_create_status_is(const oddytwo_stock_media *media,
+                                  oddytwo_status expected,
+                                  const char *case_name,
+                                  const char *message)
+{
+    oddytwo_machine *machine = (oddytwo_machine *)(uintptr_t)1u;
+    oddytwo_status status = oddytwo_machine_create_stock(media, &machine);
+    if (status == ODDYTWO_STATUS_OK && machine != NULL) {
+        oddytwo_machine_destroy(machine);
+    }
+    return expect_true(case_name, status == expected && machine == NULL,
+                       message);
+}
+
 static int case_media_contract(void)
 {
     const char *case_name = "media_contract";
     int failed = 0;
+    static const uint8_t tiny[1] = {0x7Eu};
+    static const uint8_t long_label[ODDYTWO_ID_LABEL_CAPACITY] = {0x41u};
+    static const size_t shim_sizes[] = {
+        0u, 1u, ODDYTWO_SHIM_BYTES - 1u, ODDYTWO_SHIM_BYTES + 1u, SIZE_MAX
+    };
+    static const size_t cartridge_sizes[] = {
+        0u, 1u, ODDYTWO_CARTRIDGE_BYTES - 1u,
+        ODDYTWO_CARTRIDGE_BYTES + 1u, SIZE_MAX
+    };
+    static const size_t character_sizes[] = {
+        0u, 1u, ODDYTWO_CHARACTER_BYTES - 1u,
+        ODDYTWO_CHARACTER_BYTES + 1u, SIZE_MAX
+    };
     uint8_t shim[ODDYTWO_SHIM_BYTES];
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
     uint8_t character[ODDYTWO_CHARACTER_BYTES];
+    uint8_t shim_mutable[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge_mutable[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t character_mutable[ODDYTWO_CHARACTER_BYTES];
     oddytwo_stock_media media;
+    oddytwo_stock_media invalid;
     oddytwo_machine *machine = NULL;
+    oddytwo_machine_test_state before;
+    oddytwo_machine_test_state after;
     oddytwo_identity identity;
+    oddytwo_identity identity_before;
+    oddytwo_identity identity_after;
     oddytwo_character_identity character_identity;
+    oddytwo_run_result run;
+    oddytwo_input_event event;
     size_t identity_capacity;
     size_t character_capacity;
 
@@ -5754,6 +5791,292 @@ static int case_media_contract(void)
                      character_identity.route_id ==
                          ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE,
                  "admitted stock character identity must report route 10");
+
+    for (size_t index = 0u;
+         index < sizeof(shim_sizes) / sizeof(shim_sizes[0]); ++index) {
+        invalid = media;
+        invalid.config.shim.data = tiny;
+        invalid.config.shim.size = shim_sizes[index];
+        EXPECT_CLEAN(case_name,
+                     stock_create_status_is(
+                         &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                         "invalid shim extent must be rejected before hashing"),
+                     "shim extent refusal matrix failed");
+    }
+    for (size_t index = 0u;
+         index < sizeof(cartridge_sizes) / sizeof(cartridge_sizes[0]);
+         ++index) {
+        invalid = media;
+        invalid.config.cartridge.data = tiny;
+        invalid.config.cartridge.size = cartridge_sizes[index];
+        EXPECT_CLEAN(case_name,
+                     stock_create_status_is(
+                         &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                         "invalid cartridge extent must be rejected before hashing"),
+                     "cartridge extent refusal matrix failed");
+    }
+    for (size_t index = 0u;
+         index < sizeof(character_sizes) / sizeof(character_sizes[0]);
+         ++index) {
+        invalid = media;
+        invalid.characters.table.data = tiny;
+        invalid.characters.table.size = character_sizes[index];
+        EXPECT_CLEAN(case_name,
+                     stock_create_status_is(
+                         &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                         "invalid character extent must be rejected before hashing"),
+                     "character extent refusal matrix failed");
+    }
+
+    invalid = media;
+    invalid.config.shim.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                     "null exact-size shim pointer must be refused"),
+                 "null shim span was not rejected");
+    invalid = media;
+    invalid.config.cartridge.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                     "null exact-size cartridge pointer must be refused"),
+                 "null cartridge span was not rejected");
+    invalid = media;
+    invalid.characters.table.data = NULL;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                     "null exact-size character pointer must be refused"),
+                 "null character span was not rejected");
+    invalid = media;
+    invalid.config.shim_label = long_label;
+    invalid.config.shim_label_size = sizeof(long_label);
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_INVALID_MEDIA, case_name,
+                     "overlength stock label must be refused before reading"),
+                 "64-byte stock label was not refused");
+
+    memcpy(shim_mutable, shim, sizeof(shim_mutable));
+    shim_mutable[0] = (uint8_t)(shim_mutable[0] ^ 0x01u);
+    invalid = media;
+    invalid.config.shim.data = shim_mutable;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_DIGEST_MISMATCH, case_name,
+                     "flipped shim byte must return DIGEST_MISMATCH"),
+                 "wrong BIOS digest was not rejected as a mismatch");
+    memcpy(cartridge_mutable, cartridge, sizeof(cartridge_mutable));
+    cartridge_mutable[0] = (uint8_t)(cartridge_mutable[0] ^ 0x01u);
+    invalid = media;
+    invalid.config.cartridge.data = cartridge_mutable;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_DIGEST_MISMATCH, case_name,
+                     "flipped cartridge byte must return DIGEST_MISMATCH"),
+                 "wrong cartridge digest was not rejected as a mismatch");
+    memcpy(character_mutable, character, sizeof(character_mutable));
+    character_mutable[0] = (uint8_t)(character_mutable[0] ^ 0x01u);
+    invalid = media;
+    invalid.characters.table.data = character_mutable;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_DIGEST_MISMATCH, case_name,
+                     "flipped character byte must return DIGEST_MISMATCH"),
+                 "wrong character digest was not rejected as a mismatch");
+    invalid = media;
+    invalid.cartridge_digest = media.bios_digest;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_DIGEST_MISMATCH, case_name,
+                     "shim digest in the cartridge slot must be a mismatch"),
+                 "cross-span BIOS/cartridge digest swap was not rejected");
+    invalid = media;
+    invalid.character_digest = media.cartridge_digest;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_DIGEST_MISMATCH, case_name,
+                     "cartridge digest in the character slot must be a mismatch"),
+                 "cross-span cartridge/character digest swap was not rejected");
+    EXPECT_CLEAN(case_name,
+                 ODDYTWO_STATUS_DIGEST_MISMATCH != ODDYTWO_STATUS_INVALID_ARGUMENT &&
+                     ODDYTWO_STATUS_DIGEST_MISMATCH != ODDYTWO_STATUS_INVALID_MEDIA &&
+                     ODDYTWO_STATUS_DIGEST_MISMATCH != ODDYTWO_STATUS_UNSUPPORTED &&
+                     ODDYTWO_STATUS_DIGEST_MISMATCH != ODDYTWO_STATUS_BUFFER_TOO_SMALL &&
+                     ODDYTWO_STATUS_DIGEST_MISMATCH != ODDYTWO_STATUS_NO_DATA,
+                 "digest-mismatch status must be distinct from every other refusal");
+
+    invalid = media;
+    invalid.config.shim_route_id = ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM;
+    invalid.config.cartridge_route_id = ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "stock profile with synthetic routes must be unsupported"),
+                 "mixed stock/synthetic tuple was not rejected");
+    invalid = media;
+    invalid.config.cartridge_route_id =
+        ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "stock profile with a homebrew cartridge must be unsupported"),
+                 "mixed stock/homebrew tuple was not rejected");
+    invalid = media;
+    invalid.characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "stock tuple with the original character route must be unsupported"),
+                 "mixed stock/original character tuple was not rejected");
+    invalid = media;
+    invalid.config.profile_id = 99u;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "unknown stock profile must be unsupported"),
+                 "unknown profile was not rejected");
+    invalid = media;
+    invalid.config.board_id = 99u;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "unknown stock board must be unsupported"),
+                 "unknown board was not rejected");
+    invalid = media;
+    invalid.config.shim_route_id = 99u;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "unknown stock shim route must be unsupported"),
+                 "unknown shim route was not rejected");
+    invalid = media;
+    invalid.config.cartridge_route_id = 99u;
+    EXPECT_CLEAN(case_name,
+                 stock_create_status_is(
+                     &invalid, ODDYTWO_STATUS_UNSUPPORTED, case_name,
+                     "unknown stock cartridge route must be unsupported"),
+                 "unknown cartridge route was not rejected");
+
+    {
+        oddytwo_machine *legacy = (oddytwo_machine *)(uintptr_t)1u;
+        oddytwo_status status = oddytwo_machine_create(&media.config, &legacy);
+        EXPECT_CLEAN(case_name,
+                     status == ODDYTWO_STATUS_UNSUPPORTED && legacy == NULL,
+                     "legacy create must reject the stock tuple without a descriptor");
+    }
+    {
+        oddytwo_machine *null_machine = (oddytwo_machine *)(uintptr_t)1u;
+        oddytwo_status status =
+            oddytwo_machine_create_stock(NULL, &null_machine);
+        EXPECT_CLEAN(case_name,
+                     status == ODDYTWO_STATUS_INVALID_ARGUMENT &&
+                         null_machine == NULL,
+                     "null stock descriptor must return INVALID_ARGUMENT");
+    }
+
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 512u, 512u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                     run.guest_ticks == 512u,
+                 "stock machine did not run to the tick-512 boundary");
+    memset(&event, 0, sizeof(event));
+    event.guest_tick = 700u;
+    event.state.keyboard_rows[0] = 0x01u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_enqueue_input(machine, &event, 1u) ==
+                     ODDYTWO_STATUS_OK,
+                 "stock machine did not admit a future input snapshot");
+    copy_test_state(machine, &before);
+    EXPECT_CLEAN(case_name,
+                 copy_identity(machine, &identity_before) ==
+                     ODDYTWO_STATUS_OK,
+                 "pre-refusal stock identity copy failed");
+
+    invalid = media;
+    invalid.config.shim.data = shim_mutable;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_stock(machine, &invalid) ==
+                     ODDYTWO_STATUS_DIGEST_MISMATCH,
+                 "wrong-digest stock replacement must be refused");
+    copy_test_state(machine, &after);
+    EXPECT_CLEAN(case_name, states_equal(&before, &after),
+                 "refused replacement must preserve ticks, RAM, VDC, input and trap state");
+    EXPECT_CLEAN(case_name,
+                 copy_identity(machine, &identity_after) ==
+                         ODDYTWO_STATUS_OK &&
+                     memcmp(&identity_before, &identity_after,
+                            sizeof(identity_before)) == 0,
+                 "refused replacement must preserve the admitted route identity");
+
+    invalid = media;
+    invalid.config.cartridge.data = tiny;
+    invalid.config.cartridge.size = ODDYTWO_CARTRIDGE_BYTES - 1u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_stock(machine, &invalid) ==
+                     ODDYTWO_STATUS_INVALID_MEDIA,
+                 "wrong-size stock replacement must be refused");
+    copy_test_state(machine, &after);
+    EXPECT_CLEAN(case_name, states_equal(&before, &after),
+                 "wrong-size refusal must preserve the complete machine state");
+
+    invalid = media;
+    invalid.config.profile_id = 99u;
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_replace_routes_stock(machine, &invalid) ==
+                     ODDYTWO_STATUS_UNSUPPORTED,
+                 "mixed-route stock replacement must be refused");
+    copy_test_state(machine, &after);
+    EXPECT_CLEAN(case_name, states_equal(&before, &after),
+                 "mixed-route refusal must preserve the complete machine state");
+    EXPECT_CLEAN(case_name,
+                 oddytwo_machine_run_until(machine, 640u, 128u, &run) ==
+                         ODDYTWO_STATUS_OK &&
+                     run.stop_reason == ODDYTWO_STOP_TARGET_REACHED,
+                 "old stock route must still reach its next target after refusals");
+
+    {
+        oddytwo_machine_config synthetic;
+        oddytwo_machine *legacy_machine = NULL;
+        make_standard_config(&synthetic, shim_image, cartridge_image);
+        EXPECT_CLEAN(case_name,
+                     oddytwo_machine_create(&synthetic, &legacy_machine) ==
+                             ODDYTWO_STATUS_OK &&
+                         legacy_machine != NULL,
+                     "legacy synthetic create must remain admitted");
+        identity_capacity = sizeof(identity);
+        EXPECT_CLEAN(case_name,
+                     oddytwo_machine_copy_identity(legacy_machine, &identity,
+                                                   &identity_capacity) ==
+                             ODDYTWO_STATUS_OK &&
+                         identity.profile_id ==
+                             ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244 &&
+                         identity.shim_route_id ==
+                             ODDYTWO_ROUTE_ORIGINAL_RESET_SHIM &&
+                         identity.cartridge_route_id ==
+                             ODDYTWO_ROUTE_ORIGINAL_CARTRIDGE,
+                     "legacy synthetic identity must keep its original values");
+        oddytwo_machine_destroy(legacy_machine);
+    }
+    {
+        oddytwo_machine_config synthetic;
+        oddytwo_character_descriptor characters;
+        oddytwo_machine *legacy_machine = NULL;
+        make_standard_config(&synthetic, shim_image, cartridge_image);
+        memset(&characters, 0, sizeof(characters));
+        characters.route_id = ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE;
+        characters.table.data = character;
+        characters.table.size = ODDYTWO_CHARACTER_BYTES;
+        EXPECT_CLEAN(case_name,
+                     oddytwo_machine_create_with_characters(
+                         &synthetic, &characters, &legacy_machine) ==
+                             ODDYTWO_STATUS_OK &&
+                         legacy_machine != NULL,
+                     "legacy character-aware create must remain admitted");
+        oddytwo_machine_destroy(legacy_machine);
+    }
 
 cleanup:
     oddytwo_machine_destroy(machine);
