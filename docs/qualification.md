@@ -246,6 +246,24 @@ record, wrong case, changed input digest, wrong control cause, or report that
 differs from the detached consumer's executed evidence. The public report keeps
 these records path-free.
 
+## Owner-media census lane
+
+The stock-route census is a separate evidence lane, not part of the required
+CTest inventory. The commercial UFO!/Satellite Attack run needs owner media in
+ignored `.local/stock/`; until the owner supplies it, `tools/run-census.sh`
+writes `not run — owner media absent` under `.local/census/` and exits 0. CI
+stays green on a clean checkout because the runner is never registered with
+`add_test` and never appears in `_oddytwo_required_cases`.
+
+`census_selftest` is the required synthetic control. It proves the bounded run,
+first-trap and unhandled-register reporting, byte-identical repeat runs, A/V
+draining, the work cap and the absence path using original emitted bytes only.
+
+The deferred commercial evidence is not a qualification claim. When the
+commercial census is finally run, its report is local evidence cited under the
+rule in [the census contract](census.md); it does not retroactively qualify the
+stock BIOS, rendering or commercial compatibility.
+
 ## Accuracy, host, and rights limits
 
 The fixture is an authored synthetic NTSC/8244 route. Its expected instruction
