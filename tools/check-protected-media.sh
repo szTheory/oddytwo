@@ -312,17 +312,35 @@ EOF
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/oddytwo-archive.XXXXXX") ||
         fail archive-temp-failed "$archive"
     trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
-    case "$tmp" in
-        "$repo_root"/*) fail archive-temp-inside-checkout "$tmp" ;;
-    esac
+    if [ -n "$repo_root" ]; then
+        case "$tmp" in
+            "$repo_root"/*) fail archive-temp-inside-checkout "$tmp" ;;
+        esac
+    fi
     tar -C "$tmp" -xzf "$archive" || fail archive-extract-failed "$archive"
 
-    files=$(find "$tmp" -type f)
+    # tar escapes a newline in a member name in its listings, so such a name
+    # survives the pre-extraction checks and would split into several
+    # non-existent paths under a line-based enumeration. Refuse any extracted
+    # path that carries a newline instead of skipping it.
+    if newline_path=$(find "$tmp" -type f -path "$(printf '*\n*')"); then
+        if [ -n "$newline_path" ]; then
+            unsafe_name=$(printf '%s' "${newline_path#"$tmp"/}" | tr '\n' '|')
+            fail archive-member-unsafe "$unsafe_name"
+        fi
+    else
+        fail archive-unreadable "$archive"
+    fi
+
+    # A member that cannot be read must fail the scan. Do not pipe wc or the
+    # digest helper into a filter that would mask their status.
+    files=$(find "$tmp" -type f) || fail archive-unreadable "$archive"
     while IFS= read -r file; do
         [ -n "$file" ] || continue
-        size=$(wc -c < "$file" | tr -d ' ')
+        size=$(wc -c < "$file") || fail archive-unreadable "${file#"$tmp"/}"
+        size=$(printf '%s' "$size" | tr -d '[:space:]')
         size_listed "$size" || continue
-        actual=$(sha256_file "$file") || fail archive-unreadable "$file"
+        actual=$(sha256_file "$file") || fail archive-unreadable "${file#"$tmp"/}"
         if match_digest "$actual"; then
             fail archive-match "${file#"$tmp"/} ($matched_name)"
         fi

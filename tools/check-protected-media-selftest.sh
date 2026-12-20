@@ -270,6 +270,47 @@ fi
 TMPDIR=$saved_tmpdir
 export TMPDIR
 
+printf '%s\n' '== newline-named archive member'
+fresh
+mkdir -p stage
+newline_member=$(printf 'evil\nname.bin')
+cp "$scratch/planted.bin" "stage/$newline_member"
+tar -czf "$workspace/newline.tar.gz" -C stage "$newline_member"
+expect fail 'newline-named member is refused' 'archive-member-unsafe' \
+    sh "$guard" --list "$list" --archive "$workspace/newline.tar.gz"
+
+printf '%s\n' '== unreadable archive member'
+fresh
+mkdir -p stage
+cp "$scratch/planted.bin" stage/planted.bin
+tar -cf "$workspace/mode0.tar" -C stage planted.bin
+if command -v python3 >/dev/null 2>&1; then
+    python3 -I - "$workspace/mode0.tar" "$workspace/mode0.tar.gz" <<'PY'
+import sys
+import tarfile
+
+source, target = sys.argv[1], sys.argv[2]
+with tarfile.open(source) as package, tarfile.open(target, "w:gz") as out:
+    for member in package.getmembers():
+        member.mode = 0
+        payload = package.extractfile(member) if member.isreg() else None
+        out.addfile(member, payload)
+PY
+    expect fail 'unreadable member is refused' 'archive-unreadable' \
+        sh "$guard" --list "$list" --archive "$workspace/mode0.tar.gz"
+else
+    printf 'skip %-52s (python3 unavailable)\n' 'unreadable member is refused'
+fi
+
+printf '%s\n' '== archive scan outside a git repository'
+fresh
+nonrepo=$(mktemp -d "$tmp_root/nonrepo.XXXXXX")
+mkdir -p "$nonrepo/stage"
+printf 'clean member\n' > "$nonrepo/stage/clean.txt"
+tar -czf "$nonrepo/clean.tar.gz" -C "$nonrepo/stage" clean.txt
+expect pass 'archive outside a repo passes' '' \
+    in_dir "$nonrepo" sh "$guard" --list "$list" --archive "$nonrepo/clean.tar.gz"
+
 printf '\nworkspaces: %s\n' "$tmp_root"
 if [ "$fail" -eq 0 ]; then
     printf '%s\n' 'all check-protected-media self-tests passed'
