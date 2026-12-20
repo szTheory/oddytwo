@@ -71,12 +71,22 @@ project_version=$(printf '%s\n' "$project_line" |
 
 case "$project_version" in
     *'$'*)
+        case "$project_version" in
+            *ODDYTWO_PROJECT_VERSION*) ;;
+            *)
+                fail cmake-project-version-missing \
+                    "project() must derive its version from ODDYTWO_PROJECT_VERSION"
+                ;;
+        esac
         grep -Eq 'file\(STRINGS[^)]*version\.txt[^)]*ODDYTWO_RELEASE_VERSION' "$cmake_file" ||
             fail cmake-project-version-missing \
                 "project() derives its version but CMakeLists.txt does not read version.txt into ODDYTWO_RELEASE_VERSION"
-        grep -Eq 'string\(REGEX MATCH[^)]*ODDYTWO_PROJECT_VERSION[^)]*ODDYTWO_RELEASE_VERSION' "$cmake_file" ||
+        grep -Fq 'string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" ODDYTWO_PROJECT_VERSION' "$cmake_file" ||
             fail cmake-project-version-missing \
-                "project() derives its version but CMakeLists.txt does not derive ODDYTWO_PROJECT_VERSION from ODDYTWO_RELEASE_VERSION"
+                "CMakeLists.txt does not derive the numeric base into ODDYTWO_PROJECT_VERSION"
+        grep -Fq 'ODDYTWO_RELEASE_VERSION' "$cmake_file" ||
+            fail cmake-project-version-missing \
+                "CMakeLists.txt does not derive ODDYTWO_PROJECT_VERSION from ODDYTWO_RELEASE_VERSION"
         cmake_project_version=$base_version
         ;;
     *)
