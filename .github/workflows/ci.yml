@@ -144,6 +144,68 @@ jobs:
             exit 1
           fi
 
+  fire-route:
+    name: Fire route (Linux)
+    if: github.event_name == 'pull_request'
+    # The Fire case carries SKIP_RETURN_CODE 77, so a plain CTest run records a
+    # skip as success. This job builds the pinned fixtures, configures a fresh
+    # tree with the Collision fixture, runs guest_fire_tune directly and
+    # requires exit 0, then runs the relocated consumer's Hello and Collision
+    # routes and asserts the Fire partition marker. The Darwin-only
+    # installed_consumer_smoke wrapper is not used here.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Build the pinned Hello fixture
+        run: cmake -DHELLO_BUILD_DIR="$PWD/build/hello-fixture" -P tools/build-hello.cmake
+      - name: Build the pinned Collision fixture
+        run: >-
+          cmake -DHELLO_BUILD_DIR="$PWD/build/hello-fixture"
+          -DCOLLISION_BUILD_DIR="$PWD/build/collision-fixture"
+          -P tools/build-collision.cmake
+      - name: Configure, build and install a fresh Fire tree
+        run: |
+          cmake -S . -B build/fire -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release \
+            -DODDYTWO_COLLISION_FIXTURE_DIR="$PWD/build/collision-fixture"
+          cmake --build build/fire --parallel
+          cmake --install build/fire --prefix build/fire/stage
+      - name: Run guest_fire_tune directly (exit 77 cannot pass)
+        run: |
+          set +e
+          ./build/fire/oddytwo_av_tests guest_fire_tune > fire.log 2>&1
+          code=$?
+          set -e
+          cat fire.log
+          if [ "$code" -ne 0 ]; then
+            echo "::error title=fire-route::guest_fire_tune did not execute (exit $code; 77 is a skip)"
+            exit 1
+          fi
+          if grep -qF 'SKIP no collision firmware path' fire.log; then
+            echo "::error title=fire-route::guest_fire_tune reported the skip banner"
+            exit 1
+          fi
+      - name: Run the relocated consumer Hello and Collision routes
+        run: |
+          cmake -S tests/consumer -B build/fire-consumer \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+            -DODDYTWO_INSTALL_PREFIX="$PWD/build/fire/stage" \
+            -DODDYTWO_CONSUMER_BENCHMARK=semantic \
+            -DODDYTWO_SHIM_PATH="$PWD/build/fire/fixture/shim.bin" \
+            -DODDYTWO_CARTRIDGE_PATH="$PWD/build/fire/fixture/cartridge.bin" \
+            -DODDYTWO_HELLO_FIRMWARE_PATH="$PWD/build/fire/hello-fixture/hello-firmware.bin" \
+            -DODDYTWO_HELLO_CARTRIDGE_PATH="$PWD/build/hello-fixture/hello.rom" \
+            -DODDYTWO_HELLO_GLYPHS_PATH="$PWD/build/fire/hello-fixture/hello-glyphs.bin" \
+            -DODDYTWO_COLLISION_FIXTURE_DIR="$PWD/build/collision-fixture"
+          cmake --build build/fire-consumer --parallel
+          ctest --test-dir build/fire-consumer -V --output-on-failure --no-tests=error \
+            -R '^installed_consumer_(hello|collision)$' | tee fire-consumer.log
+          grep -F 'consumer_collision_fire_partition: PASS samples=1315' fire-consumer.log
+          grep -F 'consumer_hello_route: PASS' fire-consumer.log
+
   macos:
     name: macOS full qualification
     # macOS runners are shared across the account and queue for minutes. Run
