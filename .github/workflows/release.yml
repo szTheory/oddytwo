@@ -260,12 +260,19 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
-          # Capture whether this release is the repository's current "latest"
-          # before re-drafting, so publishing restores that state instead of
-          # moving the pointer backwards for an older stable release.
-          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
-            --jq '.tag_name' 2>/dev/null || true)
-          if [ "$latest_tag" = "$TAG" ]; then
+          # Decide "latest" from version ordering over all stable releases,
+          # including drafts, instead of the transient /releases/latest pointer.
+          # A retry after a failed rebuild finds this release hidden as a draft,
+          # and drafts are absent from /releases/latest, so the pointer would
+          # make the newest stable publish with --latest=false. The list
+          # endpoint returns drafts to users with push access, so the rebuilt
+          # release counts itself. Prereleases are excluded because they never
+          # take the --latest publish path.
+          highest_stable=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.prerelease == false) | .tag_name' \
+            | sed 's/^v//' | sort -V | tail -n1)
+          if [ "v$highest_stable" = "$TAG" ]; then
             is_latest=true
           else
             is_latest=false
