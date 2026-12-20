@@ -172,9 +172,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$PRERELEASE" = true ]; then
-            gh release edit "$TAG" --prerelease
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
           else
-            gh release edit "$TAG" --prerelease=false --latest
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
           fi
 
   verify-published:
