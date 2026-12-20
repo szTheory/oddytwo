@@ -1,5 +1,6 @@
 #include "libretro.h"
 #include "media.h"
+#include "oddytwo_version.h"
 #include "oddytwo/machine.h"
 
 #include <string.h>
@@ -114,7 +115,7 @@ void retro_get_system_info(struct retro_system_info *info)
 {
     *info = (struct retro_system_info){
         .library_name = "OddyTwo",
-        .library_version = "0.7.1-alpha.2", /* x-release-please-version */
+        .library_version = ODDYTWO_LIBRARY_VERSION,
         .valid_extensions = "od2p",
         .need_fullpath = false,
         .block_extract = true

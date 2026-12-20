@@ -74,23 +74,37 @@ release-automation commit.
 
 ### Release flow
 
+`version.txt` is the single source of the release version. It holds the full
+value, including any prerelease suffix such as `-alpha.1`. CMake derives the
+numeric base from it for `project()`, and it generates the libretro core's
+`ODDYTWO_LIBRARY_VERSION` header from the same file. Nothing else stores a
+second copy of the version.
+
 1. A push to `main` runs `.github/workflows/release-please.yml`. Release
    Please updates or opens the release pull request on
-   `release-please--branches--main`, bumping the version in `CMakeLists.txt`
-   and `src/libretro/core.c` and updating `CHANGELOG.md`.
+   `release-please--branches--main`, rewriting `version.txt` with the full next
+   version and updating `CHANGELOG.md`.
 2. Pull-request CI runs on the release pull request and produces `ci-gate`.
-   `.github/workflows/release-pr-automerge.yml` merges the pull request only
-   after the latest `ci-gate` on the exact head SHA succeeded. It then
-   dispatches Release Please on `main` again.
-3. Release Please creates the `vX.Y.Z` tag and the GitHub Release. The release
-   body comes from `CHANGELOG.md`; no workflow hard-codes release prose.
+   The release pull request is opened with `RELEASE_PLEASE_TOKEN`, so this CI
+   run happens without any extra dispatch. The owner merges the release pull
+   request after `ci-gate` is green; it is not merged automatically.
+3. The merge lands on `main`, which triggers Release Please again. Release
+   Please creates the `vX.Y.Z` tag and the GitHub Release automatically. The
+   release body comes from `CHANGELOG.md`; no workflow hard-codes release
+   prose.
 4. The published release triggers `.github/workflows/release.yml`. It checks
-   the tag against the source versions, builds and tests the native and
-   libretro targets, packages both kits, runs the archive smoke under pinned
-   Linux RetroArch, writes `SHA256SUMS`, attests build provenance, uploads the
-   assets with `gh release upload --clobber`, and finally re-downloads the
-   published assets to verify the checksums, the archive smoke and that the
-   bundled README is version-free.
+   the tag against `version.txt`, the CMake project base and the generated
+   library version, builds and tests the native and libretro targets, packages
+   both kits, runs the archive smoke under pinned Linux RetroArch, writes
+   `SHA256SUMS`, attests build provenance, uploads the assets with
+   `gh release upload --clobber`, and finally re-downloads the published assets
+   to verify the checksums, the archive smoke and that the bundled README is
+   version-free.
+
+`tools/check-version-consistency.sh <tag>` enforces the single source. It
+fails with a named cause unless the tag equals `version.txt` exactly, the tag's
+numeric base equals the CMake project version, and the generated library
+version equals the tag. Its planted-failure self-test runs in CI.
 
 Tags are `v<major>.<minor>.<patch>`. A suffix of `-alpha.*`, `-beta.*` or
 `-rc.*` marks a prerelease; anything else is a stable release. Release Please
