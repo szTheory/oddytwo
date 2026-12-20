@@ -164,10 +164,10 @@ jobs:
             --timeout-seconds 1500 --poll-seconds 15
 
   publish:
-    name: Attest and upload release assets
-    needs: build
+    name: Attest, verify and publish the release
+    needs: [build, gate]
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
@@ -184,15 +184,68 @@ jobs:
           cd dist
           sha256sum --check SHA256SUMS
 
-      - name: Attest the release checksums
+      - name: Attest all four release assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: dist/SHA256SUMS
+          subject-path: |
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-native.tar.gz
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-libretro.tar.gz
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-libretro.tar.gz.sha256
+            dist/SHA256SUMS
 
-      - name: Upload the assets to the published release
+      # A tag push is the only path that publishes a draft. Wait for Release
+      # Please's draft to exist and fail closed on a timeout or an unexpected
+      # already-published release.
+      - name: Wait for the draft release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 600 ))
+          while :; do
+            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft --jq '.isDraft' 2>/dev/null || true)
+            if [ "$is_draft" = true ]; then
+              echo "draft release $TAG is ready"
+              break
+            fi
+            if [ "$is_draft" = false ]; then
+              echo "::error title=release-already-published::release $TAG is already published; a tag push never rewrites it" >&2
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error title=draft-release-timeout::draft release $TAG did not appear before the deadline" >&2
+              exit 1
+            fi
+            sleep 15
+          done
+
+      # A dispatch rebuild replaces the assets on an already-published release;
+      # it never waits for or creates a draft.
+      - name: Require the published release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [ -z "$is_draft" ]; then
+            echo "::error title=release-missing::release $TAG does not exist" >&2
+            exit 1
+          fi
+          if [ "$is_draft" = true ]; then
+            echo "::error title=release-unpublished::release $TAG is still a draft; a dispatch rebuild requires a published release" >&2
+            exit 1
+          fi
+
+      - name: Upload the four assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
           cd dist
@@ -202,10 +255,13 @@ jobs:
             "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
             SHA256SUMS --clobber
 
-      - name: Align the release channel
+      # The channel alignment is part of the documented dispatch rebuild path
+      # and is the only release metadata edit that path performs.
+      - name: Align the channel for a dispatch rebuild
+        if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag || github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           set -euo pipefail
@@ -213,6 +269,201 @@ jobs:
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
           else
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+          fi
+
+      - name: Download the uploaded assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p published
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
+
+      - name: Compare the uploaded assets with dist
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for name in \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS; do
+            cmp "dist/$name" "published/$name"
+          done
+
+      - name: Verify the uploaded checksums
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd published
+          sha256sum --check SHA256SUMS
+          sha256sum --check --strict "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256"
+
+      - name: Verify each asset's attestation (tag push)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh attestation verify --help 2>&1 | grep -q -- '--source-ref'; then
+            echo "::error title=gh-attestation-flags::this runner's gh lacks --source-ref/--source-digest; update gh before publishing" >&2
+            exit 1
+          fi
+          verify_asset() {
+            target=$1
+            attempt=1
+            log=$(mktemp)
+            while :; do
+              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
+                rm -f "$log"
+                return 0
+              fi
+              if [ "$attempt" -ge 6 ]; then
+                cat "$log" >&2
+                rm -f "$log"
+                return 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 10
+            done
+          }
+          for name in \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS; do
+            if ! verify_asset "published/$name"; then
+              echo "::error title=attestation-verify::gh attestation verify failed for $name" >&2
+              exit 1
+            fi
+          done
+
+      # A dispatch attestation carries the dispatch ref, not the tag, so this
+      # path binds the repository and signer workflow but not the source ref.
+      - name: Verify each asset's attestation (dispatch rebuild)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! gh attestation verify --help 2>&1 | grep -q -- '--signer-workflow'; then
+            echo "::error title=gh-attestation-flags::this runner's gh lacks --signer-workflow; update gh before publishing" >&2
+            exit 1
+          fi
+          verify_asset() {
+            target=$1
+            attempt=1
+            log=$(mktemp)
+            while :; do
+              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
+                rm -f "$log"
+                return 0
+              fi
+              if [ "$attempt" -ge 6 ]; then
+                cat "$log" >&2
+                rm -f "$log"
+                return 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 10
+            done
+          }
+          for name in \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS; do
+            if ! verify_asset "published/$name"; then
+              echo "::error title=attestation-verify::gh attestation verify failed for $name" >&2
+              exit 1
+            fi
+          done
+
+      # Positive control first; then a byte-flipped copy must fail for a
+      # no-attestation reason. An auth or network failure is not a passing
+      # control.
+      - name: Tamper control
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          asset="published/oddytwo-$TAG-linux-x86_64-native.tar.gz"
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
+              echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
+              exit 1
+            fi
+          else
+            if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
+              echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
+              exit 1
+            fi
+          fi
+          copy="published/tamper-native.tar.gz"
+          cp "$asset" "$copy"
+          printf '\000' | dd of="$copy" bs=1 seek=0 conv=notrunc
+          set +e
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
+          else
+            output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
+          fi
+          status=$?
+          set -e
+          rm -f "$copy"
+          if [ "$status" -eq 0 ]; then
+            echo "::error title=tamper-control::the altered copy passed attestation verification" >&2
+            exit 1
+          fi
+          case "$output" in
+            *"Not Found"*|*"no attestations"*)
+              echo "tamper control: altered copy rejected (no attestation)"
+              ;;
+            *)
+              echo "::error title=tamper-control::the altered copy failed for an unexpected reason: $output" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Assert the exact four-asset set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' | sort)
+          expected=$(printf '%s\n' \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS | sort)
+          if [ "$actual" != "$expected" ]; then
+            printf '::error title=release-asset-set::expected exactly four assets, got:\n%s\n' "$actual" >&2
+            exit 1
+          fi
+
+      # Publication is the final mutating step on the tag-push path.
+      - name: Publish the release (tag push)
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          if [ "$PRERELEASE" = true ]; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          else
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           fi
 
   verify-published:
