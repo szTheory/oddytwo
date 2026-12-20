@@ -91,6 +91,38 @@ in_dir() {
     sh -c 'cd "$1" || exit 1; shift; exec "$@"' sh "$_target" "$@"
 }
 
+# A git stub that defers to the real git except for the enumeration failure it
+# is asked to inject. The scenario chooses the failure with an environment
+# variable so the guard sees a genuinely failing command, not an empty result.
+real_git=$(command -v git)
+make_git_stub() {
+    _stub=$1
+    mkdir -p "$_stub"
+    cat > "$_stub/git" <<EOF
+#!/bin/sh
+for _arg do
+    case "\$_arg" in
+        ls-files)
+            [ "\${GIT_STUB_FAIL_LS_FILES:-0}" = 1 ] && exit 128
+            ;;
+        rev-list)
+            if [ "\${GIT_STUB_FAIL_REV_LIST:-0}" = 1 ]; then
+                "$real_git" "\$@"
+                exit 128
+            fi
+            if [ "\${GIT_STUB_INJECT_MISSING:-0}" = 1 ]; then
+                "$real_git" "\$@"
+                printf '%s\n' 0123456789012345678901234567890123456789
+                exit 0
+            fi
+            ;;
+    esac
+done
+exec "$real_git" "\$@"
+EOF
+    chmod +x "$_stub/git"
+}
+
 scratch=$(mktemp -d "$tmp_root/scratch.XXXXXX")
 planted "$scratch/planted.bin" 1024 A
 list="$tmp_root/list.sha256"
@@ -155,6 +187,22 @@ printf 'clean line\n' > note.txt
 commit note.txt
 expect pass 'current index is clean' '' sh "$guard" --list "$list" --index
 expect fail 'planted digest only in history' 'history-match' \
+    sh "$guard" --list "$list" --history HEAD
+
+printf '%s\n' '== git enumeration failures fail closed'
+fresh
+printf 'clean line\n' > note.txt
+commit note.txt
+stub="$tmp_root/git-stub"
+make_git_stub "$stub"
+expect fail 'failing git ls-files is refused' 'index-unreadable' \
+    env GIT_STUB_FAIL_LS_FILES=1 PATH="$stub:$PATH" \
+    sh "$guard" --list "$list" --index
+expect fail 'failing git rev-list is refused' 'history-unreadable' \
+    env GIT_STUB_FAIL_REV_LIST=1 PATH="$stub:$PATH" \
+    sh "$guard" --list "$list" --history HEAD
+expect fail 'missing batch-check object is refused' 'history-unreadable' \
+    env GIT_STUB_INJECT_MISSING=1 PATH="$stub:$PATH" \
     sh "$guard" --list "$list" --history HEAD
 
 printf '%s\n' '== complete checkout required'
