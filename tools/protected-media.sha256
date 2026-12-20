@@ -9,15 +9,15 @@
 # content digest against these values only after its size matches, so a rename
 # or an extension change cannot slip protected media past the scan.
 #
-# The BIOS and charset values below are secondary-source cross-checks. The
-# owner must recompute them from the supplied media before they are trusted as
-# admission values. A guessed digest is never listed.
+# The BIOS value below was recomputed from the owner-supplied file on
+# 2026-12-20 and matches the secondary-source cross-check. The charset value
+# remains a secondary-source cross-check and must be recomputed by the owner
+# before it is trusted as an admission value. A guessed digest is never listed.
 #
-# The UFO!/Satellite Attack cartridge is 2048 bytes. Its digest is not yet
-# verified, and a size-only entry would flag every 2048-byte fixture, so it is
-# recorded as pending rather than as a digest:
-#
-# 2048  ufo-satellite-attack-2k  sha256 pending owner recompute
+# The UFO!/Satellite Attack cartridge digest below was recomputed locally from
+# the owner-supplied 2048-byte file on 2026-12-20. A size-only entry would flag
+# every 2048-byte fixture, so only the digest is listed.
 #
 cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef  1024  ntsc-bios-1k
 3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25  512  i8244-charset-512
+cb5a1ab5d81b337dc267ab63ded433d5963a4285c4e90c114658aa79e82bd056  2048  ufo-satellite-attack-2k
