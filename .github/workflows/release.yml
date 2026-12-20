@@ -517,7 +517,15 @@ jobs:
               /verify/check-libretro-archive.sh "$1"
             ' oddytwo-verify "/release/oddytwo-$TAG-linux-x86_64-libretro.tar.gz"
 
+      # The checker scans README text, not archive bytes, so extract the
+      # bundled README first. A missing member fails the step.
       - name: Assert the bundled README is version-free
         env:
           TAG: ${{ needs.build.outputs.tag }}
-        run: tools/check-bundled-readme.sh "published/oddytwo-$TAG-linux-x86_64-libretro.tar.gz"
+        run: |
+          set -euo pipefail
+          name="oddytwo-$TAG-linux-x86_64-libretro"
+          readme=$(mktemp)
+          trap 'rm -f "$readme"' EXIT
+          tar -xzf "published/$name.tar.gz" -O "$name/README.md" > "$readme"
+          tools/check-bundled-readme.sh "$readme"
