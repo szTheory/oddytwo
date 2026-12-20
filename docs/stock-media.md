@@ -58,9 +58,9 @@ files and confirm the exact revisions before they are used as admission values.
 
 | Asset | SHA-256 | Status |
 |---|---|---|
-| NTSC BIOS | `cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef` | Secondary source; recompute |
-| 8244 charset | `3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25` | Secondary source; recompute |
-| UFO! cartridge | pending | Owner-computed and pending |
+| NTSC BIOS | `cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef` | Confirmed against the owner file (2026-12-20) |
+| 8244 charset | `3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25` | Secondary source; recompute when the file is staged |
+| UFO! cartridge | `cb5a1ab5d81b337dc267ab63ded433d5963a4285c4e90c114658aa79e82bd056` | Owner-computed (2026-12-20) |
 
 Publishing a one-way SHA-256 does not disclose the media. The values identify
 content; they do not reproduce it.
