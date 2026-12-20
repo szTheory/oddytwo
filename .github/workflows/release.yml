@@ -251,12 +251,24 @@ jobs:
       # release hidden rather than serving unverified bytes. The publish step
       # below is the only path back to published.
       - name: Re-draft the release before replacing its assets
+        id: redraft
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
+          # Capture whether this release is the repository's current "latest"
+          # before re-drafting, so publishing restores that state instead of
+          # moving the pointer backwards for an older stable release.
+          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" \
+            --jq '.tag_name' 2>/dev/null || true)
+          if [ "$latest_tag" = "$TAG" ]; then
+            is_latest=true
+          else
+            is_latest=false
+          fi
+          printf 'is_latest=%s\n' "$is_latest" >> "$GITHUB_OUTPUT"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft
 
       - name: Upload the four assets to the release
@@ -414,10 +426,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          IS_LATEST: ${{ steps.redraft.outputs.is_latest }}
         run: |
           set -euo pipefail
           if [ "$PRERELEASE" = true ]; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          elif [ "$IS_LATEST" = false ]; then
+            # A dispatch rebuild of an older stable release must not move the
+            # "latest" pointer backwards. IS_LATEST is unset on a tag push,
+            # which publishes the newest release and keeps --latest.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest=false
           else
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           fi
