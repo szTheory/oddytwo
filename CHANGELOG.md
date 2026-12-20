@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.8.0-alpha.1...v0.8.0-alpha.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* name the repository for release asset upload and download ([#13](https://github.com/szTheory/oddytwo/issues/13)) ([7417856](https://github.com/szTheory/oddytwo/commit/7417856e8b03f00011ed721d1a8c8a5508382572))
+* name the repository for the release channel edit ([#15](https://github.com/szTheory/oddytwo/issues/15)) ([5538080](https://github.com/szTheory/oddytwo/commit/5538080c41fa1280e10757e0525d28297fcfa2a1))
+
 ## [0.8.0-alpha.1](https://github.com/szTheory/oddytwo/compare/v0.7.0...v0.8.0-alpha.1) (2026-12-20)
 
 
