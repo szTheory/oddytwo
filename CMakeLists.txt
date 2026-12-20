@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.21)
 # prerelease suffix such as -alpha.1, which CMake's project() does not accept,
 # so the numeric base is derived for the CMake project version. The full value
 # is checked against the release tag by tools/check-version-consistency.sh.
-set(ODDYTWO_RELEASE_VERSION 0.7.1-alpha.1) # x-release-please-version
+set(ODDYTWO_RELEASE_VERSION 0.7.1-alpha.2) # x-release-please-version
 string(REGEX MATCH "^[0-9]+\\.[0-9]+\\.[0-9]+" ODDYTWO_PROJECT_VERSION "${ODDYTWO_RELEASE_VERSION}")
 project(OddyTwo VERSION ${ODDYTWO_PROJECT_VERSION} LANGUAGES C)
 
