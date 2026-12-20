@@ -112,6 +112,12 @@ second copy of the version.
    `gh release edit --draft=false`. Publication is the final step; the release
    stays a draft while any check is outstanding.
 
+To rebuild a release's assets, dispatch `release.yml` for the tag
+(`gh workflow run release.yml -f tag=vX.Y.Z`). A dispatch rebuild re-drafts the
+release before it replaces the assets and publishes it again only after every
+check passes, so a failed rebuild leaves the release hidden instead of serving
+unverified assets.
+
 `tools/check-version-consistency.sh <tag>` enforces the single source. It
 fails with a named cause unless the tag equals `version.txt` exactly, the tag's
 numeric base equals the CMake project version, and the generated library

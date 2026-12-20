@@ -193,9 +193,9 @@ jobs:
             dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-libretro.tar.gz.sha256
             dist/SHA256SUMS
 
-      # A tag push is the only path that publishes a draft. Wait for Release
-      # Please's draft to exist and fail closed on a timeout or an unexpected
-      # already-published release.
+      # A tag push publishes Release Please's draft. Wait for the draft to
+      # exist and fail closed on a timeout or an unexpected already-published
+      # release.
       - name: Wait for the draft release
         if: github.event_name == 'push'
         env:
@@ -222,9 +222,10 @@ jobs:
             sleep 15
           done
 
-      # A dispatch rebuild replaces the assets on an already-published release;
-      # it never waits for or creates a draft.
-      - name: Require the published release
+      # A dispatch rebuild replaces the assets on an existing release. A draft
+      # is accepted: it may be a Release Please draft whose tag push has not
+      # published yet, or a release a failed rebuild left hidden.
+      - name: Require the release
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -237,10 +238,18 @@ jobs:
             echo "::error title=release-missing::release $TAG does not exist" >&2
             exit 1
           fi
-          if [ "$is_draft" = true ]; then
-            echo "::error title=release-unpublished::release $TAG is still a draft; a dispatch rebuild requires a published release" >&2
-            exit 1
-          fi
+
+      # Re-draft before replacing assets so a failed verification leaves the
+      # release hidden rather than serving unverified bytes. The publish step
+      # below is the only path back to published.
+      - name: Re-draft the release before replacing its assets
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft
 
       - name: Upload the four assets to the release
         env:
@@ -254,22 +263,6 @@ jobs:
             "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
             "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
             SHA256SUMS --clobber
-
-      # The channel alignment is part of the documented dispatch rebuild path
-      # and is the only release metadata edit that path performs.
-      - name: Align the channel for a dispatch rebuild
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
-          PRERELEASE: ${{ needs.build.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          if [ "$PRERELEASE" = true ]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
-          else
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
-          fi
 
       - name: Download the uploaded assets
         env:
@@ -451,9 +444,11 @@ jobs:
             exit 1
           fi
 
-      # Publication is the final mutating step on the tag-push path.
-      - name: Publish the release (tag push)
-        if: github.event_name == 'push'
+      # Publication is the final mutating step on both paths. The tag push
+      # publishes Release Please's draft; a dispatch rebuild re-publishes the
+      # release it re-drafted. A failure above leaves the release hidden
+      # (draft) rather than serving unverified assets.
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
