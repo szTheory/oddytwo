@@ -50,6 +50,15 @@ jobs:
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::unexpected release tag: $TAG" >&2; exit 1 ;;
           esac
+          # The build attestation's source digest is the workflow ref's commit.
+          # A dispatch must run at the tag itself so that digest is the tag
+          # commit, which is what the milestone-close proof requires.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+              echo "::error title=dispatch-ref::dispatch this workflow at the release tag (gh workflow run release.yml --ref $TAG); the attestation binds the workflow ref's commit" >&2
+              exit 1
+            fi
+          fi
           version=${TAG#v}
           case "$version" in
             *-alpha.*|*-beta.*|*-rc.*) prerelease=true ;;
@@ -63,7 +72,7 @@ jobs:
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -138,9 +147,8 @@ jobs:
     outputs:
       sha: ${{ steps.resolve.outputs.sha }}
     steps:
-      # Check out the workflow ref, not the release tag, so the gate script is
-      # present on both the tag-push path and a workflow_dispatch rebuild of a
-      # tag that predates it.
+      # Check out the workflow ref (the tag on both paths) so the gate script
+      # is the one at the release the run is qualifying.
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.ref }}
@@ -295,8 +303,10 @@ jobs:
           sha256sum --check SHA256SUMS
           sha256sum --check --strict "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256"
 
-      - name: Verify each asset's attestation (tag push)
-        if: github.event_name == 'push'
+      # Every asset must be attested by this workflow from the tag commit. A
+      # dispatch rebuild runs at the tag ref (enforced in build), so both
+      # paths carry the same source binding.
+      - name: Verify each asset's attestation
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
@@ -307,44 +317,6 @@ jobs:
             echo "::error title=gh-attestation-flags::this runner's gh lacks --source-ref/--source-digest; update gh before publishing" >&2
             exit 1
           fi
-          verify_asset() {
-            target=$1
-            attempt=1
-            log=$(mktemp)
-            while :; do
-              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
-                rm -f "$log"
-                return 0
-              fi
-              if [ "$attempt" -ge 6 ]; then
-                cat "$log" >&2
-                rm -f "$log"
-                return 1
-              fi
-              attempt=$((attempt + 1))
-              sleep 10
-            done
-          }
-          for name in \
-            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
-            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
-            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
-            SHA256SUMS; do
-            if ! verify_asset "published/$name"; then
-              echo "::error title=attestation-verify::gh attestation verify failed for $name" >&2
-              exit 1
-            fi
-          done
-
-      # A dispatch attestation carries the dispatch ref, not the tag, so this
-      # path binds the repository and signer workflow but not the source ref.
-      - name: Verify each asset's attestation (dispatch rebuild)
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.build.outputs.tag }}
-        run: |
-          set -euo pipefail
           if ! gh attestation verify --help 2>&1 | grep -q -- '--signer-workflow'; then
             echo "::error title=gh-attestation-flags::this runner's gh lacks --signer-workflow; update gh before publishing" >&2
             exit 1
@@ -354,7 +326,7 @@ jobs:
             attempt=1
             log=$(mktemp)
             while :; do
-              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
+              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
                 rm -f "$log"
                 return 0
               fi
@@ -389,26 +361,15 @@ jobs:
         run: |
           set -euo pipefail
           asset="published/oddytwo-$TAG-linux-x86_64-native.tar.gz"
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
-              echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
-              exit 1
-            fi
-          else
-            if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
-              echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
-              exit 1
-            fi
+          if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
+            echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
+            exit 1
           fi
           copy="published/tamper-native.tar.gz"
           cp "$asset" "$copy"
           printf '\000' | dd of="$copy" bs=1 seek=0 conv=notrunc
           set +e
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
-          else
-            output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
-          fi
+          output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
           status=$?
           set -e
           rm -f "$copy"
@@ -471,7 +432,7 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Download the published assets

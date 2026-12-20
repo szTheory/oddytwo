@@ -112,11 +112,14 @@ second copy of the version.
    `gh release edit --draft=false`. Publication is the final step; the release
    stays a draft while any check is outstanding.
 
-To rebuild a release's assets, dispatch `release.yml` for the tag
-(`gh workflow run release.yml -f tag=vX.Y.Z`). A dispatch rebuild re-drafts the
-release before it replaces the assets and publishes it again only after every
-check passes, so a failed rebuild leaves the release hidden instead of serving
-unverified assets.
+To rebuild a release's assets, dispatch `release.yml` at the tag itself
+(`gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`). The workflow ref
+must be the tag because the build attestation's source digest is the workflow
+ref's commit, and the milestone-close check requires that digest to equal the
+tag commit; a dispatch from `main` would attest the wrong commit. A dispatch
+rebuild re-drafts the release before it replaces the assets and publishes it
+again only after every check passes, so a failed rebuild leaves the release
+hidden instead of serving unverified assets.
 
 `tools/check-version-consistency.sh <tag>` enforces the single source. It
 fails with a named cause unless the tag equals `version.txt` exactly, the tag's
