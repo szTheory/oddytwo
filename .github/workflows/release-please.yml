@@ -66,7 +66,7 @@ jobs:
               version=${COMMIT_MESSAGE#chore(main): release }
               version=${version%% (*}
               tag="v$version"
-              if gh release view "$tag" >/dev/null 2>&1; then
+              if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
                 echo "Release $tag already exists; skipping Release Please."
                 should_run=false
               fi
