@@ -73,6 +73,26 @@ The version checker's `--no-tag` mode asserts that `version.txt` equals
 `.release-please-manifest.json` on every Linux job event; its tag mode remains
 the release gate.
 
+The protected-media guard runs on every Linux job event:
+
+```sh
+tools/check-protected-media.sh --index
+tools/check-protected-media.sh --history HEAD
+sh tools/check-protected-media-selftest.sh
+```
+
+Detection is by content digest, not by path or extension. The guard size-filters
+candidates and then compares SHA-256 values against `tools/protected-media.sha256`,
+which contains one-way identifiers only, never media bytes. `--index` scans the
+tracked blobs, `--history HEAD` scans every object reachable from the named
+revision, and `--archive <tar.gz>` scans the regular members of a release
+archive. Releases are cut from `main`, so `--history HEAD` covers the full
+history a release depends on; a blob that exists only on an unmerged branch is
+outside that release's history. Both packaging scripts run `--archive` on the
+tar.gz they produce before it is published, so a match aborts packaging. The
+self-test plants a synthetic match and proves each mode rejects it, so a guard
+that silently passes cannot land.
+
 The source denial observed here uses Darwin `sandbox-exec`, which is deprecated
 on macOS. A host without this backend cannot claim the same installed-consumer
 source-isolation result. The normal build and install remain available without

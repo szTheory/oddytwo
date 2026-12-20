@@ -35,6 +35,12 @@ jobs:
         run: tools/check-public-tree.sh --history HEAD
       - name: Self-test the public tree guard
         run: sh tools/check-public-tree-selftest.sh
+      - name: Scan tracked content for protected media digests
+        run: tools/check-protected-media.sh --index
+      - name: Scan history for protected media digests
+        run: tools/check-protected-media.sh --history HEAD
+      - name: Self-test the protected-media scan
+        run: sh tools/check-protected-media-selftest.sh
       - name: Self-test the version consistency checker
         run: sh tools/check-version-consistency-selftest.sh
       - name: Check version.txt equals the release manifest
