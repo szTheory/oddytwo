@@ -51,7 +51,7 @@ jobs:
         run: |
           cmake -S . -B build/ci -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/ci --parallel
-          ctest --test-dir build/ci --output-on-failure --no-tests=error -E '^installed_consumer_smoke$'
+          ctest --test-dir build/ci --output-on-failure --no-tests=error -E '^(installed_consumer_smoke|guest_fire_tune)$'
       - name: Verify the tag matches the source versions
         if: github.ref_type == 'tag'
         env:
@@ -109,7 +109,7 @@ jobs:
       - name: Run the portable suite
         run: >-
           ctest --test-dir build/pr-gate --output-on-failure --no-tests=error
-          -E '^installed_consumer_smoke$'
+          -E '^(installed_consumer_smoke|guest_fire_tune)$'
       - name: Package and smoke the relocated native kit
         run: tools/package-native.sh build/pr-gate dist pr-gate
 
@@ -231,7 +231,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [linux, pr-gate, macos, pr-title]
+    needs: [linux, pr-gate, macos, pr-title, fire-route]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -242,6 +242,7 @@ jobs:
           LINUX_RESULT: ${{ needs.linux.result }}
           PR_GATE_RESULT: ${{ needs.pr-gate.result }}
           PR_TITLE_RESULT: ${{ needs.pr-title.result }}
+          FIRE_ROUTE_RESULT: ${{ needs.fire-route.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           set -eu
@@ -274,9 +275,11 @@ jobs:
           if [ "$EVENT_NAME" = pull_request ]; then
             require_success pr-gate "$PR_GATE_RESULT"
             require_success pr-title "$PR_TITLE_RESULT"
+            require_success fire-route "$FIRE_ROUTE_RESULT"
           else
             allow_skip pr-gate "$PR_GATE_RESULT"
             allow_skip pr-title "$PR_TITLE_RESULT"
+            allow_skip fire-route "$FIRE_ROUTE_RESULT"
           fi
 
           if [ "$EVENT_NAME" = schedule ] ||
