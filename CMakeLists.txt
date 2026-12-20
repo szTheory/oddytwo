@@ -169,6 +169,42 @@ if(BUILD_TESTING)
   )
   add_dependencies(oddytwo_character_fixture oddytwo_fixture_images)
 
+  set(ODDYTWO_CENSUS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/census-fixture")
+  set(ODDYTWO_CENSUS_FIXTURE_FILES
+    "${ODDYTWO_CENSUS_FIXTURE_DIR}/census-firmware.bin"
+    "${ODDYTWO_CENSUS_FIXTURE_DIR}/census-cartridge.bin")
+  add_executable(oddytwo_emit_census_fixture tools/emit_census_fixture.c)
+  set_target_properties(oddytwo_emit_census_fixture PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_CENSUS_FIXTURE_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_CENSUS_FIXTURE_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_CENSUS_FIXTURE_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_census_fixture> "${ODDYTWO_CENSUS_FIXTURE_DIR}"
+    DEPENDS oddytwo_emit_census_fixture tools/emit_census_fixture.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_census_fixture ALL
+    DEPENDS ${ODDYTWO_CENSUS_FIXTURE_FILES})
+
+  add_executable(oddytwo_census
+    tools/census.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
+  target_include_directories(oddytwo_census PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(oddytwo_census PRIVATE ODDYTWO_TESTING)
+  set_target_properties(oddytwo_census PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_dependencies(oddytwo_census oddytwo_census_fixture
+    oddytwo_fixture_images oddytwo_character_fixture)
+
   set(ODDYTWO_HELLO_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture")
   set(ODDYTWO_HELLO_FIXTURE_REBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture-rebuilt")
   set(ODDYTWO_HELLO_FIXTURE_FILES
@@ -301,6 +337,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_hello_firmware PRIVATE /W4 /WX)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_census_fixture PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_census PRIVATE /W4 /WX)
   else()
     target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_tracer PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -312,6 +350,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_hello_firmware PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_census_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_census PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
 
   add_executable(oddytwo_fixture tests/fixture.c)
@@ -393,6 +433,16 @@ if(BUILD_TESTING)
   add_test(NAME api_av_output COMMAND oddytwo_api_tests api_av_output)
   set_tests_properties(api_av_output PROPERTIES TIMEOUT 10)
 
+  add_test(NAME census_selftest COMMAND "${CMAKE_COMMAND}"
+    "-DCENSUS_EXECUTABLE=$<TARGET_FILE:oddytwo_census>"
+    "-DRUN_CENSUS=${CMAKE_CURRENT_SOURCE_DIR}/tools/run-census.sh"
+    "-DCENSUS_FIRMWARE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-firmware.bin"
+    "-DCENSUS_CARTRIDGE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-cartridge.bin"
+    "-DCHARACTER_TABLE=${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin"
+    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/census-selftest"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-census-selftest.cmake")
+  set_tests_properties(census_selftest PROPERTIES TIMEOUT 60)
+
   # Keep this registration list aligned with oddytwo_cpu_tests --list-cases;
   # tools/check.cmake verifies that executable registry and CTest both match
   # the independent mandatory inventory.
@@ -467,7 +517,9 @@ if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
       oddytwo_api_tests
       oddytwo_av_tests
       oddytwo_cpu_tests
-      oddytwo_fixture)
+      oddytwo_fixture
+      oddytwo_emit_census_fixture
+      oddytwo_census)
     if(TARGET "${target}")
       target_compile_options("${target}" PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       if(NOT target STREQUAL "oddytwo")

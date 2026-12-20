@@ -111,12 +111,17 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
         vdc->position_frozen = 0u;
         return result;
     }
+#ifdef ODDYTWO_TESTING
+    if (vdc->unhandled_read_seen == 0u) {
+        vdc->unhandled_read_seen = 1u;
+        vdc->unhandled_read_address = address;
+    }
+#endif
     return 0xFFu;
 }
 
-void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
+static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
 {
-    if (vdc == NULL) return;
     if (address < 0x10u) {
         size_t sprite = address / 4u;
         switch (address & 0x03u) {
@@ -125,7 +130,9 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
         case 2u: vdc->sprite_attribute[sprite] = value; break;
         default: break;
         }
-    } else if (address >= 0x10u && address <= 0x3Fu) {
+        return 1;
+    }
+    if (address >= 0x10u && address <= 0x3Fu) {
         if (vdc->character_table != NULL &&
             (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
             size_t offset = (size_t)(address - 0x10u);
@@ -135,10 +142,14 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
             if (register_index == 3u) value &= 0x0Fu;
             vdc->regular_character[character][register_index] = value;
         }
-    } else if (address >= VDC_SPRITE_SHAPE_BASE &&
-               address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
+        return 1;
+    }
+    if (address >= VDC_SPRITE_SHAPE_BASE &&
+        address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
         vdc->sprite_shape[address - VDC_SPRITE_SHAPE_BASE] = value;
-    } else if (address == VDC_CONTROL) {
+        return 1;
+    }
+    if (address == VDC_CONTROL) {
         if ((vdc->display_control & VDC_POSITION_FOLLOW) != 0u &&
             (value & VDC_POSITION_FOLLOW) == 0u) {
             freeze_beam(vdc);
@@ -146,26 +157,69 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
             vdc->position_frozen = 0u;
         }
         vdc->display_control = value;
-    } else if (address == VDC_OVERLAP) {
-        vdc->overlap_enable = value & 0x3Fu;
-    } else if (address == VDC_COLOR) {
-        vdc->color_latch = value;
-    } else if (address >= 0xC0u && address <= 0xC8u) {
-        vdc->grid_horizontal[address - 0xC0u] = value;
-    } else if (address >= 0xD0u && address <= 0xD8u) {
-        vdc->grid_horizontal_ninth[address - 0xD0u] = value & 0x01u;
-    } else if (address >= 0xE0u && address <= 0xE9u) {
-        vdc->grid_vertical[address - 0xE0u] = value;
-    } else if (address == VDC_SOUND_A7) {
-        replace_tone_byte(vdc, 16u, value);
-    } else if (address == VDC_SOUND_A8) {
-        replace_tone_byte(vdc, 8u, value);
-    } else if (address == VDC_SOUND_A9) {
-        replace_tone_byte(vdc, 0u, value);
-    } else if (address == VDC_SOUND_CONTROL) {
-        vdc->sound_control = value;
+        return 1;
     }
+    if (address == VDC_OVERLAP) {
+        vdc->overlap_enable = value & 0x3Fu;
+        return 1;
+    }
+    if (address == VDC_COLOR) {
+        vdc->color_latch = value;
+        return 1;
+    }
+    if (address >= 0xC0u && address <= 0xC8u) {
+        vdc->grid_horizontal[address - 0xC0u] = value;
+        return 1;
+    }
+    if (address >= 0xD0u && address <= 0xD8u) {
+        vdc->grid_horizontal_ninth[address - 0xD0u] = value & 0x01u;
+        return 1;
+    }
+    if (address >= 0xE0u && address <= 0xE9u) {
+        vdc->grid_vertical[address - 0xE0u] = value;
+        return 1;
+    }
+    if (address == VDC_SOUND_A7) {
+        replace_tone_byte(vdc, 16u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_A8) {
+        replace_tone_byte(vdc, 8u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_A9) {
+        replace_tone_byte(vdc, 0u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_CONTROL) {
+        vdc->sound_control = value;
+        return 1;
+    }
+    return 0;
 }
+
+void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
+{
+    if (vdc == NULL) return;
+    int matched = vdc_write_matched(vdc, address, value);
+#ifdef ODDYTWO_TESTING
+    if (!matched && vdc->unhandled_write_seen == 0u) {
+        vdc->unhandled_write_seen = 1u;
+        vdc->unhandled_write_address = address;
+    }
+#else
+    (void)matched;
+#endif
+}
+
+#ifdef ODDYTWO_TESTING
+void oddytwo_vdc_test_note_unhandled_read(oddytwo_vdc *vdc, uint8_t address)
+{
+    if (vdc == NULL || vdc->unhandled_read_seen != 0u) return;
+    vdc->unhandled_read_seen = 1u;
+    vdc->unhandled_read_address = address;
+}
+#endif
 
 static uint8_t sprite_delay(const oddytwo_vdc *vdc, size_t sprite, uint16_t line)
 {

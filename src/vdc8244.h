@@ -16,6 +16,18 @@ enum {
     ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS = 4
 };
 
+#ifdef ODDYTWO_TESTING
+/* Testing-only first-occurrence observer for the census harness. Never
+   compiled into the installed library; the ordinary struct layout is
+   unchanged. */
+typedef struct oddytwo_vdc_observation {
+    uint8_t unhandled_read_seen;
+    uint8_t unhandled_read_address;
+    uint8_t unhandled_write_seen;
+    uint8_t unhandled_write_address;
+} oddytwo_vdc_observation;
+#endif
+
 typedef struct oddytwo_vdc {
     const uint8_t *character_table;
     uint8_t regular_character[ODDYTWO_VDC_REGULAR_CHARACTERS]
@@ -55,6 +67,12 @@ typedef struct oddytwo_vdc {
     size_t audio_head;
     size_t audio_count;
     uint64_t audio_sequence;
+#ifdef ODDYTWO_TESTING
+    uint8_t unhandled_read_seen;
+    uint8_t unhandled_read_address;
+    uint8_t unhandled_write_seen;
+    uint8_t unhandled_write_address;
+#endif
 } oddytwo_vdc;
 
 void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table,
@@ -69,5 +87,9 @@ oddytwo_status oddytwo_vdc_copy_video(oddytwo_vdc *vdc, uint8_t *pixels,
 oddytwo_status oddytwo_vdc_read_audio(oddytwo_vdc *vdc,
                                       oddytwo_audio_sample *samples,
                                       size_t capacity, size_t *out_count);
+
+#ifdef ODDYTWO_TESTING
+void oddytwo_vdc_test_note_unhandled_read(oddytwo_vdc *vdc, uint8_t address);
+#endif
 
 #endif

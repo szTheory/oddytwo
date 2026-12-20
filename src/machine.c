@@ -83,6 +83,11 @@ static uint8_t machine_read_external_data(void *context, uint8_t address)
         if (admitted_vdc_read != 0) {
             value &= oddytwo_vdc_read_register(&machine->vdc, address);
         }
+#ifdef ODDYTWO_TESTING
+        else {
+            oddytwo_vdc_test_note_unhandled_read(&machine->vdc, address);
+        }
+#endif
     }
     if ((p1 & ODDYTWO_P1_RAM_SELECT) == 0u &&
         address < ODDYTWO_EXTERNAL_RAM_BYTES) {
@@ -678,6 +683,18 @@ void oddytwo_machine_test_copy_state(
     memcpy(out_state->input_queue, machine->input_queue, sizeof(machine->input_queue));
     out_state->input_head = machine->input_head;
     out_state->input_count = machine->input_count;
+}
+
+void oddytwo_machine_test_copy_vdc_observation(
+    const oddytwo_machine *machine,
+    oddytwo_vdc_observation *out_observation)
+{
+    if (machine == NULL || out_observation == NULL) return;
+    memset(out_observation, 0, sizeof(*out_observation));
+    out_observation->unhandled_read_seen = machine->vdc.unhandled_read_seen;
+    out_observation->unhandled_read_address = machine->vdc.unhandled_read_address;
+    out_observation->unhandled_write_seen = machine->vdc.unhandled_write_seen;
+    out_observation->unhandled_write_address = machine->vdc.unhandled_write_address;
 }
 
 void oddytwo_machine_test_input_storage(size_t *event_size,

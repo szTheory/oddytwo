@@ -71,6 +71,9 @@ set(_oddytwo_expected_consumer_cases
 set(_oddytwo_expected_playable_cases
   guest_docking_beacon
 )
+set(_oddytwo_expected_census_cases
+  census_selftest
+)
 set(_oddytwo_required_cases
   ${_oddytwo_expected_tracer_cases}
   ${_oddytwo_expected_cpu_cases}
@@ -79,4 +82,5 @@ set(_oddytwo_required_cases
   ${_oddytwo_expected_fixture_cases}
   ${_oddytwo_expected_consumer_cases}
   ${_oddytwo_expected_playable_cases}
+  ${_oddytwo_expected_census_cases}
 )

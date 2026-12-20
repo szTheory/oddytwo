@@ -1,0 +1,387 @@
+#include "oddytwo/machine.h"
+
+#include "vdc8244.h"
+
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* The census is a testing-build tool: it drives one machine in bounded slices,
+   drains completed A/V each slice, and records only metadata (sizes, digests,
+   PCs, opcodes, register addresses, counts and stop reasons). It never reads
+   or reports guest RAM, register values or frame pixels. */
+
+void oddytwo_machine_test_copy_vdc_observation(
+    const oddytwo_machine *machine,
+    oddytwo_vdc_observation *out_observation);
+
+enum {
+    TICKS_PER_FRAME_CEIL = 5984, /* ceil(455 * 263 / 20) */
+    SLICE_TICKS = 4096,
+    MAX_NO_PROGRESS = 4,
+    DEFAULT_FRAMES = 600,
+    DEFAULT_WORK_LIMIT = 4000000
+};
+
+typedef struct census_options {
+    const char *bios_path;
+    const char *cart_path;
+    const char *charset_path;
+    const char *bios_digest;
+    const char *cart_digest;
+    const char *charset_digest;
+    const char *output_path;
+    uint64_t frames;
+    uint64_t work_limit;
+} census_options;
+
+typedef struct census_result {
+    const char *stop_reason;
+    uint64_t guest_ticks;
+    uint64_t work_units;
+    uint64_t instructions;
+    uint64_t video_frames;
+    uint64_t audio_samples;
+    int trap_seen;
+    uint16_t trap_pc;
+    uint8_t trap_opcode;
+    int read_seen;
+    uint8_t read_address;
+    int write_seen;
+    uint8_t write_address;
+} census_result;
+
+static int hex_value(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static int parse_digest(const char *text, uint8_t out[32])
+{
+    if (text == NULL || strlen(text) != 64u) return 0;
+    for (size_t index = 0u; index < 32u; ++index) {
+        int high = hex_value(text[2u * index]);
+        int low = hex_value(text[2u * index + 1u]);
+        if (high < 0 || low < 0) return 0;
+        out[index] = (uint8_t)((high << 4) | low);
+    }
+    return 1;
+}
+
+static int parse_u64(const char *text, uint64_t *out)
+{
+    if (text == NULL || *text == '\0' || out == NULL) return 0;
+    errno = 0;
+    char *end = NULL;
+    unsigned long long value = strtoull(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0') return 0;
+    *out = (uint64_t)value;
+    return 1;
+}
+
+static int parse_arguments(int argc, char **argv, census_options *options)
+{
+    for (int index = 1; index < argc; index += 2) {
+        if (index + 1 >= argc) return 0;
+        const char *name = argv[index];
+        const char *value = argv[index + 1];
+        if (strcmp(name, "--bios") == 0) {
+            options->bios_path = value;
+        } else if (strcmp(name, "--cart") == 0) {
+            options->cart_path = value;
+        } else if (strcmp(name, "--charset") == 0) {
+            options->charset_path = value;
+        } else if (strcmp(name, "--bios-digest") == 0) {
+            options->bios_digest = value;
+        } else if (strcmp(name, "--cart-digest") == 0) {
+            options->cart_digest = value;
+        } else if (strcmp(name, "--charset-digest") == 0) {
+            options->charset_digest = value;
+        } else if (strcmp(name, "--output") == 0) {
+            options->output_path = value;
+        } else if (strcmp(name, "--frames") == 0) {
+            if (!parse_u64(value, &options->frames)) return 0;
+        } else if (strcmp(name, "--work-limit") == 0) {
+            if (!parse_u64(value, &options->work_limit)) return 0;
+        } else {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int read_exact(const char *path, uint8_t *bytes, size_t size)
+{
+    FILE *input = fopen(path, "rb");
+    if (input == NULL) return 0;
+    size_t read_size = fread(bytes, 1, size, input);
+    int trailing = fgetc(input);
+    int error = ferror(input);
+    int closed = fclose(input);
+    return read_size == size && trailing == EOF && error == 0 && closed == 0;
+}
+
+static void print_digest(FILE *out, const uint8_t digest[32])
+{
+    static const char hex[] = "0123456789abcdef";
+    for (size_t index = 0u; index < 32u; ++index) {
+        fputc(hex[digest[index] >> 4], out);
+        fputc(hex[digest[index] & 0x0Fu], out);
+    }
+}
+
+static const char *status_name(oddytwo_status status)
+{
+    switch (status) {
+    case ODDYTWO_STATUS_OK: return "ok";
+    case ODDYTWO_STATUS_INVALID_ARGUMENT: return "invalid-argument";
+    case ODDYTWO_STATUS_INVALID_MEDIA: return "invalid-media";
+    case ODDYTWO_STATUS_NO_MEMORY: return "no-memory";
+    case ODDYTWO_STATUS_BUFFER_TOO_SMALL: return "buffer-too-small";
+    case ODDYTWO_STATUS_UNSUPPORTED: return "unsupported";
+    case ODDYTWO_STATUS_NO_DATA: return "no-data";
+    case ODDYTWO_STATUS_INPUT_QUEUE_FULL: return "input-queue-full";
+    case ODDYTWO_STATUS_DIGEST_MISMATCH: return "digest-mismatch";
+    default: return "unknown";
+    }
+}
+
+static void drain_outputs(oddytwo_machine *machine, uint8_t *pixels,
+                          oddytwo_audio_sample *samples,
+                          census_result *result)
+{
+    size_t capacity = ODDYTWO_VIDEO_FRAME_BYTES;
+    oddytwo_video_frame_info frame_info;
+    if (oddytwo_machine_copy_video(machine, pixels, &capacity, &frame_info) ==
+        ODDYTWO_STATUS_OK) {
+        ++result->video_frames;
+    }
+
+    size_t count = 0u;
+    if (oddytwo_machine_read_audio(machine, samples,
+                                   ODDYTWO_AUDIO_QUEUE_CAPACITY, &count) ==
+        ODDYTWO_STATUS_OK) {
+        result->audio_samples += (uint64_t)count;
+    }
+}
+
+static void observe(oddytwo_machine *machine, census_result *result)
+{
+    oddytwo_vdc_observation observation;
+    oddytwo_machine_test_copy_vdc_observation(machine, &observation);
+    if (observation.unhandled_read_seen != 0u && result->read_seen == 0) {
+        result->read_seen = 1;
+        result->read_address = observation.unhandled_read_address;
+    }
+    if (observation.unhandled_write_seen != 0u && result->write_seen == 0) {
+        result->write_seen = 1;
+        result->write_address = observation.unhandled_write_address;
+    }
+}
+
+static int run_census(oddytwo_machine *machine, const census_options *options,
+                      census_result *result)
+{
+    const uint64_t target = options->frames * (uint64_t)TICKS_PER_FRAME_CEIL;
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_audio_sample samples[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    uint64_t current_tick = 0u;
+    uint64_t total_work = 0u;
+    unsigned no_progress = 0u;
+    result->stop_reason = "target-reached";
+
+    for (;;) {
+        if (current_tick >= target) {
+            result->stop_reason = "target-reached";
+            break;
+        }
+        if (total_work >= options->work_limit) {
+            result->stop_reason = "work-limit";
+            break;
+        }
+
+        uint64_t remaining_target = target - current_tick;
+        uint64_t remaining_work = options->work_limit - total_work;
+        uint64_t slice = remaining_target;
+        if (slice > (uint64_t)SLICE_TICKS) slice = (uint64_t)SLICE_TICKS;
+        if (slice > remaining_work) slice = remaining_work;
+
+        oddytwo_run_result run;
+        if (oddytwo_machine_run_until(machine, current_tick + slice, slice,
+                                      &run) != ODDYTWO_STATUS_OK) {
+            return 0;
+        }
+
+        drain_outputs(machine, pixels, samples, result);
+        observe(machine, result);
+
+        current_tick += run.guest_ticks;
+        total_work += run.work_units;
+        result->guest_ticks = current_tick;
+        result->work_units = total_work;
+        result->instructions += run.instructions;
+
+        if (run.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE) {
+            result->stop_reason = "unsupported-opcode";
+            result->trap_seen = 1;
+            result->trap_pc = run.trap_pc;
+            result->trap_opcode = run.trap_opcode;
+            break;
+        }
+        if (run.guest_ticks == 0u && run.work_units == 0u) {
+            ++no_progress;
+            if (no_progress >= MAX_NO_PROGRESS) {
+                result->stop_reason = "no-progress";
+                break;
+            }
+        } else {
+            no_progress = 0u;
+        }
+    }
+    return 1;
+}
+
+static void write_report(FILE *out, const census_options *options,
+                         const oddytwo_stock_media *media,
+                         const census_result *result)
+{
+    fprintf(out, "{\n");
+    fprintf(out, "  \"schema\": \"oddytwo-stock-census-v1\",\n");
+    fprintf(out, "  \"status\": \"run\",\n");
+    fprintf(out, "  \"media\": {\n");
+    fprintf(out, "    \"bios_bytes\": %zu,\n",
+            (size_t)ODDYTWO_SHIM_BYTES);
+    fprintf(out, "    \"bios_sha256\": \"");
+    print_digest(out, media->bios_digest.bytes);
+    fprintf(out, "\",\n");
+    fprintf(out, "    \"charset_bytes\": %zu,\n",
+            (size_t)ODDYTWO_CHARACTER_BYTES);
+    fprintf(out, "    \"charset_sha256\": \"");
+    print_digest(out, media->character_digest.bytes);
+    fprintf(out, "\",\n");
+    fprintf(out, "    \"cartridge_bytes\": %zu,\n",
+            (size_t)ODDYTWO_CARTRIDGE_BYTES);
+    fprintf(out, "    \"cartridge_sha256\": \"");
+    print_digest(out, media->cartridge_digest.bytes);
+    fprintf(out, "\"\n");
+    fprintf(out, "  },\n");
+    fprintf(out, "  \"limits\": {\n");
+    fprintf(out, "    \"frames\": %" PRIu64 ",\n", options->frames);
+    fprintf(out, "    \"work_limit\": %" PRIu64 "\n", options->work_limit);
+    fprintf(out, "  },\n");
+    fprintf(out, "  \"result\": {\n");
+    fprintf(out, "    \"stop_reason\": \"%s\",\n", result->stop_reason);
+    fprintf(out, "    \"guest_ticks\": %" PRIu64 ",\n", result->guest_ticks);
+    fprintf(out, "    \"work_units\": %" PRIu64 ",\n", result->work_units);
+    fprintf(out, "    \"instructions\": %" PRIu64 ",\n", result->instructions);
+    fprintf(out, "    \"video_frames\": %" PRIu64 ",\n", result->video_frames);
+    fprintf(out, "    \"audio_samples\": %" PRIu64 ",\n", result->audio_samples);
+    if (result->trap_seen != 0) {
+        fprintf(out, "    \"first_trap\": {\"pc\": %u, \"opcode\": %u},\n",
+                (unsigned)result->trap_pc, (unsigned)result->trap_opcode);
+    } else {
+        fprintf(out, "    \"first_trap\": null,\n");
+    }
+    if (result->read_seen != 0) {
+        fprintf(out, "    \"unhandled_vdc_read\": %u,\n",
+                (unsigned)result->read_address);
+    } else {
+        fprintf(out, "    \"unhandled_vdc_read\": null,\n");
+    }
+    if (result->write_seen != 0) {
+        fprintf(out, "    \"unhandled_vdc_write\": %u\n",
+                (unsigned)result->write_address);
+    } else {
+        fprintf(out, "    \"unhandled_vdc_write\": null\n");
+    }
+    fprintf(out, "  }\n");
+    fprintf(out, "}\n");
+}
+
+int main(int argc, char **argv)
+{
+    census_options options;
+    memset(&options, 0, sizeof(options));
+    options.frames = DEFAULT_FRAMES;
+    options.work_limit = DEFAULT_WORK_LIMIT;
+
+    if (!parse_arguments(argc, argv, &options) || options.bios_path == NULL ||
+        options.cart_path == NULL || options.charset_path == NULL ||
+        options.bios_digest == NULL || options.cart_digest == NULL ||
+        options.charset_digest == NULL ||
+        options.frames > UINT64_MAX / (uint64_t)TICKS_PER_FRAME_CEIL) {
+        fprintf(stderr,
+                "usage: %s --bios <path> --cart <path> --charset <path> "
+                "--bios-digest <hex> --cart-digest <hex> "
+                "--charset-digest <hex> [--frames N] [--work-limit N] "
+                "[--output <path>]\n",
+                argv[0]);
+        return 2;
+    }
+
+    uint8_t bios[ODDYTWO_SHIM_BYTES];
+    uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t charset[ODDYTWO_CHARACTER_BYTES];
+    if (!read_exact(options.bios_path, bios, sizeof(bios)) ||
+        !read_exact(options.cart_path, cartridge, sizeof(cartridge)) ||
+        !read_exact(options.charset_path, charset, sizeof(charset))) {
+        fprintf(stderr, "census: could not read exact 1024/2048/512-byte media\n");
+        return 1;
+    }
+
+    oddytwo_stock_media media;
+    memset(&media, 0, sizeof(media));
+    media.config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    media.config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    media.config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
+    media.config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
+    media.config.shim.data = bios;
+    media.config.shim.size = sizeof(bios);
+    media.config.cartridge.data = cartridge;
+    media.config.cartridge.size = sizeof(cartridge);
+    media.characters.route_id = ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE;
+    media.characters.table.data = charset;
+    media.characters.table.size = sizeof(charset);
+    if (!parse_digest(options.bios_digest, media.bios_digest.bytes) ||
+        !parse_digest(options.cart_digest, media.cartridge_digest.bytes) ||
+        !parse_digest(options.charset_digest, media.character_digest.bytes)) {
+        fprintf(stderr, "census: expected SHA-256 digests must be 64 hex digits\n");
+        return 2;
+    }
+
+    oddytwo_machine *machine = NULL;
+    oddytwo_status status = oddytwo_machine_create_stock(&media, &machine);
+    if (status != ODDYTWO_STATUS_OK) {
+        fprintf(stderr, "census: admission refused: %s\n", status_name(status));
+        return 1;
+    }
+
+    census_result result;
+    memset(&result, 0, sizeof(result));
+    int completed = run_census(machine, &options, &result);
+    oddytwo_machine_destroy(machine);
+    if (!completed) {
+        fprintf(stderr, "census: bounded run failed\n");
+        return 1;
+    }
+
+    FILE *out = stdout;
+    if (options.output_path != NULL) {
+        out = fopen(options.output_path, "wb");
+        if (out == NULL) {
+            fprintf(stderr, "census: could not open output path\n");
+            return 1;
+        }
+    }
+    write_report(out, &options, &media, &result);
+    if (options.output_path != NULL && fclose(out) != 0) {
+        fprintf(stderr, "census: could not close output path\n");
+        return 1;
+    }
+    return 0;
+}
