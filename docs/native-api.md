@@ -1,6 +1,6 @@
 # Native machine API contract
 
-This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, Phase 10 media routes, and Phase 11 frame-IRQ profile. It records implemented behavior without promising a stable ABI or public release.
+This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, Phase 10 media routes, Phase 11 frame-IRQ profile, and Phase 19 hash-pinned stock owner media. It records implemented behavior without promising a stable ABI or public release.
 
 ## Build and package use
 
@@ -32,6 +32,8 @@ The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 
 
 Route IDs are descriptive type labels. They do not identify or authenticate
 asset bytes; the caller or qualification layer owns provenance and digests.
+The one exception is the stock tuple, whose descriptor carries an expected
+SHA-256 per span and whose SHA-256 values are the content authentication.
 
 | Firmware route | Cartridge route | Character route | Result |
 |---|---|---|---|
@@ -39,18 +41,21 @@ asset bytes; the caller or qualification layer owns provenance and digests.
 | `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` (4) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Project-authored Hello replacement route |
 | `ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE` (6) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | absent | Synthetic frame-IRQ profile for the joystick demonstration |
 | `ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE` (7) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Synthetic frame-IRQ profile for the Collision Demonstration |
+| `ODDYTWO_ROUTE_STOCK_NTSC_BIOS` (8) | `ODDYTWO_ROUTE_STOCK_CARTRIDGE` (9) | `ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE` (10), required | Stock NTSC profile (3) with hash-pinned owner media |
 | Any unknown, mixed, or incomplete combination | — | — | `UNSUPPORTED` before span validation |
 
-All four tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
+All five tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
 2,048-byte cartridge spans. The reset-shim and Hello routes use the original
 synthetic NTSC/8244 profile. Hello requires the exact 512-byte character table.
 The joystick route uses the frame-IRQ profile and has no character media. The
 Collision route uses the same profile but requires the original character-table
-descriptor through both character-aware entry points. The legacy tuple
-continues to accept character-aware create and replace calls. On an admitted
-tuple, null, wrong-sized, or malformed-label spans return `INVALID_MEDIA`. A
-refused replacement leaves the current identity, CPU, guest-time epoch, raster,
-and pending outputs available for continuation.
+descriptor through both character-aware entry points. The stock route uses the
+stock NTSC profile and requires all three hash-pinned spans through the
+stock-aware entry points only. The legacy tuple continues to accept
+character-aware create and replace calls. On an admitted tuple, null,
+wrong-sized, or malformed-label spans return `INVALID_MEDIA`. A refused
+replacement leaves the current identity, CPU, guest-time epoch, raster, and
+pending outputs available for continuation.
 
 For both RAM and identity reads, `inout_capacity` must point to writable `size_t` storage that does not overlap the output buffer. Overlapping destinations cannot simultaneously retain a size value and the promised output bytes, so disjoint storage is a caller precondition. A null output still requires a valid capacity pointer.
 
@@ -117,6 +122,40 @@ source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 52
 cases per lane and 24 required proof markers. This qualifies the named synthetic
 route only, not stock firmware, host audio playback, physical hardware or PAL
 tone.
+
+## Stock owner media
+
+`oddytwo_stock_media` bundles the existing `oddytwo_machine_config` and
+`oddytwo_character_descriptor` with three 32-byte SHA-256 digests: one for the
+1,024-byte NTSC BIOS in the shim span, one for the 2,048-byte cartridge, and one
+for the 512-byte 8244 charset. `oddytwo_machine_create_stock` and
+`oddytwo_machine_replace_routes_stock` are the only entry points that accept the
+stock tuple. The legacy create and replace entry points reject it because they
+carry no digest descriptor.
+
+The profile and route IDs remain descriptive labels; the descriptor's SHA-256
+values are the content authentication. Admission checks the tuple and board,
+then the exact span sizes and labels, and only then recomputes each span's
+SHA-256. A span is never hashed or copied before its exact size and label
+checks pass. The refusal mapping is explicit:
+
+| Refusal class | Status |
+|---|---|
+| Wrong span size, null span with an exact declared size, or malformed label | `INVALID_MEDIA` |
+| Recomputed digest differs from the descriptor for any span | `DIGEST_MISMATCH` |
+| Mixed stock/synthetic tuple, unknown profile/board/route, or the legacy entry point with the stock tuple | `UNSUPPORTED` |
+| Null output handle or null stock descriptor | `INVALID_ARGUMENT` |
+
+A create refusal publishes no machine. A replace refusal preserves media
+identity, CPU fields, internal and external RAM, VDC registers/raster/output,
+timer, instruction debt, trap, guest time, held input, and queued events. A
+successful stock replacement copies the media and starts a fresh zero-time
+epoch. In Phase 19 the stock profile maps to the current synthetic VDC behavior
+with no frame-IRQ assertion and no LSB-first sprites; LSB-first sprites and an
+asserted VBlank IRQ are Phase 20 work driven by the trace census. The
+owner-media layout, sizes and digest policy are recorded in
+[stock owner media](stock-media.md). The commercial census is not run in Phase
+19 and is never reported as passed.
 
 ## Hello replacement guest ABI
 

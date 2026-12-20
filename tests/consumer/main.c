@@ -3680,8 +3680,34 @@ static int run_installed_collision(int argc, char **argv)
     return 0;
 }
 
+static int stock_surface_probe(void)
+{
+    oddytwo_status (*replace_probe)(oddytwo_machine *,
+                                    const oddytwo_stock_media *) =
+        oddytwo_machine_replace_routes_stock;
+    oddytwo_machine *machine = NULL;
+    (void)replace_probe;
+    if (ODDYTWO_PROFILE_STOCK_NTSC_8244 != 3 ||
+        ODDYTWO_ROUTE_STOCK_NTSC_BIOS != 8 ||
+        ODDYTWO_ROUTE_STOCK_CARTRIDGE != 9 ||
+        ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE != 10 ||
+        ODDYTWO_STATUS_DIGEST_MISMATCH == ODDYTWO_STATUS_INVALID_MEDIA) {
+        return 1;
+    }
+    if (oddytwo_machine_create_stock(NULL, &machine) !=
+            ODDYTWO_STATUS_INVALID_ARGUMENT ||
+        machine != NULL) {
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (stock_surface_probe() != 0) {
+        fputs("stock surface probe failed\n", stderr);
+        return 1;
+    }
     if (argc >= 2 && strcmp(argv[1], "--joystick") == 0) {
         return run_installed_joystick(argc, argv);
     }
