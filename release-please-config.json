@@ -52,16 +52,7 @@
     ".": {
       "changelog-path": "CHANGELOG.md",
       "include-v-in-tag": true,
-      "extra-files": [
-        {
-          "type": "generic",
-          "path": "CMakeLists.txt"
-        },
-        {
-          "type": "generic",
-          "path": "src/libretro/core.c"
-        }
-      ]
+      "version-file": "version.txt"
     }
   }
 }
