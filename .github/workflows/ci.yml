@@ -111,6 +111,37 @@ jobs:
       - name: Package and smoke the relocated native kit
         run: tools/package-native.sh build/pr-gate dist pr-gate
 
+  pr-title:
+    name: PR title
+    # Squash-only merges carry the PR title into the commit subject, so the
+    # title must be a conventional commit Release Please can parse. This job
+    # needs no checkout; the title is bound through env and quoted in the
+    # shell so it can never be evaluated as script.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 2
+    permissions:
+      contents: read
+    steps:
+      - name: Validate the conventional PR title
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          set -eu
+          re='^(build|chore|ci|deps|docs|feat|fix|perf|refactor|revert|style|test)(\([A-Za-z0-9._/-]+\))?!?: [^[:space:]].*$'
+          check() { printf '%s\n' "$1" | grep -Eq "$re"; }
+          check 'feat: add a feature' || { echo 'self-test: valid title rejected'; exit 1; }
+          check 'fix(api): correct a bug' || { echo 'self-test: scoped title rejected'; exit 1; }
+          check 'feat!: break the API' || { echo 'self-test: breaking title rejected'; exit 1; }
+          check 'chore(main): release 0.9.0-alpha.2' || { echo 'self-test: release title rejected'; exit 1; }
+          if check 'Add a feature'; then echo 'self-test: invalid title accepted'; exit 1; fi
+          if check 'feat add a feature'; then echo 'self-test: missing colon accepted'; exit 1; fi
+          if check 'Feat: add a feature'; then echo 'self-test: uppercase type accepted'; exit 1; fi
+          if ! check "$PR_TITLE"; then
+            echo "::error title=pr-title::PR title is not a conventional commit: $PR_TITLE"
+            exit 1
+          fi
+
   macos:
     name: macOS full qualification
     # macOS runners are shared across the account and queue for minutes. Run
