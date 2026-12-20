@@ -37,6 +37,8 @@ jobs:
         run: sh tools/check-public-tree-selftest.sh
       - name: Self-test the version consistency checker
         run: sh tools/check-version-consistency-selftest.sh
+      - name: Check version.txt equals the release manifest
+        run: tools/check-version-consistency.sh --no-tag
       - name: Check the bundled README is version-free
         run: tools/check-bundled-readme.sh docs/steam-deck.md
       - name: Bundled README gate self-test
@@ -167,7 +169,7 @@ jobs:
   ci-gate:
     name: ci-gate
     if: always()
-    needs: [linux, pr-gate, macos]
+    needs: [linux, pr-gate, macos, pr-title]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
@@ -177,6 +179,7 @@ jobs:
           REF_TYPE: ${{ github.ref_type }}
           LINUX_RESULT: ${{ needs.linux.result }}
           PR_GATE_RESULT: ${{ needs.pr-gate.result }}
+          PR_TITLE_RESULT: ${{ needs.pr-title.result }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           set -eu
@@ -208,8 +211,10 @@ jobs:
 
           if [ "$EVENT_NAME" = pull_request ]; then
             require_success pr-gate "$PR_GATE_RESULT"
+            require_success pr-title "$PR_TITLE_RESULT"
           else
             allow_skip pr-gate "$PR_GATE_RESULT"
+            allow_skip pr-title "$PR_TITLE_RESULT"
           fi
 
           if [ "$EVENT_NAME" = schedule ] ||
