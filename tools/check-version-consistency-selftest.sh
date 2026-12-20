@@ -33,10 +33,19 @@ static const struct retro_system_info info = {
     .library_version = ODDYTWO_LIBRARY_VERSION,
 };
 EOF
+    cat > "$workspace/.release-please-manifest.json" <<'EOF'
+{
+  ".": "0.7.0"
+}
+EOF
 }
 
 run() {
     sh "$workspace/tools/check-version-consistency.sh" "$1" >"$workspace/output.txt" 2>&1
+}
+
+run_no_tag() {
+    sh "$workspace/tools/check-version-consistency.sh" --no-tag >"$workspace/output.txt" 2>&1
 }
 
 expect_pass() {
@@ -56,6 +65,32 @@ expect_fail() {
     tag=$2
     cause=$3
     if run "$tag"; then
+        printf 'FAIL %-52s wanted failure (%s)\n' "$label" "$cause"
+        fail=1
+    elif grep -q "$cause" "$workspace/output.txt"; then
+        printf 'ok   %-52s (fail: %s)\n' "$label" "$cause"
+    else
+        printf 'FAIL %-52s failed without %s\n' "$label" "$cause"
+        sed 's/^/       /' "$workspace/output.txt"
+        fail=1
+    fi
+}
+
+expect_no_tag_pass() {
+    label=$1
+    if run_no_tag; then
+        printf 'ok   %-52s (pass)\n' "$label"
+    else
+        printf 'FAIL %-52s wanted pass\n' "$label"
+        sed 's/^/       /' "$workspace/output.txt"
+        fail=1
+    fi
+}
+
+expect_no_tag_fail() {
+    label=$1
+    cause=$2
+    if run_no_tag; then
         printf 'FAIL %-52s wanted failure (%s)\n' "$label" "$cause"
         fail=1
     elif grep -q "$cause" "$workspace/output.txt"; then
@@ -114,6 +149,37 @@ expect_fail 'CMake does not generate the library version header' v0.7.0 library-
 
 make_tree
 expect_fail 'tag has no v prefix' 0.7.0 tag-format
+
+printf '%s\n' '== manifest equality (--no-tag)'
+make_tree
+expect_no_tag_pass 'version.txt equals the manifest root entry'
+
+make_tree
+sed -i.bak 's/"0.7.0"/"0.7.1"/' "$workspace/.release-please-manifest.json"
+rm -f "$workspace/.release-please-manifest.json.bak"
+expect_no_tag_fail 'manifest version differs from version.txt' manifest-version-mismatch
+
+make_tree
+sed -i.bak '/"\.":/d' "$workspace/.release-please-manifest.json"
+rm -f "$workspace/.release-please-manifest.json.bak"
+expect_no_tag_fail 'manifest has no root entry' manifest-entry-missing
+
+make_tree
+cat > "$workspace/.release-please-manifest.json" <<'EOF'
+{
+  ".": "0.7.0",
+  ".": "0.7.0"
+}
+EOF
+expect_no_tag_fail 'manifest has duplicate root entries' manifest-format
+
+make_tree
+printf 'not a manifest\n' > "$workspace/.release-please-manifest.json"
+expect_no_tag_fail 'manifest is not a JSON object' manifest-format
+
+make_tree
+rm -f "$workspace/.release-please-manifest.json"
+expect_no_tag_fail 'manifest file is missing' manifest-file-missing
 
 printf '\nworkspaces: %s\n' "$tmp_root"
 if [ "$fail" -eq 0 ]; then

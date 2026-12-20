@@ -18,6 +18,51 @@ fail() {
     exit 1
 }
 
+# --no-tag: assert version.txt equals the release manifest's root entry.
+# This mode takes no tag and runs on every Linux CI event.
+if [ "$#" -eq 1 ] && [ "$1" = "--no-tag" ]; then
+    root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+    version_file="$root/version.txt"
+    manifest_file="$root/.release-please-manifest.json"
+
+    [ -f "$version_file" ] || fail version-file-missing "version.txt not found"
+    [ -f "$manifest_file" ] ||
+        fail manifest-file-missing ".release-please-manifest.json not found"
+
+    version=$(cat "$version_file")
+    version_lines=$(printf '%s\n' "$version" | wc -l | tr -d ' ')
+    [ "$version_lines" -eq 1 ] ||
+        fail version-file-format "version.txt must contain one line, found $version_lines"
+    printf '%s\n' "$version" |
+        grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$' ||
+        fail version-file-format \
+            "version.txt must contain <major>.<minor>.<patch>[-prerelease], got '$version'"
+
+    manifest_text=$(cat "$manifest_file")
+    case "$manifest_text" in
+        '{'*'}') ;;
+        *) fail manifest-format ".release-please-manifest.json is not a JSON object" ;;
+    esac
+
+    entry=$(grep -E '^[[:space:]]*"\.":[[:space:]]*"[^"]+"[[:space:]]*,?[[:space:]]*$' \
+        "$manifest_file" || :)
+    [ -n "$entry" ] ||
+        fail manifest-entry-missing "no root '.' version entry in .release-please-manifest.json"
+    entry_lines=$(printf '%s\n' "$entry" | wc -l | tr -d ' ')
+    [ "$entry_lines" -eq 1 ] ||
+        fail manifest-format "multiple root '.' version entries in .release-please-manifest.json"
+
+    manifest_version=$(printf '%s\n' "$entry" |
+        sed -E 's/.*"\.":[[:space:]]*"([^"]+)".*/\1/')
+    [ "$version" = "$manifest_version" ] ||
+        fail manifest-version-mismatch \
+            "version.txt records '$version' but .release-please-manifest.json records '$manifest_version'"
+
+    printf 'version-consistency: ok: version.txt %s, manifest %s\n' \
+        "$version" "$manifest_version"
+    exit 0
+fi
+
 [ "$#" -eq 1 ] || {
     printf 'Usage: %s <tag>\n' "$0" >&2
     exit 2
