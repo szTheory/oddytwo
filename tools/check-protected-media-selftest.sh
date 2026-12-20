@@ -79,6 +79,18 @@ commit() {
     git commit -qm "${1:-commit}"
 }
 
+remove() {
+    git rm -q -- "$@"
+    git commit -qm "remove $1"
+}
+
+# in_dir <directory> <command...>: run a command from another checkout.
+in_dir() {
+    _target=$1
+    shift
+    sh -c 'cd "$1" || exit 1; shift; exec "$@"' sh "$_target" "$@"
+}
+
 scratch=$(mktemp -d "$tmp_root/scratch.XXXXXX")
 planted "$scratch/planted.bin" 1024 A
 list="$tmp_root/list.sha256"
@@ -133,6 +145,82 @@ expect fail 'empty list is refused' 'list-empty' \
 printf 'not-a-digest 12 planted\n' > "$workspace/malformed.sha256"
 expect fail 'malformed list is refused' 'list-malformed' \
     sh "$guard" --list "$workspace/malformed.sha256" --index
+
+printf '%s\n' '== planted blob only in history'
+fresh
+cp "$scratch/planted.bin" planted.bin
+commit planted.bin
+remove planted.bin
+printf 'clean line\n' > note.txt
+commit note.txt
+expect pass 'current index is clean' '' sh "$guard" --list "$list" --index
+expect fail 'planted digest only in history' 'history-match' \
+    sh "$guard" --list "$list" --history HEAD
+
+printf '%s\n' '== complete checkout required'
+shallow=$(mktemp -d "$tmp_root/shallow.XXXXXX")
+if git clone -q --depth 1 "file://$workspace" "$shallow/repo" 2>/dev/null; then
+    expect fail 'shallow checkout is refused' 'history-requires-complete-checkout' \
+        in_dir "$shallow/repo" sh "$guard" --list "$list" --history HEAD
+else
+    # Fall back to a stubbed git so the shallow refusal path is still proven.
+    stub="$tmp_root/stub-bin"
+    mkdir -p "$stub"
+    printf '%s\n' '#!/bin/sh' \
+        'case "$1 $2" in' \
+        '    "rev-parse --show-toplevel") pwd; exit 0 ;;' \
+        '    "rev-parse --is-shallow-repository") printf "true\n"; exit 0 ;;' \
+        '    "rev-parse --verify") printf "0000000000000000000000000000000000000000\n"; exit 0 ;;' \
+        'esac' \
+        'exit 1' > "$stub/git"
+    chmod +x "$stub/git"
+    saved_path=$PATH
+    PATH="$stub:$PATH"
+    expect fail 'shallow checkout is refused (stubbed)' \
+        'history-requires-complete-checkout' \
+        sh "$guard" --list "$list" --history HEAD
+    PATH=$saved_path
+fi
+
+printf '%s\n' '== release archives'
+fresh
+mkdir -p stage
+printf 'clean member\n' > stage/clean.txt
+tar -czf "$workspace/clean.tar.gz" -C stage clean.txt
+expect pass 'clean archive passes' '' \
+    sh "$guard" --list "$list" --archive "$workspace/clean.tar.gz"
+
+fresh
+mkdir -p stage
+cp "$scratch/planted.bin" stage/planted.bin
+tar -czf "$workspace/planted.tar.gz" -C stage planted.bin
+expect fail 'planted archive member is refused' 'archive-match' \
+    sh "$guard" --list "$list" --archive "$workspace/planted.tar.gz"
+
+fresh
+mkdir -p stage
+ln -s /etc/hostname stage/link
+tar -czf "$workspace/symlink.tar.gz" -C stage link
+expect fail 'symlink member is refused' 'archive-member-unsafe' \
+    sh "$guard" --list "$list" --archive "$workspace/symlink.tar.gz"
+
+fresh
+mkdir -p stage tmpdir
+printf 'escape\n' > "$workspace/escape-source"
+tar -P -czf "$workspace/traversal.tar.gz" -C stage ../escape-source
+saved_tmpdir=${TMPDIR:-}
+TMPDIR="$workspace/tmpdir"
+export TMPDIR
+expect fail 'traversal member is refused' 'archive-member-unsafe' \
+    sh "$guard" --list "$list" --archive "$workspace/traversal.tar.gz"
+if [ -e "$workspace/tmpdir/escape-source" ]; then
+    printf '%s\n' 'FAIL a traversal member was written outside the temp directory'
+    fail=1
+else
+    printf 'ok   %-52s\n' 'nothing written outside the temp directory'
+fi
+TMPDIR=$saved_tmpdir
+export TMPDIR
 
 printf '\nworkspaces: %s\n' "$tmp_root"
 if [ "$fail" -eq 0 ]; then

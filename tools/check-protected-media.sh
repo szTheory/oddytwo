@@ -178,7 +178,106 @@ $listing
 EOF
 }
 
+# A release is cut from main and CI checks out the full history, so
+# --history HEAD covers every commit the release depends on. A blob that only
+# exists on an unmerged branch is not part of a release and is outside this
+# mode's contract.
+scan_history() {
+    revision=$(git rev-parse --verify --end-of-options "$argument^{commit}" 2>/dev/null) ||
+        fail history-unresolved "$argument"
+    if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+        fail history-requires-complete-checkout "$argument"
+    fi
+    list_oid=
+    if [ -n "$list_rel" ]; then
+        list_oid=$(git rev-parse --verify --end-of-options "$revision:$list_rel" 2>/dev/null) ||
+            list_oid=
+    fi
+    oids=$(git rev-list --objects "$revision" | cut -d' ' -f1)
+    batch=$(printf '%s\n' "$oids" |
+        git cat-file --batch-check='%(objectname) %(objecttype) %(objectsize)') ||
+        fail history-unreadable "$argument"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        set -- $line
+        oid=$1
+        kind=$2
+        size=$3
+        [ "$kind" = blob ] || continue
+        if [ -n "$list_oid" ] && [ "$oid" = "$list_oid" ]; then
+            continue
+        fi
+        size_listed "$size" || continue
+        actual=$(git cat-file blob "$oid" | sha256_stream) ||
+            fail history-unreadable "$oid"
+        if match_digest "$actual"; then
+            fail history-match "$oid ($matched_name)"
+        fi
+    done <<EOF
+$batch
+EOF
+}
+
+scan_archive() {
+    archive=$argument
+    [ -f "$archive" ] && [ -r "$archive" ] || fail archive-missing "$archive"
+
+    # Validate every member name and type before anything is extracted. A
+    # leading slash or a parent-relative component could write outside the
+    # extraction root; a symlink or hardlink could redirect a later member.
+    names=$(tar -tzf "$archive") || fail archive-unreadable "$archive"
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        case "$name" in
+            /*) fail archive-member-unsafe "$name" ;;
+        esac
+        case "/$name/" in
+            */../*) fail archive-member-unsafe "$name" ;;
+        esac
+        case "$name" in
+            *"$(printf '\r')"*) fail archive-member-unsafe "$name" ;;
+        esac
+    done <<EOF
+$names
+EOF
+
+    types=$(tar -tvzf "$archive") || fail archive-unreadable "$archive"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        first=${line%"${line#?}"}
+        case "$first" in
+            -|d) ;;
+            *) fail archive-member-unsafe "$line" ;;
+        esac
+    done <<EOF
+$types
+EOF
+
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/oddytwo-archive.XXXXXX") ||
+        fail archive-temp-failed "$archive"
+    trap 'rm -rf -- "$tmp"' EXIT HUP INT TERM
+    case "$tmp" in
+        "$repo_root"/*) fail archive-temp-inside-checkout "$tmp" ;;
+    esac
+    tar -C "$tmp" -xzf "$archive" || fail archive-extract-failed "$archive"
+
+    files=$(find "$tmp" -type f)
+    while IFS= read -r file; do
+        [ -n "$file" ] || continue
+        size=$(wc -c < "$file" | tr -d ' ')
+        size_listed "$size" || continue
+        actual=$(sha256_file "$file") || fail archive-unreadable "$file"
+        if match_digest "$actual"; then
+            fail archive-match "${file#"$tmp"/} ($matched_name)"
+        fi
+    done <<EOF
+$files
+EOF
+}
+
 case "$mode" in
     --index) scan_index ;;
+    --history) scan_history ;;
+    --archive) scan_archive ;;
     *) usage ;;
 esac
