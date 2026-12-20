@@ -81,7 +81,7 @@ Parent candidate validation and its four path-mutation controls, final JSON augm
 
 ## Current evidence identity
 
-The current inventory executes 52 cases per lane with 0 skipped and 24 required
+The current inventory executes 55 cases per lane with 0 skipped and 24 required
 proof markers (seven package and seventeen consumer). The Collision evidence is
 bound to firmware
 `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, tune source
