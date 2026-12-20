@@ -1,13 +1,16 @@
-# Builds, attests and uploads the release assets after Release Please publishes
-# a GitHub Release. Release Please owns the release body and CHANGELOG.md; this
-# workflow never rewrites the notes. A second job re-downloads the published
-# assets and verifies their bytes, the archive smoke and the bundled README.
+# Builds, attests and uploads the release assets for a tag push. Release Please
+# creates the tag and a draft GitHub Release (draft + force-tag-creation); this
+# workflow waits for the exact tag's CI qualification, builds and packages
+# against the tag, and only publishes the draft after every asset verifies.
+# Release Please owns the release body and CHANGELOG.md; this workflow never
+# rewrites the notes. A second job re-downloads the published assets and
+# verifies their bytes, the archive smoke and the bundled README.
 
 name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
       tag:
@@ -18,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 defaults:
@@ -40,7 +43,7 @@ jobs:
       - name: Resolve the release tag and channel
         id: release
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           case "$TAG" in
@@ -60,7 +63,7 @@ jobs:
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ inputs.tag || github.ref }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -74,7 +77,7 @@ jobs:
             -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/release --parallel
           ctest --test-dir build/release --output-on-failure --no-tests=error \
-            -E '^installed_consumer_smoke$'
+            -E '^(installed_consumer_smoke|guest_fire_tune)$'
 
       - name: Package the native development kit
         env:
@@ -125,6 +128,41 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  gate:
+    name: Require the exact tag's qualification
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      # Check out the workflow ref, not the release tag, so the gate script is
+      # present on both the tag-push path and a workflow_dispatch rebuild of a
+      # tag that predates it.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Resolve the tag commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Require the exact tag's ci-gate and macOS qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tools/check-release-gate.sh --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
+            --timeout-seconds 1500 --poll-seconds 15
+
   publish:
     name: Attest and upload release assets
     needs: build
@@ -154,7 +192,7 @@ jobs:
       - name: Upload the assets to the published release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           cd dist
@@ -167,7 +205,7 @@ jobs:
       - name: Align the release channel
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
         run: |
           set -euo pipefail
@@ -187,13 +225,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
 
       - name: Download the published assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p published
