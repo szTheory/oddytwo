@@ -439,6 +439,8 @@ if(BUILD_TESTING)
     "-DCENSUS_FIRMWARE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-firmware.bin"
     "-DCENSUS_CARTRIDGE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-cartridge.bin"
     "-DCHARACTER_TABLE=${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin"
+    "-DDIAGNOSTIC_SHIM=${ODDYTWO_FIXTURE_DIR}/shim.bin"
+    "-DDIAGNOSTIC_CARTRIDGE=${ODDYTWO_FIXTURE_DIR}/cartridge.bin"
     "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/census-selftest"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-census-selftest.cmake")
   set_tests_properties(census_selftest PROPERTIES TIMEOUT 60)

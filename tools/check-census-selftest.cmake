@@ -13,8 +13,10 @@ if(NOT DEFINED CENSUS_EXECUTABLE OR CENSUS_EXECUTABLE STREQUAL "" OR
    NOT DEFINED CENSUS_FIRMWARE OR CENSUS_FIRMWARE STREQUAL "" OR
    NOT DEFINED CENSUS_CARTRIDGE OR CENSUS_CARTRIDGE STREQUAL "" OR
    NOT DEFINED CHARACTER_TABLE OR CHARACTER_TABLE STREQUAL "" OR
+   NOT DEFINED DIAGNOSTIC_SHIM OR DIAGNOSTIC_SHIM STREQUAL "" OR
+   NOT DEFINED DIAGNOSTIC_CARTRIDGE OR DIAGNOSTIC_CARTRIDGE STREQUAL "" OR
    NOT DEFINED WORK_DIR OR WORK_DIR STREQUAL "")
-  message(FATAL_ERROR "CENSUS_EXECUTABLE, RUN_CENSUS, CENSUS_FIRMWARE, CENSUS_CARTRIDGE, CHARACTER_TABLE and WORK_DIR are required")
+  message(FATAL_ERROR "CENSUS_EXECUTABLE, RUN_CENSUS, CENSUS_FIRMWARE, CENSUS_CARTRIDGE, CHARACTER_TABLE, DIAGNOSTIC_SHIM, DIAGNOSTIC_CARTRIDGE and WORK_DIR are required")
 endif()
 get_filename_component(WORK_DIR "${WORK_DIR}" ABSOLUTE)
 file(MAKE_DIRECTORY "${WORK_DIR}")
@@ -51,6 +53,15 @@ function(expect_fragment label file fragment)
   string(FIND "${text}" "${fragment}" position)
   if(position EQUAL -1)
     message(FATAL_ERROR "census ${label}: missing fragment '${fragment}':\n${text}")
+  endif()
+endfunction()
+
+# reject_fragment(<label> <file> <forbidden fragment>)
+function(reject_fragment label file fragment)
+  file(READ "${file}" text)
+  string(FIND "${text}" "${fragment}" position)
+  if(NOT position EQUAL -1)
+    message(FATAL_ERROR "census ${label}: unexpected fragment '${fragment}':\n${text}")
   endif()
 endfunction()
 
@@ -123,5 +134,54 @@ if(NOT EXISTS "${nested}")
   message(FATAL_ERROR "census present-media: nested output directory or report was not created")
 endif()
 expect_fragment(present-media "${nested}" "\"status\": \"run\"")
+
+# 5. The unhandled read is recorded independently of the write.
+expect_fragment(synthetic "${report_a}" "\"unhandled_vdc_read\": 64")
+
+# 6. A one-unit cap stops before the trap and charges at most one unit.
+set(report_cap "${WORK_DIR}/report-cap.json")
+run_report(work-cap "${report_cap}" --work-limit 1 --frames 600)
+expect_fragment(work-cap "${report_cap}" "\"stop_reason\": \"work-limit\"")
+expect_fragment(work-cap "${report_cap}" "\"first_trap\": null")
+expect_fragment(work-cap "${report_cap}" "\"work_units\": 1,")
+
+# 7. The bounded loop drains completed frames instead of stalling on output
+#    pressure. The original diagnostic route reaches the target under the cap.
+file(SHA256 "${DIAGNOSTIC_SHIM}" diag_shim_hash)
+file(SHA256 "${DIAGNOSTIC_CARTRIDGE}" diag_cartridge_hash)
+set(report_drain "${WORK_DIR}/report-drain.json")
+execute_process(
+  COMMAND "${CENSUS_EXECUTABLE}"
+    --bios "${DIAGNOSTIC_SHIM}"
+    --cart "${DIAGNOSTIC_CARTRIDGE}"
+    --charset "${CHARACTER_TABLE}"
+    --bios-digest "${diag_shim_hash}"
+    --cart-digest "${diag_cartridge_hash}"
+    --charset-digest "${charset_hash}"
+    --frames 4
+    --output "${report_drain}"
+  RESULT_VARIABLE result
+  OUTPUT_VARIABLE stdout
+  ERROR_VARIABLE stderr
+)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "census drain: expected success, got ${result}:\n${stdout}${stderr}")
+endif()
+expect_fragment(drain "${report_drain}" "\"stop_reason\": \"target-reached\"")
+expect_fragment(drain "${report_drain}" "\"video_frames\": 4,")
+reject_fragment(drain "${report_drain}" "output-pressure")
+
+# 8. The report never carries guest bytes and stays small regardless of frames.
+reject_fragment(drain "${report_drain}" "\"ram\"")
+reject_fragment(drain "${report_drain}" "\"pixels\"")
+file(SIZE "${report_drain}" drain_size)
+if(drain_size GREATER_EQUAL 4096)
+  message(FATAL_ERROR "census drain: report is ${drain_size} bytes, expected under 4096")
+endif()
+
+# 9. A one-frame, one-unit run terminates with a named stop reason.
+set(report_no_progress "${WORK_DIR}/report-no-progress.json")
+run_report(no-progress "${report_no_progress}" --frames 1 --work-limit 1)
+expect_fragment(no-progress "${report_no_progress}" "\"stop_reason\": \"work-limit\"")
 
 message(STATUS "census self-test passed")
