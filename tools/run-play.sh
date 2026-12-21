@@ -458,6 +458,12 @@ assert_play_report() {
             "input_events_applied=$applied, expected $records in $report"
     [ "$(json_int "$report" quad_nonoff_writes)" -ge 1 ] ||
         fail assert-quad-writes "quad_nonoff_writes is zero in $report"
+    [ "$(json_int "$report" object_writes_display_enabled)" -eq 0 ] ||
+        fail assert-object-gating \
+            "object_writes_display_enabled is not 0 in $report"
+    [ "$(json_int "$report" grid_writes_grid_enabled)" -eq 0 ] ||
+        fail assert-grid-gating \
+            "grid_writes_grid_enabled is not 0 in $report"
 }
 
 play_run() {
