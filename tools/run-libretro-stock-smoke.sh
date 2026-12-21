@@ -64,6 +64,20 @@ if [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
     exit 0
 fi
 
+# Resolve every media file to an absolute path. The container mounts each file
+# at its fixed in-container name, and docker requires an absolute bind source.
+# The SHA256SUMS lookup below is keyed by basename, so it is only trusted for a
+# file that actually lives in the media directory; an override elsewhere is
+# hashed directly so its summary digest describes the bytes that were booted.
+canonical_file() {
+    dir=$(CDPATH='' cd -- "$(dirname -- "$1")" && pwd) || return 1
+    printf '%s/%s\n' "$dir" "$(basename -- "$1")"
+}
+bios=$(canonical_file "$bios") || fail media-path "$bios has no readable directory"
+cart=$(canonical_file "$cart") || fail media-path "$cart has no readable directory"
+charset=$(canonical_file "$charset") || fail media-path "$charset has no readable directory"
+media_dir=$(CDPATH='' cd -- "$media" 2>/dev/null && pwd) || media_dir=
+
 sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then
         sha256sum -- "$1" | awk '{print $1}'
@@ -77,14 +91,16 @@ sha256_of() {
 digest_for() {
     file=$1
     base=$(basename -- "$file")
-    if [ -f "$media/SHA256SUMS" ]; then
+    file_dir=$(CDPATH='' cd -- "$(dirname -- "$file")" && pwd) || file_dir=
+    if [ -n "$media_dir" ] && [ "$file_dir" = "$media_dir" ] &&
+        [ -f "$media_dir/SHA256SUMS" ]; then
         value=$(awk -v name="$base" '
             {
                 candidate = $2
                 sub(/^\*/, "", candidate)
                 if (candidate == name) { print $1; exit }
             }
-        ' "$media/SHA256SUMS")
+        ' "$media_dir/SHA256SUMS")
         if [ -n "$value" ]; then
             printf '%s\n' "$value"
             return 0
@@ -134,7 +150,9 @@ status=pass
 if [ -n "$core" ]; then
     docker run --rm --platform linux/amd64 \
         --mount "type=bind,source=$root,target=/src,readonly" \
-        --mount "type=bind,source=$media,target=/owner,readonly" \
+        --mount "type=bind,source=$bios,target=/owner/o2rom.bin,readonly" \
+        --mount "type=bind,source=$charset,target=/owner/charset_i8244.bin,readonly" \
+        --mount "type=bind,source=$cart,target=/owner/o2_30.bin,readonly" \
         --mount "type=bind,source=$output_dir,target=/evidence" \
         --mount "type=bind,source=$root/tools,target=/verify,readonly" \
         --mount "type=bind,source=$core_dir,target=/core,readonly" \
@@ -143,7 +161,9 @@ if [ -n "$core" ]; then
 else
     docker run --rm --platform linux/amd64 \
         --mount "type=bind,source=$root,target=/src,readonly" \
-        --mount "type=bind,source=$media,target=/owner,readonly" \
+        --mount "type=bind,source=$bios,target=/owner/o2rom.bin,readonly" \
+        --mount "type=bind,source=$charset,target=/owner/charset_i8244.bin,readonly" \
+        --mount "type=bind,source=$cart,target=/owner/o2_30.bin,readonly" \
         --mount "type=bind,source=$output_dir,target=/evidence" \
         --mount "type=bind,source=$root/tools,target=/verify,readonly" \
         "$image" sh -ec "$container_script" oddytwo-stock-smoke "$max_frames" "" \
