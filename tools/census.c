@@ -16,13 +16,23 @@
 void oddytwo_machine_test_copy_vdc_observation(
     const oddytwo_machine *machine,
     oddytwo_vdc_observation *out_observation);
+void oddytwo_machine_test_watch_pc(oddytwo_machine *machine, uint16_t pc);
+int oddytwo_machine_test_watch_result(const oddytwo_machine *machine, uint16_t pc,
+                                      uint64_t *out_tick,
+                                      uint8_t *out_accumulator);
 
 enum {
     TICKS_PER_FRAME_CEIL = 5984, /* ceil(455 * 263 / 20) */
     SLICE_TICKS = 4096,
     MAX_NO_PROGRESS = 4,
     DEFAULT_FRAMES = 600,
-    DEFAULT_WORK_LIMIT = 4000000
+    DEFAULT_WORK_LIMIT = 4000000,
+    CHECKPOINT_WAITVSYNC_PC = 0x176,
+    CHECKPOINT_GETKEYSTROKE_PC = 0x13D,
+    CHECKPOINT_SELECT_GAME_PC = 0x2C3,
+    CHECKPOINT_CART_ENTRY_PC = 0x408,
+    CHECKPOINT_CART_START_PC = 0x500,
+    CHECKPOINT_CLOCK_DA_PC = 0x1CA
 };
 
 typedef struct census_options {
@@ -51,6 +61,20 @@ typedef struct census_result {
     uint8_t read_address;
     int write_seen;
     uint8_t write_address;
+    int waitvsync_seen;
+    uint64_t waitvsync_tick;
+    int getkeystroke_seen;
+    uint64_t getkeystroke_tick;
+    int select_game_seen;
+    uint64_t select_game_tick;
+    int cart_entry_seen;
+    uint64_t cart_entry_tick;
+    int cart_start_seen;
+    uint64_t cart_start_tick;
+    int clock_da_seen;
+    uint64_t clock_da_tick;
+    int cart_entry_accumulator_seen;
+    uint8_t cart_entry_accumulator;
 } census_result;
 
 static int hex_value(char c)
@@ -184,6 +208,57 @@ static void observe(oddytwo_machine *machine, census_result *result)
     }
 }
 
+/* Register the six named PC watchpoints before the run. The census records
+   the first guest tick at which each named PC executes, not a frame-boundary
+   sample. */
+static void register_checkpoints(oddytwo_machine *machine)
+{
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_WAITVSYNC_PC);
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_GETKEYSTROKE_PC);
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_SELECT_GAME_PC);
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_CART_ENTRY_PC);
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_CART_START_PC);
+    oddytwo_machine_test_watch_pc(machine, CHECKPOINT_CLOCK_DA_PC);
+}
+
+static void collect_checkpoints(oddytwo_machine *machine, census_result *result)
+{
+    uint64_t tick = 0u;
+    uint8_t accumulator = 0u;
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_WAITVSYNC_PC,
+                                          &tick, NULL)) {
+        result->waitvsync_seen = 1;
+        result->waitvsync_tick = tick;
+    }
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_GETKEYSTROKE_PC,
+                                          &tick, NULL)) {
+        result->getkeystroke_seen = 1;
+        result->getkeystroke_tick = tick;
+    }
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_SELECT_GAME_PC,
+                                          &tick, NULL)) {
+        result->select_game_seen = 1;
+        result->select_game_tick = tick;
+    }
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_CART_ENTRY_PC,
+                                          &tick, &accumulator)) {
+        result->cart_entry_seen = 1;
+        result->cart_entry_tick = tick;
+        result->cart_entry_accumulator_seen = 1;
+        result->cart_entry_accumulator = accumulator;
+    }
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_CART_START_PC,
+                                          &tick, NULL)) {
+        result->cart_start_seen = 1;
+        result->cart_start_tick = tick;
+    }
+    if (oddytwo_machine_test_watch_result(machine, CHECKPOINT_CLOCK_DA_PC,
+                                          &tick, NULL)) {
+        result->clock_da_seen = 1;
+        result->clock_da_tick = tick;
+    }
+}
+
 static int run_census(oddytwo_machine *machine, const census_options *options,
                       census_result *result)
 {
@@ -246,6 +321,15 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
     return 1;
 }
 
+static void write_integer_field(FILE *out, const char *name, int present,
+                                uint64_t value, int trailing_comma)
+{
+    fprintf(out, "      \"%s\": ", name);
+    if (present != 0) fprintf(out, "%" PRIu64, value);
+    else fprintf(out, "null");
+    fprintf(out, trailing_comma != 0 ? ",\n" : "\n");
+}
+
 static void write_report(FILE *out, const census_options *options,
                          const oddytwo_stock_media *media,
                          const census_result *result)
@@ -294,11 +378,34 @@ static void write_report(FILE *out, const census_options *options,
         fprintf(out, "    \"unhandled_vdc_read\": null,\n");
     }
     if (result->write_seen != 0) {
-        fprintf(out, "    \"unhandled_vdc_write\": %u\n",
+        fprintf(out, "    \"unhandled_vdc_write\": %u,\n",
                 (unsigned)result->write_address);
     } else {
-        fprintf(out, "    \"unhandled_vdc_write\": null\n");
+        fprintf(out, "    \"unhandled_vdc_write\": null,\n");
     }
+    fprintf(out, "    \"checkpoints\": {\n");
+    write_integer_field(out, "waitvsync_tick", result->waitvsync_seen,
+                        result->waitvsync_tick, 1);
+    write_integer_field(out, "getkeystroke_tick", result->getkeystroke_seen,
+                        result->getkeystroke_tick, 1);
+    write_integer_field(out, "select_game_tick", result->select_game_seen,
+                        result->select_game_tick, 1);
+    write_integer_field(out, "cart_entry_tick", result->cart_entry_seen,
+                        result->cart_entry_tick, 1);
+    write_integer_field(out, "cart_start_tick", result->cart_start_seen,
+                        result->cart_start_tick, 1);
+    write_integer_field(out, "clock_da_tick", result->clock_da_seen,
+                        result->clock_da_tick, 1);
+    write_integer_field(out, "select_game_frame", result->select_game_seen,
+                        result->select_game_seen != 0
+                            ? result->select_game_tick /
+                                  (uint64_t)TICKS_PER_FRAME_CEIL
+                            : 0u,
+                        1);
+    write_integer_field(out, "cart_entry_accumulator",
+                        result->cart_entry_accumulator_seen,
+                        result->cart_entry_accumulator, 0);
+    fprintf(out, "    }\n");
     fprintf(out, "  }\n");
     fprintf(out, "}\n");
 }
@@ -363,7 +470,9 @@ int main(int argc, char **argv)
 
     census_result result;
     memset(&result, 0, sizeof(result));
+    register_checkpoints(machine);
     int completed = run_census(machine, &options, &result);
+    if (completed) collect_checkpoints(machine, &result);
     oddytwo_machine_destroy(machine);
     if (!completed) {
         fprintf(stderr, "census: bounded run failed\n");

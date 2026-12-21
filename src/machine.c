@@ -15,7 +15,8 @@ enum {
     ODDYTWO_P1_RAM_SELECT = 0x10,
     ODDYTWO_P1_COPY_ENABLE = 0x40,
     ODDYTWO_VDC_SPRITE_SHAPE = 0x80,
-    ODDYTWO_EXTERNAL_RAM_BYTES = 128
+    ODDYTWO_EXTERNAL_RAM_BYTES = 128,
+    ODDYTWO_WATCH_PCS = 8
 };
 
 typedef struct oddytwo_owned_routes {
@@ -32,11 +33,37 @@ struct oddytwo_machine {
     uint64_t guest_ticks;
     uint8_t external_ram[ODDYTWO_EXTERNAL_RAM_BYTES];
     oddytwo_vdc vdc;
+#ifdef ODDYTWO_TESTING
+    /* Testing-only per-instruction PC watchpoints for the census harness.
+       Placed before held_input so the input-storage accounting is unchanged.
+       The installed struct layout is unchanged because this block is guarded
+       by ODDYTWO_TESTING. */
+    uint16_t watch_pcs[ODDYTWO_WATCH_PCS];
+    uint64_t watch_first_ticks[ODDYTWO_WATCH_PCS];
+    uint8_t watch_accumulators[ODDYTWO_WATCH_PCS];
+    uint8_t watch_hits[ODDYTWO_WATCH_PCS];
+    uint8_t watch_count;
+#endif
     oddytwo_input_state held_input;
     oddytwo_input_event input_queue[ODDYTWO_INPUT_QUEUE_CAPACITY];
     size_t input_head;
     size_t input_count;
 };
+
+#ifdef ODDYTWO_TESTING
+static void machine_record_watch_hits(oddytwo_machine *machine)
+{
+    uint16_t pc = machine->cpu.pc;
+    for (size_t index = 0u; index < machine->watch_count; ++index) {
+        if (machine->watch_hits[index] == 0u &&
+            machine->watch_pcs[index] == pc) {
+            machine->watch_hits[index] = 1u;
+            machine->watch_first_ticks[index] = machine->guest_ticks;
+            machine->watch_accumulators[index] = machine->cpu.accumulator;
+        }
+    }
+}
+#endif
 
 static uint8_t machine_read_program(void *context, uint16_t address)
 {
@@ -528,6 +555,11 @@ oddytwo_status oddytwo_machine_run_until(
                 return ODDYTWO_STATUS_OK;
             }
             if (retired != 0) ++out_result->instructions;
+#ifdef ODDYTWO_TESTING
+            /* Per-instruction PC watchpoint sampling: after the instruction
+               retires and before its tick is charged. */
+            machine_record_watch_hits(machine);
+#endif
         }
 
         if (oddytwo_vdc_would_block_next_tick(&machine->vdc)) {
@@ -696,6 +728,34 @@ void oddytwo_machine_test_copy_vdc_observation(
     out_observation->unhandled_read_address = machine->vdc.unhandled_read_address;
     out_observation->unhandled_write_seen = machine->vdc.unhandled_write_seen;
     out_observation->unhandled_write_address = machine->vdc.unhandled_write_address;
+}
+
+void oddytwo_machine_test_watch_pc(oddytwo_machine *machine, uint16_t pc)
+{
+    if (machine == NULL || machine->watch_count >= ODDYTWO_WATCH_PCS) return;
+    size_t index = machine->watch_count;
+    machine->watch_pcs[index] = pc;
+    machine->watch_first_ticks[index] = 0u;
+    machine->watch_accumulators[index] = 0u;
+    machine->watch_hits[index] = 0u;
+    machine->watch_count = (uint8_t)(index + 1u);
+}
+
+int oddytwo_machine_test_watch_result(const oddytwo_machine *machine, uint16_t pc,
+                                      uint64_t *out_tick,
+                                      uint8_t *out_accumulator)
+{
+    if (machine == NULL) return 0;
+    for (size_t index = 0u; index < machine->watch_count; ++index) {
+        if (machine->watch_pcs[index] == pc && machine->watch_hits[index] != 0u) {
+            if (out_tick != NULL) *out_tick = machine->watch_first_ticks[index];
+            if (out_accumulator != NULL) {
+                *out_accumulator = machine->watch_accumulators[index];
+            }
+            return 1;
+        }
+    }
+    return 0;
 }
 
 void oddytwo_machine_test_input_storage(size_t *event_size,

@@ -47,6 +47,17 @@ host paths or timestamps in the body:
   - `first_trap` (`{"pc": <n>, "opcode": <n>}` or `null`)
   - `unhandled_vdc_read` (address or `null`)
   - `unhandled_vdc_write` (address or `null`)
+  - `checkpoints`
+    - `waitvsync_tick`, `getkeystroke_tick`, `select_game_tick`,
+      `cart_entry_tick`, `cart_start_tick`, `clock_da_tick` (first guest tick
+      at which the named PC executes, or `null`)
+    - `select_game_frame` (`select_game_tick` divided by 5984, or `null`)
+    - `cart_entry_accumulator` (the CPU accumulator at the cart entry PC, or
+      `null`)
+
+Checkpoint fields are recorded per instruction from the named PC watchpoints,
+not sampled at frame boundaries, so a brief cart-entry transient is not missed.
+Every checkpoint value is an integer or `null`.
 
 `stop_reason` is one of `target-reached`, `work-limit`, `unsupported-opcode` or
 `no-progress`.

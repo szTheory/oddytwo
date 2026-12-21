@@ -269,7 +269,17 @@ The machine owns 128 external-RAM bytes and does not mirror addresses `80h–FFh
 
 The admitted VDC model stores four RAM-backed sprite objects, segmented grid data, display/background controls, A7–AA tone state, beam/status latches, and directional collision state. Shape bytes occupy `80h–9Fh`; sprite controls occupy `00h–0Fh`. The synthetic renderer supports the selected crop, sprite geometry/attributes, grid segments and the named smoothing/duration controls. A1 status/service acknowledgement, A2 collision read-clear, and A4/A5 beam reads follow the selected register contract. Sound-service requests use the 24-shift boundary and A1 acknowledgement described below. Unadmitted reads return `FFh` and writes are ignored. Pixels, timing and samples are deterministic synthetic source-model output based on shared 8245 mechanisms and selected MAME-derived geometry; they are not measured NTSC 8244 edge timing, analog color, speaker output or stock software compatibility.
 
-The current AppleClang 21 build measured `sizeof(oddytwo_vdc)` at 181,376 bytes and `sizeof(oddytwo_machine)` at 191,680 bytes. The two indexed surfaces use 174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per record. The four 16-byte quad blocks add 64 bytes. The remaining VDC state and alignment use 272 bytes, and machine fields outside the VDC use 10,304 bytes. The machine's fixed allocation owns these surfaces and queues. Output production uses no per-frame or per-sample allocations. These measurements describe this compiler and ABI.
+The current AppleClang 21 C17 testing build (`ODDYTWO_TESTING`, as used by the
+census and the API tests) measured `sizeof(oddytwo_vdc)` at 181,384 bytes and
+`sizeof(oddytwo_machine)` at 191,784 bytes. The two indexed surfaces use
+174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per
+record. The four 16-byte quad blocks add 64 bytes. The remaining VDC state and
+alignment use 280 bytes, and machine fields outside the VDC use 10,400 bytes.
+The per-instruction PC watchpoint state is compiled only under `ODDYTWO_TESTING`,
+so the installed (non-testing) `oddytwo_machine` layout is unchanged at 191,688
+bytes with 10,304 bytes outside the VDC. The machine's fixed allocation owns
+these surfaces and queues. Output production uses no per-frame or per-sample
+allocations. These measurements describe this compiler and ABI.
 
 Each charged machine tick advances the VDC by 20 dots. The synthetic raster has 455 dots per line and 263 lines, so the first complete surface is published at guest tick 5,984 and later frames follow the same bounded phase. The public indexed8 surface is 360×243, stride 360 and 87,480 bytes. Pixel values use RGB in bits 0–2 and brightness in bit 3. The declared nominal tick rate is 715,909/2 ticks per second. Sprite writes take effect at the CPU dispatch boundary and the renderer updates pixels as the beam passes; a later write does not repaint already scanned pixels.
 

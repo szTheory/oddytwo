@@ -186,4 +186,17 @@ set(report_no_progress "${WORK_DIR}/report-no-progress.json")
 run_report(no-progress "${report_no_progress}" --frames 1 --work-limit 1)
 expect_fragment(no-progress "${report_no_progress}" "\"stop_reason\": \"work-limit\"")
 
+# 10. The checkpoints object is present and every field is null for the
+#     synthetic guest, which never reaches a named PC. The repeatability check
+#     above already proves the object is byte-stable across runs.
+expect_fragment(synthetic "${report_a}" "\"checkpoints\": {")
+expect_fragment(synthetic "${report_a}" "\"waitvsync_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"getkeystroke_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"select_game_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"cart_entry_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"cart_start_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"clock_da_tick\": null")
+expect_fragment(synthetic "${report_a}" "\"select_game_frame\": null")
+expect_fragment(synthetic "${report_a}" "\"cart_entry_accumulator\": null")
+
 message(STATUS "census self-test passed")
