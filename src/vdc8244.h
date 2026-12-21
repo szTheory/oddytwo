@@ -13,7 +13,9 @@ enum {
     ODDYTWO_VDC_SHAPE_BYTES = 32,
     ODDYTWO_VDC_SPRITES = 4,
     ODDYTWO_VDC_REGULAR_CHARACTERS = 12,
-    ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS = 4
+    ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS = 4,
+    ODDYTWO_VDC_QUADS = 4,
+    ODDYTWO_VDC_QUAD_BYTES = 16
 };
 
 #ifdef ODDYTWO_TESTING
@@ -32,6 +34,8 @@ typedef struct oddytwo_vdc {
     const uint8_t *character_table;
     uint8_t regular_character[ODDYTWO_VDC_REGULAR_CHARACTERS]
                              [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS];
+    /* Four 16-byte quad blocks for addresses 40h-7Fh. */
+    uint8_t quad[ODDYTWO_VDC_QUADS][ODDYTWO_VDC_QUAD_BYTES];
     uint8_t sprite_y[ODDYTWO_VDC_SPRITES];
     uint8_t sprite_x[ODDYTWO_VDC_SPRITES];
     uint8_t sprite_attribute[ODDYTWO_VDC_SPRITES];

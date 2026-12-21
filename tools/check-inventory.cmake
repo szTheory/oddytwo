@@ -62,6 +62,8 @@ set(_oddytwo_expected_av_cases
   guest_fire_tune
   stock_profile_status
   vdc_register_map
+  quad_render_literal
+  stock_collision_literal
 )
 set(_oddytwo_expected_fixture_cases
   fixture_rebuild_digest

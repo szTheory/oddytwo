@@ -216,9 +216,17 @@ static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
         return 1;
     }
     /* The remaining 00-FF offsets are classified so no write byte is
-       unhandled: 40-7F are quad registers (accepted here, stored in Task 3),
-       the read-only or unused registers are ignored, and F0-FF is unmapped. */
-    if (address >= 0x40u && address <= 0x7Fu) return 1;
+       unhandled: 40-7F are quad registers, the read-only or unused registers
+       are ignored, and F0-FF is unmapped. */
+    if (address >= 0x40u && address <= 0x7Fu) {
+        /* MAME gates object writes while the display is enabled. */
+        if ((vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
+            size_t offset = (size_t)(address - 0x40u);
+            vdc->quad[offset / ODDYTWO_VDC_QUAD_BYTES]
+                      [offset % ODDYTWO_VDC_QUAD_BYTES] = value;
+        }
+        return 1;
+    }
     if (address == 0xA1u || address == 0xA4u || address == 0xA5u ||
         address == 0xA6u ||
         (address >= 0xABu && address <= 0xAFu) ||
@@ -383,6 +391,44 @@ static uint8_t regular_character_color_at(const oddytwo_vdc *vdc,
     return 0u;
 }
 
+/* MAME draw_major quad geometry: the first sub-object starts at 2*(X+5),
+   the four sub-objects sit on a 16-pixel pitch, the 4th sub-object's PTR
+   fixes the character height, and each glyph row is MSB-first. Quad
+   collision stays unimplemented: the named cart enables only classes 0Fh. */
+static uint8_t quad_color_at(const oddytwo_vdc *vdc, uint16_t line, uint16_t dot)
+{
+    if (vdc->character_table == NULL ||
+        (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) return 0u;
+
+    for (size_t quad = 0u; quad < ODDYTWO_VDC_QUADS; ++quad) {
+        const uint8_t *registers = vdc->quad[quad];
+        uint16_t y = registers[0];
+        if (y < 0x0Eu) continue;
+        uint16_t height = (uint16_t)(
+            7u - (((y >> 1u) + registers[14]) & 0x07u));
+        if (height == 0u) height = 8u;
+        if (line < y || line >= (uint16_t)(y + height * 2u)) continue;
+
+        uint16_t x = (uint16_t)(2u * ((uint16_t)registers[1] + 5u));
+        for (size_t object = 0u; object < 4u;
+             ++object, x = (uint16_t)(x + 16u)) {
+            if (dot < x || dot >= (uint16_t)(x + 16u)) continue;
+            uint8_t pointer_byte = registers[object * 4u + 2u];
+            uint8_t color = registers[object * 4u + 3u];
+            uint16_t table_offset = (uint16_t)(
+                (((uint16_t)pointer_byte |
+                  (uint16_t)((uint16_t)(color & 0x01u) << 8u)) +
+                 (y >> 1u) + ((line - y) >> 1u)) & 0x01FFu);
+            uint16_t column = (uint16_t)((dot - x) / 2u);
+            uint8_t row_bits = vdc->character_table[table_offset];
+            if ((row_bits & (uint8_t)(0x80u >> column)) != 0u) {
+                return (uint8_t)(8u + ((color >> 1u) & 0x07u));
+            }
+        }
+    }
+    return 0u;
+}
+
 static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
 {
     uint8_t sources = (uint8_t)(classes & vdc->overlap_enable);
@@ -489,13 +535,15 @@ void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
             uint8_t sprites = sprite_classes_at(vdc, line, dot);
             uint8_t grid = grid_classes_at(vdc, line, dot);
             uint8_t character_color = regular_character_color_at(vdc, line, dot);
+            uint8_t quad_color = quad_color_at(vdc, line, dot);
             /* The frame-IRQ route with glyph media opts in to character hits. */
             uint8_t characters =
                 vdc->frame_irq_enabled != 0u && character_color != 0u
                     ? 0x80u : 0u;
             collect_collisions(vdc, (uint8_t)(sprites | grid | characters));
             vdc->working[pixel_index] = vdc_pixel(
-                vdc, sprites, grid, character_color);
+                vdc, sprites, grid,
+                character_color != 0u ? character_color : quad_color);
         }
 
         ++vdc->raster_dot;
