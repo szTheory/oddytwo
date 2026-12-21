@@ -86,7 +86,9 @@ RetroArch 1.14.0 under xvfb in the pinned Debian image, enters the cart with
 SPACE, starts a round with Fire, moves the ship with the mapped Left key and
 records a 60-second run. Its output stays under the ignored
 `.local/verification/libretro-stock/` directory and its evidence JSON carries
-`ci_claim: false`; it is never a CTest case and never CI evidence. The smoke
+`ci_claim: false`; it is never a CTest case and never CI evidence. The single
+public [compatibility matrix](compatibility.md) records this route as
+local-only and non-CI. The smoke
 asserts a sustained cart transition, a tracked ship movement (the ship is
 followed at full resolution because the coarse block grid cannot see a sprite
 that moves a few pixels) and a frame-region change (a whole-frame signature

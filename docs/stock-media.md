@@ -72,3 +72,5 @@ The Phase 21 libretro stock route and the local RetroArch smoke are in scope.
 The smoke is local-only and is never CI evidence; its output stays under the
 ignored `.local/verification/libretro-stock/` directory. Broad commercial
 compatibility, PAL, banking, save states and audio claims remain out of scope.
+The [compatibility matrix](compatibility.md) is the single public compatibility
+claim; this document supplies its owner-media contract and digests.

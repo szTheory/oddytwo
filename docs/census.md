@@ -153,6 +153,11 @@ The owner-media runner (`tools/run-census.sh`) is not a required CTest case and
 must never be registered with `add_test`. CI stays green when `.local/stock/`
 is absent.
 
+These lanes feed the single public [compatibility matrix](compatibility.md).
+The play, census and libretro not-run reports carry `scope: local-only` and
+`ci_claim: false` once Plan 22-02 lands, so a clean checkout is never mistaken
+for CI evidence.
+
 ## Owner-media play lane
 
 `tools/run-play.sh` is the second owner-media lane. It consumes the same staged
