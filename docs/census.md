@@ -6,10 +6,13 @@ records the first unsupported opcode and the first unhandled VDC register
 accesses. Every later CPU or VDC feature must cite a census entry or a named
 disassembly fact; nothing is implemented from prediction.
 
-The commercial UFO!/Satellite Attack run is deferred until the owner supplies
-`.local/stock/`. The tracked artifact is the schema and the citation rule, not
-the commercial result. An absent run is recorded as `not run — owner media absent` and is
-never reported as passed or cited as evidence.
+The owner media is staged in ignored `.local/stock/` (BIOS, charset and the
+UFO!/Satellite Attack cartridge with `SHA256SUMS`), and the 600-frame stock
+census has run. Two owner-media lanes consume that tuple: the census runner
+(`tools/run-census.sh`) and the play runner (`tools/run-play.sh`). The tracked
+artifact is the schema, the runners and the citation rule, not the commercial
+result. An absent run is recorded as `not run — owner media absent` and is never
+reported as passed or cited as evidence.
 
 ## What the census proves, and what it does not
 
@@ -19,9 +22,11 @@ byte-identical repeat runs, and an honest not-run report without owner media.
 The stock VDC write map is total across `00h–FFh`, so a handled write is never
 reported; the unhandled-read observer is the remaining positive control.
 
-It does not prove stock BIOS boot, rendering fidelity, commercial
-compatibility, or the commercial census result. Those depend on owner media
-that is absent from the public tree.
+The census alone does not prove stock BIOS boot. The play lane does: it boots
+the staged tuple through the native API, proves SELECT GAME within 300 frames
+with the 11 guide-position glyph cells, and proves SPACE enters the cart. It
+does not prove general commercial compatibility or physical-hardware timing.
+Those depend on owner media and remain outside the public tree.
 
 ## Report schema
 
@@ -116,9 +121,10 @@ key.
 
 ## Where reports live
 
-Reports are written to `.local/census/report.json` by default. The repository
-ignores `/.local/`, so no report, media byte or ROM-derived frame enters
-tracked files, CI logs or release archives.
+Reports are written to `.local/census/report.json` by default. The play lane
+writes its reports and schedule files to `.local/play/`. The repository ignores
+`/.local/`, so no report, media byte, schedule-derived guest byte or
+ROM-derived frame enters tracked files, CI logs or release archives.
 
 ## Required control versus the owner-media lane
 
@@ -132,6 +138,37 @@ observer. It is the only census case in the required CTest inventory.
 The owner-media runner (`tools/run-census.sh`) is not a required CTest case and
 must never be registered with `add_test`. CI stays green when `.local/stock/`
 is absent.
+
+## Owner-media play lane
+
+`tools/run-play.sh` is the second owner-media lane. It consumes the same staged
+tuple and stays out of the required inventory: it is never registered with
+`add_test`, and CI stays green when `.local/stock/` is absent because the
+runner prints `not run — owner media absent` and exits 0.
+
+```sh
+tools/run-play.sh --binary build/dev/oddytwo_census --script bring-up
+```
+
+- `--script bring-up` runs two bounded 300-frame invocations. The first asserts
+  `stop_reason` is `target-reached`, no trap, no unhandled VDC access, a
+  `select_game_tick`, `select_game_frame` at most 300, 11 glyph cells at
+  Y=`0x70` and X=`0x28..0x78`, zero glyph mismatches against the owner charset,
+  and no cart entry. The second applies a SPACE schedule and asserts a cart
+  entry at `0x408` with accumulator `0x0C`, a cart start at `0x500`, and the
+  same frame bound.
+- `--script key` runs only the scheduled key-entry invocation.
+- `--script admission` runs the negative controls below.
+
+The key schedule presses SPACE as keyboard row 1, mask `0x10`, at tick 7984 and
+releases it at tick 20000. The release must stay past the BIOS key poll near
+tick 12290 because input snapshots are applied at slice boundaries; an earlier
+release is seen as no key.
+
+The BIOS jumps to the cart entry vector `0x408`, not to the page base `0x400`.
+PLAY-09 names `0x400` as the cart page; the entry vector at `0x408` holds the
+first cart instruction, which jumps to `0x500`. The runner asserts both
+checkpoints.
 
 ## Phase 20 citation rule
 
