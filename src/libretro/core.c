@@ -167,8 +167,7 @@ static void build_stock_media(oddytwo_stock_media *media)
 static bool load_stock_spans(const struct retro_game_info *game)
 {
     const char *directory = NULL;
-    if (environment == NULL ||
-        !environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
+    if (!environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
         directory == NULL) {
         return refuse("the frontend did not provide a system directory for the owner BIOS and charset");
     }
