@@ -8,11 +8,12 @@ disassembly fact; nothing is implemented from prediction.
 
 The owner media is staged in ignored `.local/stock/` (BIOS, charset and the
 UFO!/Satellite Attack cartridge with `SHA256SUMS`), and the 600-frame stock
-census has run. Two owner-media lanes consume that tuple: the census runner
-(`tools/run-census.sh`) and the play runner (`tools/run-play.sh`). The tracked
-artifact is the schema, the runners and the citation rule, not the commercial
-result. An absent run is recorded as `not run — owner media absent` and is never
-reported as passed or cited as evidence.
+census has run. Three owner-media lanes consume that tuple: the census runner
+(`tools/run-census.sh`), the play runner (`tools/run-play.sh`) and the
+local-only libretro stock smoke (`tools/run-libretro-stock-smoke.sh`). The
+tracked artifact is the schema, the runners and the citation rule, not the
+commercial result. An absent run is recorded as `not run — owner media absent`
+and is never reported as passed or cited as evidence.
 
 ## What the census proves, and what it does not
 
@@ -269,6 +270,30 @@ harness rescue, not a pass.
 The script never relies on the cart rejecting a wrong key: it compares the
 observed accumulator against `0x0C`. Control reports and logs stay under
 `.local/play/` and are never tracked.
+
+## Owner-media libretro stock smoke
+
+`tools/run-libretro-stock-smoke.sh` is the third owner-media lane. It boots the
+same staged tuple in RetroArch 1.14.0 under xvfb in the pinned Debian image and
+records a local-only 60-second play session. It is never a CTest case, never
+registered with `add_test`, and never CI evidence. When any media file is
+absent it prints `not run — owner media absent` and exits 0, so CI stays green
+without `.local/stock/`.
+
+The host wrapper mounts the repository read-only at `/src`, the owner media
+read-only at `/owner` and the evidence directory writable at `/evidence`, then
+runs the in-container recorder (`tools/record-libretro-stock-smoke.sh`) under
+xvfb. The recorder sets `system_directory` to `/owner`, reads `o2rom.bin` and
+`charset_i8244.bin` by their fixed names, enters the cart with SPACE, moves the
+ship and pulses Fire. Output stays under the ignored
+`.local/verification/libretro-stock/` directory: `summary.json`,
+`observations.json`, the recordings and logs. The evidence carries
+`scope: local-only` and `ci_claim: false`.
+
+The smoke asserts a cart transition, ship movement and a frame-region change (a
+whole-frame pre-fire/post-fire signature difference). The exact external RAM
+0x13 packed-BCD score delta is not exposed through the libretro ABI, so the
+evidence records an explicit deferral to the native play lane above.
 
 ## Phase 20 citation rule
 

@@ -52,14 +52,15 @@ SHA-256 cannot confirm itself.
 
 ## Known digests
 
-The following values are secondary-source cross-checks recorded in the v0.9
-milestone research. The owner must recompute them from the actual supplied
-files and confirm the exact revisions before they are used as admission values.
+The BIOS and charset rows are confirmed against the owner-supplied files. The
+cartridge row is the owner-computed cross-check. The embedded admission
+constants are the authority; these published values are the one-way record of
+what was confirmed.
 
 | Asset | SHA-256 | Status |
 |---|---|---|
 | NTSC BIOS | `cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef` | Confirmed against the owner file (2026-12-20) |
-| 8244 charset | `3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25` | Secondary source; recompute when the file is staged |
+| 8244 charset | `3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25` | Confirmed against the owner file (2026-12-21) |
 | UFO! cartridge | `cb5a1ab5d81b337dc267ab63ded433d5963a4285c4e90c114658aa79e82bd056` | Owner-computed (2026-12-20) |
 
 Publishing a one-way SHA-256 does not disclose the media. The values identify
@@ -67,8 +68,7 @@ content; they do not reproduce it.
 
 ## Phase boundary
 
-The owner-media contract and the synthetic `media_contract` proof are in scope
-now. The commercial UFO!/Satellite Attack census and any stock boot evidence
-require the real files in `.local/stock/` and are deferred. The commercial
-census is not run in Phase 19 and is never reported as passed. LSB-first
-sprites and an asserted VBlank IRQ are Phase 20 work driven by the census.
+The Phase 21 libretro stock route and the local RetroArch smoke are in scope.
+The smoke is local-only and is never CI evidence; its output stays under the
+ignored `.local/verification/libretro-stock/` directory. Broad commercial
+compatibility, PAL, banking, save states and audio claims remain out of scope.

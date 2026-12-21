@@ -31,10 +31,12 @@ session. Unloading and loading the cartridge also starts a fresh session.
 
 ## Frontend contract
 
-The preview identifies the cartridge by exact length and matching SHA-256.
-The frontend supplies the content buffer. Only the original Docking Beacon
-cartridge is supported. The [source recipe](docking-beacon.md) records the
-expected checksum and the local and CI use of both generated images.
+The core identifies the cartridge by exact length and content digest. The
+frontend supplies the content buffer. The original Docking Beacon cartridge
+takes the preview route; any other exact 2,048-byte `.bin`/`.rom` cartridge
+takes the stock route described below. The [source recipe](docking-beacon.md)
+records the expected checksum and the local and CI use of both generated
+images.
 
 Each run polls port 0 once and advances the native machine to the next frame
 boundary. The core presents 360×243 XRGB8888 with a 4:3 aspect ratio.
@@ -52,6 +54,45 @@ The `libretro_preview` test loads the shared module through the libretro
 ABI. It checks callback timing, visible movement, docking, the audio cue and
 cold restart behavior. The native [qualification command](building.md)
 remains available independently.
+
+## Stock owner media
+
+Stock owner media is discovered through
+`RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY`. The frontend supplies that directory,
+and the core reads `o2rom.bin` (1,024 bytes) and `charset_i8244.bin` (512
+bytes) from it by fixed name. Embedded SHA-256 constants authenticate both
+files; a missing, wrong-size or wrong-digest file is refused by name and no
+machine is published.
+
+Route selection is by content digest, never by file extension. The original
+Docking Beacon bytes keep the preview route. Any other exact 2,048-byte
+`.bin`/`.rom` cartridge takes the stock route. The advertised extensions are
+`od2p|bin|rom`, but they are only a frontend content filter and are never
+trusted for routing.
+
+The stock route maps the Odyssey² 46-contact keyboard matrix and both joystick
+ports through the core. Digits, letters and symbols map by their printed label;
+Clear, Enter, Yes and No use `RETROK_CLEAR`, `RETROK_RETURN`, `RETROK_Y` and
+`RETROK_N`. Keyboard text entry and joystick player mapping stay separate: the
+keyboard does not drive joystick port 0. Both ports default connected, and
+`retro_set_controller_port_device` changes only the named port below 2.
+
+An unsupported opcode or a work-limit stop logs a named cause and requests
+`RETRO_ENVIRONMENT_SHUTDOWN`. Output pressure drains and resumes rather than
+stopping the session.
+
+The Docker/RetroArch smoke is local-only. It boots the stock tuple in
+RetroArch 1.14.0 under xvfb in the pinned Debian image, enters the cart with
+SPACE, moves the ship and records a 60-second run. Its output stays under the
+ignored `.local/verification/libretro-stock/` directory and its evidence JSON
+carries `ci_claim: false`; it is never a CTest case and never CI evidence. The
+smoke asserts a frame-region change (a whole-frame signature difference, ship
+and UFO motion included) rather than an isolated score read. The exact
+external RAM 0x13 packed-BCD score delta is not exposed through the libretro
+ABI, so it stays with the native play lane (`tools/run-play.sh`). The smoke
+starts the SPACE keydown as soon as the RetroArch window exists; a pre-run
+keydown fallback is documented for owners when the window only becomes
+addressable after the BIOS key poll.
 
 ## Upstream source
 
