@@ -232,9 +232,122 @@ key_entry_run() {
         "$entry_tick" "$accumulator" "$start_tick"
 }
 
+# ---- admission controls -----------------------------------------------------
+
+control_no_key() {
+    schedule=$output_dir/no-key.schedule
+    : >"$schedule"
+    report=$output_dir/control-no-key.json
+    run_census "$report" --frames 300 --work-limit 2000000 --schedule "$schedule"
+    expect_null "$report" cart_entry_tick
+    expect_null "$report" cart_start_tick
+    printf 'control no-key: no cart entry (intended)\n'
+}
+
+control_wrong_key() {
+    schedule=$output_dir/wrong-key.schedule
+    # Row 0 mask 0x02 is the documented '1' contact, not SPACE (row 1 mask 0x10).
+    printf '%s key 0 0x02\n%s key 0 0x00\n' \
+        "$schedule_press_tick" "$schedule_release_tick" >"$schedule"
+    report=$output_dir/control-wrong-key.json
+    run_census "$report" --frames 300 --work-limit 2000000 --schedule "$schedule"
+    entry=$(json_field "$report" cart_entry_tick)
+    if [ "$entry" = "null" ]; then
+        printf 'control wrong-key: no cart entry (intended)\n'
+        return 0
+    fi
+    accumulator=$(json_int "$report" cart_entry_accumulator)
+    [ "$accumulator" -ne 12 ] ||
+        fail wrong-key-rescued "wrong key entered the cart with A=12"
+    printf 'control wrong-key: entered at tick %s with A=%s, not 12 (intended)\n' \
+        "$entry" "$accumulator"
+}
+
+zero_digest=0000000000000000000000000000000000000000000000000000000000000000
+
+# run_admission_control invokes the census directly and asserts a digest
+# refusal: non-zero exit, the named admission message, and no report file.
+run_admission_control() {
+    name=$1
+    bios_value=$2
+    cart_value=$3
+    charset_value=$4
+    cart_path=$5
+    report=$output_dir/control-$name.json
+    log=$output_dir/control-$name.log
+    rm -f -- "$report" "$log"
+    set +e
+    "$binary" --bios "$bios" --cart "$cart_path" --charset "$charset" \
+        --bios-digest "$bios_value" --cart-digest "$cart_value" \
+        --charset-digest "$charset_value" --frames 300 --work-limit 2000000 \
+        --output "$report" >"$log" 2>&1
+    status=$?
+    set -e
+    if [ "$status" -eq 0 ]; then
+        fail "control-$name-rescued" "$name returned 0; admission should have refused"
+    fi
+    grep -q 'admission refused: digest-mismatch' "$log" ||
+        fail "control-$name-reason" "$name did not report digest-mismatch (see $log)"
+    if [ -e "$report" ]; then
+        fail "control-$name-report" "$name wrote a report despite the refusal"
+    fi
+    printf 'control %s: refused with digest-mismatch (intended)\n' "$name"
+}
+
+control_wrong_bios() {
+    run_admission_control wrong-bios "$zero_digest" "$cart_digest" "$charset_digest" "$cart"
+}
+
+control_wrong_charset() {
+    run_admission_control wrong-charset "$bios_digest" "$cart_digest" "$zero_digest" "$cart"
+}
+
+control_wrong_cart() {
+    run_admission_control wrong-cart "$bios_digest" "$zero_digest" "$charset_digest" "$cart"
+}
+
+# corrupt_byte copies a file and flips its first byte without a third tool:
+# read the byte with od, choose a different value, write it back with dd.
+corrupt_byte() {
+    source=$1
+    destination=$2
+    cp -- "$source" "$destination"
+    first=$(dd if="$destination" bs=1 count=1 2>/dev/null | od -An -tu1 | tr -d ' ')
+    if [ "$first" = "0" ]; then
+        replacement=255
+    else
+        replacement=0
+    fi
+    printf "\\$(printf '%03o' "$replacement")" |
+        dd of="$destination" bs=1 count=1 conv=notrunc 2>/dev/null
+}
+
+control_corrupt_cart() {
+    corrupt=$output_dir/corrupt-cart.bin
+    corrupt_byte "$cart" "$corrupt"
+    # Pass the original SHA256SUMS digest for the corrupted span.
+    run_admission_control corrupt-cart "$bios_digest" "$cart_digest" "$charset_digest" "$corrupt"
+}
+
+run_controls() {
+    case "$control" in
+        '') control_no_key; control_wrong_key; control_wrong_bios; \
+            control_wrong_charset; control_wrong_cart; control_corrupt_cart ;;
+        no-key) control_no_key ;;
+        wrong-key) control_wrong_key ;;
+        wrong-bios) control_wrong_bios ;;
+        wrong-charset) control_wrong_charset ;;
+        wrong-cart) control_wrong_cart ;;
+        corrupt-cart) control_corrupt_cart ;;
+        *) fail unknown-control "$control" ;;
+    esac
+    printf 'admission: every control failed for its intended reason\n'
+}
+
 case "$script" in
     bring-up) bring_up_run; key_entry_run ;;
     key) key_entry_run ;;
+    admission) run_controls ;;
     *) usage ;;
 esac
 

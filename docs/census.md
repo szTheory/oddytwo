@@ -170,6 +170,26 @@ PLAY-09 names `0x400` as the cart page; the entry vector at `0x408` holds the
 first cart instruction, which jumps to `0x500`. The runner asserts both
 checkpoints.
 
+### Admission controls
+
+Every control changes exactly one input or one digest, and the script fails if
+any control passes for the wrong reason. The intended failure for each control
+is listed below; a control that exits 0 or enters the cart as SPACE would is a
+harness rescue, not a pass.
+
+| Control | Change | Intended failure |
+|---------|--------|------------------|
+| `no-key` | Empty schedule; the key press record is removed | No cart entry and no `0x500` hit |
+| `wrong-key` | Row 0 mask `0x02` (the documented `1` contact) replaces SPACE | No entry, or an entry with `A != 0x0C`; the harness reports the observed value |
+| `wrong-bios` | All-zero BIOS digest | `admission refused: digest-mismatch`, no report |
+| `wrong-charset` | All-zero charset digest | `admission refused: digest-mismatch`, no report |
+| `wrong-cart` | All-zero cartridge digest | `admission refused: digest-mismatch`, no report |
+| `corrupt-cart` | One byte flipped in a copy, original digest passed | `admission refused: digest-mismatch`, no report |
+
+The script never relies on the cart rejecting a wrong key: it compares the
+observed accumulator against `0x0C`. Control reports and logs stay under
+`.local/play/` and are never tracked.
+
 ## Phase 20 citation rule
 
 Every implemented CPU or VDC feature cites exactly one of:
