@@ -97,7 +97,10 @@ The VDC observer records `quad_nonoff_writes` (writes to `40h–7Fh` with a valu
 other than `F8h`), `object_writes_display_enabled` (writes below `80h` while
 display bit 5 is set) and `grid_writes_grid_enabled` (writes `C0h–E9h` while
 grid bit 3 is set). It records the sprite 0 X range on writes to `01h` and the
-`A4h`/`A5h` beam X/Y ranges on every read, each as an integer or `null`.
+`A4h`/`A5h` beam X/Y ranges on every read, each as an integer or `null`. The
+sprite range excludes the `F8h` reset/off-screen marker, so it describes active
+ship positions: a no-joystick control has `sprite0_x_min` equal to
+`sprite0_x_max`, while the play session moves the range.
 
 `select_game_glyph_cells` counts regular-character cells at Y=`70h` and X=`28h`
 through `78h`. `select_game_glyph_mismatches` reproduces the renderer's
@@ -111,7 +114,10 @@ select a packed-BCD score. The census performs a controlled named-address read
 before and after the run and reports `score_before`, `score_after` and
 `score_delta` as integers, decoding the bytes as little-endian packed BCD. The
 read yields only an integer; no RAM byte, register tuple or score byte is ever
-reported.
+reported. The play lane pins `--score-address 0x13 --score-bytes 1
+--score-space external`, the cart's single-byte packed-BCD score. The UFO!
+manual documents 1, 3 and 10 points for the three UFO types; the play run
+accepts only those deltas.
 
 A report contains only media sizes, SHA-256 values, PCs, opcodes, register
 addresses, counts and stop metadata. It never contains guest RAM, VDC register
@@ -159,6 +165,10 @@ tools/run-play.sh --binary build/dev/oddytwo_census --script bring-up
   same frame bound.
 - `--script key` runs only the scheduled key-entry invocation.
 - `--script admission` runs the negative controls below.
+- `--script play` runs the pinned 60-second session below.
+- `--script controls` runs the play controls below.
+- `--script derive` rebuilds and runs the local-only derivation probe when
+  `.local/play/derive-probe.c` is present.
 
 The key schedule presses SPACE as keyboard row 1, mask `0x10`, at tick 7984 and
 releases it at tick 20000. The release must stay past the BIOS key poll near
@@ -169,6 +179,65 @@ The BIOS jumps to the cart entry vector `0x408`, not to the page base `0x400`.
 PLAY-09 names `0x400` as the cart page; the entry vector at `0x408` holds the
 first cart instruction, which jumps to `0x500`. The runner asserts both
 checkpoints.
+
+### 60-second play
+
+`--script play` runs 3,600 frames (21,542,400 guest ticks) under an explicit
+`--work-limit 25000000`, so a work-limit stop is never accepted as play
+evidence. The pinned schedule has 218 records: SPACE row 1 mask `0x10` at tick
+7984 and release at 20000, LEFT on joystick port 0 from 30000 to 130000, then a
+FIRE pulse every 200,000 ticks from 140,000 with a 10,000-tick hold through
+21,340,000. The schedule is deterministic and is the local derivation's
+winning candidate.
+
+The run asserts `stop_reason` is `target-reached`, no trap, no unhandled VDC
+access, a cart entry with accumulator `0x0C`, integer `score_before` and
+`score_after`, a `score_delta` of 1, 3 or 10, `sprite0_x_max` greater than
+`sprite0_x_min`, `input_events_applied` equal to the schedule record count, and
+`quad_nonoff_writes` at least 1. It runs twice and requires byte-identical
+reports. The report is `.local/play/play.json`.
+
+The score address is derived once, locally: an untracked probe under
+`.local/play/` boots the same tuple through the public API, tries candidate
+schedules, snapshots the 64-byte internal and 128-byte external RAM before and
+after each run, and accepts the first candidate whose packed-BCD delta is 1, 3
+or 10 and whose sprite X range moves. The probe records only ticks, addresses,
+spaces and integer scores in `.local/play/score-derivation.txt`. The pinned
+address, byte count and space are literals in `tools/run-play.sh`; the play
+lane does not depend on the probe.
+
+### Play controls
+
+`--script controls` keeps the key entry and the full 60-second window and
+changes exactly one input class. Each control writes
+`.local/play/control-<name>.json` and asserts the cart entry with accumulator
+`0x0C`.
+
+| Control | Change | Intended failure | Observed |
+|---------|--------|------------------|----------|
+| `no-joystick` | Remove every `joy` record | Ship X range unchanged | `sprite0_x_min` = `sprite0_x_max` = `0x51`; score delta 3 from UFO-ship collisions |
+| `wrong-port` | Rewrite every `joy` record from port 0 to port 1 | Ship X range unchanged | same as no-joystick |
+| `no-fire` | Remove only the FIRE presses, keep the movement | No score | Ship X range moves (`0x49..0x51`); score delta 0 |
+
+The game awards its 1/3/10 points through a shared UFO collision handler; a
+stationary ship still collides with UFOs, so the no-joystick and wrong-port
+controls prove the absence of ship movement rather than a zero score. The
+no-fire control proves the score requires fire: with the same movement and no
+fire presses, the score stays 0. A control that moves the ship when it should
+not, scores when it should not, or loses the cart entry fails the script.
+
+### Play bounded limits
+
+- Quad collision is not enabled by the named cart: it writes `A2 = 0x8F`
+  every frame, which selects only sprite classes `0x0F`. Quads render but do
+  not participate in quad collision.
+- Noise, LUM and T1 are not required by the trace; they remain out of scope.
+- Beam phase follows the documented `X = dot/2`, `Y = line & 0xFF` formula
+  rather than a per-read MAME comparison.
+- Object and grid write gating is a bounded limit with zero counts: the
+  60-second play report records `object_writes_display_enabled = 0` and
+  `grid_writes_grid_enabled = 0`. The existing object gate already ignores
+  object writes while display bit 5 is set; no new gate is added.
 
 ### Admission controls
 

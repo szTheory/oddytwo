@@ -249,20 +249,28 @@ these records path-free.
 ## Owner-media census lane
 
 The stock-route census is a separate evidence lane, not part of the required
-CTest inventory. The commercial UFO!/Satellite Attack run needs owner media in
-ignored `.local/stock/`; until the owner supplies it, `tools/run-census.sh`
-writes `not run — owner media absent` under `.local/census/` and exits 0. CI
-stays green on a clean checkout because the runner is never registered with
-`add_test` and never appears in `_oddytwo_required_cases`.
+CTest inventory. The owner media is staged in ignored `.local/stock/` (BIOS,
+8244 charset and the UFO!/Satellite Attack cartridge with `SHA256SUMS`), and
+the 600-frame census has run. Two owner-media lanes consume that tuple: the
+census runner (`tools/run-census.sh`) and the play runner
+(`tools/run-play.sh`). Without owner media, both runners write
+`not run — owner media absent` under `.local/` and exit 0. CI stays green on a
+clean checkout because neither runner is registered with `add_test` or appears
+in `_oddytwo_required_cases`.
 
 `census_selftest` is the required synthetic control. It proves the bounded run,
 first-trap and unhandled-register reporting, byte-identical repeat runs, A/V
 draining, the work cap and the absence path using original emitted bytes only.
 
-The deferred commercial evidence is not a qualification claim. When the
-commercial census is finally run, its report is local evidence cited under the
-rule in [the census contract](census.md); it does not retroactively qualify the
-stock BIOS, rendering or commercial compatibility.
+The play lane proves the scripted 60-second session (3,600 frames under an
+explicit 25,000,000 work limit), the documented 1/3/10 score values at external
+RAM `0x13`, and the no-joystick, wrong-port and no-fire controls. Its evidence
+stays under `.local/play/` and is never tracked.
+
+The commercial evidence is local only and is not a qualification claim. Its
+reports are cited under the rule in [the census contract](census.md); they do
+not retroactively qualify the stock BIOS, rendering or commercial
+compatibility.
 
 ## Accuracy, host, and rights limits
 

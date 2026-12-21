@@ -181,7 +181,10 @@ static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
         case 1u:
             vdc->sprite_x[sprite] = value;
 #ifdef ODDYTWO_TESTING
-            if (sprite == 0u) {
+            /* 0xF8 is the reset/off-screen marker, not a ship position. The
+               census range covers active sprite-0 X values only, so a
+               no-joystick control can prove an unchanged range. */
+            if (sprite == 0u && value != 0xF8u) {
                 if (vdc->sprite_seen == 0u) {
                     vdc->sprite_seen = 1u;
                     vdc->sprite0_x_min = value;

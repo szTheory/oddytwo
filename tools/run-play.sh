@@ -13,10 +13,14 @@
 #   key        run only the scheduled key-entry invocation.
 #   admission  run the no-key, wrong-key and admission controls; every control
 #              must fail for its intended reason.
+#   play       run the pinned 60-second session, assert the documented score
+#              and ship movement, and prove a byte-identical repeat.
+#   controls   run the no-joystick, wrong-port and no-fire play controls.
+#   derive     rebuild and run the local-only derivation probe.
 set -eu
 
 usage() {
-    printf 'Usage: %s --binary <path> [--media <dir>] [--bios <path>] [--cart <path>] [--charset <path>] [--output-dir <dir>] [--script bring-up|key|admission] [--control <name>]\n' "$0" >&2
+    printf 'Usage: %s --binary <path> [--media <dir>] [--bios <path>] [--cart <path>] [--charset <path>] [--output-dir <dir>] [--script bring-up|key|admission|play|controls|derive] [--control <name>]\n' "$0" >&2
     exit 2
 }
 
@@ -344,10 +348,225 @@ run_controls() {
     printf 'admission: every control failed for its intended reason\n'
 }
 
+# ---- 60-second play lane ----------------------------------------------------
+
+# The pinned schedule is the local derivation's winning candidate. It enters
+# the cart with SPACE, moves the ship left once, then pulses FIRE every 200,000
+# ticks. The census runs 3,600 frames (21,542,400 ticks) under an explicit
+# 25,000,000 work limit so a work-limit stop is never mistaken for play
+# evidence. The score is the single packed-BCD byte at external RAM 0x13; the
+# derivation that located it is local-only and untracked.
+play_frames=3600
+play_work_limit=25000000
+play_press_tick=7984
+play_release_tick=20000
+play_move_start=30000
+play_move_end=130000
+play_fire_start=140000
+play_fire_period=200000
+play_fire_hold=10000
+play_fire_last=21340000
+play_score_address=0x13
+play_score_bytes=1
+play_score_space=external
+
+# write_play_schedule <path> <port> <include_joystick> <include_fire>
+# The same key record is present in every play and control schedule. Controls
+# change exactly one input class: no-joystick drops the joy records,
+# wrong-port rewrites their port, and no-fire drops only the FIRE presses.
+write_play_schedule() {
+    path=$1
+    port=$2
+    include_joystick=$3
+    include_fire=$4
+    {
+        printf '%s key 1 0x10\n' "$play_press_tick"
+        printf '%s key 1 0x00\n' "$play_release_tick"
+        if [ "$include_joystick" -eq 1 ]; then
+            printf '%s joy %s 0x08\n' "$play_move_start" "$port"
+            printf '%s joy %s 0x00\n' "$play_move_end" "$port"
+        fi
+        if [ "$include_fire" -eq 1 ]; then
+            tick=$play_fire_start
+            while [ "$tick" -le "$play_fire_last" ]; do
+                printf '%s joy %s 0x10\n' "$tick" "$port"
+                printf '%s joy %s 0x00\n' "$((tick + play_fire_hold))" "$port"
+                tick=$((tick + play_fire_period))
+            done
+        fi
+    } >"$path"
+}
+
+run_play_census() {
+    report=$1
+    schedule=$2
+    run_census "$report" --frames "$play_frames" \
+        --work-limit "$play_work_limit" --schedule "$schedule" \
+        --score-address "$play_score_address" \
+        --score-bytes "$play_score_bytes" \
+        --score-space "$play_score_space"
+}
+
+assert_play_common() {
+    report=$1
+    expect_fragment "$report" '"stop_reason": "target-reached"'
+    expect_null "$report" first_trap
+    expect_null "$report" unhandled_vdc_read
+    expect_null "$report" unhandled_vdc_write
+    json_int "$report" cart_entry_tick >/dev/null
+    [ "$(json_int "$report" cart_entry_accumulator)" -eq 12 ] ||
+        fail assert-cart-accumulator "cart_entry_accumulator is not 12 in $report"
+}
+
+assert_play_report() {
+    report=$1
+    records=$2
+    assert_play_common "$report"
+    json_int "$report" score_before >/dev/null
+    json_int "$report" score_after >/dev/null
+    delta=$(json_field "$report" score_delta)
+    case "$delta" in
+        1|3|10) ;;
+        *) fail assert-score-delta \
+            "score_delta is '$delta', not 1, 3 or 10 in $report" ;;
+    esac
+    minimum=$(json_int "$report" sprite0_x_min)
+    maximum=$(json_int "$report" sprite0_x_max)
+    [ "$maximum" -gt "$minimum" ] ||
+        fail assert-sprite-range \
+            "sprite0_x_max=$maximum does not exceed sprite0_x_min=$minimum in $report"
+    applied=$(json_int "$report" input_events_applied)
+    [ "$applied" -eq "$records" ] ||
+        fail assert-input-count \
+            "input_events_applied=$applied, expected $records in $report"
+    [ "$(json_int "$report" quad_nonoff_writes)" -ge 1 ] ||
+        fail assert-quad-writes "quad_nonoff_writes is zero in $report"
+}
+
+play_run() {
+    schedule=$output_dir/play.schedule
+    write_play_schedule "$schedule" 0 1 1
+    records=$(wc -l <"$schedule" | tr -d ' ')
+    report=$output_dir/play.json
+    run_play_census "$report" "$schedule"
+    assert_play_report "$report" "$records"
+    repeat=$output_dir/play-repeat.json
+    run_play_census "$repeat" "$schedule"
+    first_digest=$(sha256_of "$report")
+    repeat_digest=$(sha256_of "$repeat")
+    [ "$first_digest" = "$repeat_digest" ] ||
+        fail assert-repeat \
+            "play reports differ: $first_digest vs $repeat_digest"
+    printf 'play: 3600 frames, score %s -> %s (delta %s), ship X %s..%s, %s records, repeat identical\n' \
+        "$(json_int "$report" score_before)" \
+        "$(json_int "$report" score_after)" \
+        "$(json_field "$report" score_delta)" \
+        "$(json_int "$report" sprite0_x_min)" \
+        "$(json_int "$report" sprite0_x_max)" "$records"
+}
+
+control_play_no_joystick() {
+    schedule=$output_dir/control-no-joystick.schedule
+    write_play_schedule "$schedule" 0 0 0
+    report=$output_dir/control-no-joystick.json
+    run_play_census "$report" "$schedule"
+    assert_play_common "$report"
+    minimum=$(json_int "$report" sprite0_x_min)
+    maximum=$(json_int "$report" sprite0_x_max)
+    [ "$minimum" -eq "$maximum" ] ||
+        fail no-joystick-moved \
+            "no-joystick moved the ship: X $minimum..$maximum in $report"
+    printf 'control no-joystick: ship X %s..%s (no movement); score delta %s from UFO-ship collisions (intended)\n' \
+        "$minimum" "$maximum" "$(json_field "$report" score_delta)"
+}
+
+control_play_wrong_port() {
+    schedule=$output_dir/control-wrong-port.schedule
+    write_play_schedule "$schedule" 1 1 1
+    report=$output_dir/control-wrong-port.json
+    run_play_census "$report" "$schedule"
+    assert_play_common "$report"
+    minimum=$(json_int "$report" sprite0_x_min)
+    maximum=$(json_int "$report" sprite0_x_max)
+    [ "$minimum" -eq "$maximum" ] ||
+        fail wrong-port-moved \
+            "wrong-port moved the ship: X $minimum..$maximum in $report"
+    printf 'control wrong-port: ship X %s..%s (no movement); score delta %s from UFO-ship collisions (intended)\n' \
+        "$minimum" "$maximum" "$(json_field "$report" score_delta)"
+}
+
+control_play_no_fire() {
+    schedule=$output_dir/control-no-fire.schedule
+    write_play_schedule "$schedule" 0 1 0
+    report=$output_dir/control-no-fire.json
+    run_play_census "$report" "$schedule"
+    assert_play_common "$report"
+    minimum=$(json_int "$report" sprite0_x_min)
+    maximum=$(json_int "$report" sprite0_x_max)
+    [ "$maximum" -gt "$minimum" ] ||
+        fail no-fire-stationary \
+            "no-fire did not move the ship: X $minimum..$maximum in $report"
+    delta=$(json_field "$report" score_delta)
+    [ "$delta" = "0" ] ||
+        fail no-fire-scored "no-fire scored: score_delta=$delta in $report"
+    printf 'control no-fire: ship X %s..%s (moved); score delta 0 (intended)\n' \
+        "$minimum" "$maximum"
+}
+
+run_play_controls() {
+    control_play_no_joystick
+    control_play_wrong_port
+    control_play_no_fire
+    printf 'play controls: no-joystick and wrong-port did not move the ship; no-fire did not score; every control kept the cart entry\n'
+}
+
+# The derivation is a local-only step: the probe under .local/play/ links the
+# existing library sources and records only addresses, ticks and integer
+# scores. It is never tracked and the play lane does not depend on it.
+derive_run() {
+    source=$output_dir/derive-probe.c
+    [ -f "$source" ] ||
+        fail derive-probe-absent \
+            "the local derivation probe $source is absent; the derivation is a local-only step"
+    compiler=${CC:-cc}
+    "$compiler" -std=c17 -O2 -DODDYTWO_TESTING -I"$root/include" -I"$root/src" \
+        "$source" "$root/src/machine.c" "$root/src/cpu8048.c" \
+        "$root/src/vdc8244.c" "$root/src/sha256.c" \
+        -o "$output_dir/derive-probe" ||
+        fail derive-build "could not build $source"
+    schedule=$output_dir/play.schedule
+    write_play_schedule "$schedule" 0 1 1
+    derivation=$output_dir/score-derivation.txt
+    stage=$(mktemp "${TMPDIR:-/tmp}/oddytwo-derive.XXXXXX")
+    if ! "$output_dir/derive-probe" --bios "$bios" --cart "$cart" \
+        --charset "$charset" --bios-digest "$bios_digest" \
+        --cart-digest "$cart_digest" --charset-digest "$charset_digest" \
+        --score-space "$play_score_space" \
+        --score-address "$play_score_address" \
+        --score-bytes "$play_score_bytes" \
+        --watch "external:$play_score_address" \
+        --candidate E:"$schedule" >"$stage"; then
+        rm -f -- "$stage"
+        fail derive-rejected \
+            "no candidate produced a documented score and ship movement"
+    fi
+    {
+        printf 'local-only derivation probe (untracked; links the existing library sources)\n'
+        printf 'score space=%s address=%s bytes=%s\n' \
+            "$play_score_space" "$play_score_address" "$play_score_bytes"
+        grep -E '^(run|watch|score) ' "$stage"
+    } >"$derivation"
+    rm -f -- "$stage"
+    printf 'derive: %s\n' "$derivation"
+}
+
 case "$script" in
     bring-up) bring_up_run; key_entry_run ;;
     key) key_entry_run ;;
     admission) run_controls ;;
+    play) play_run ;;
+    controls) run_play_controls ;;
+    derive) derive_run ;;
     *) usage ;;
 esac
 
