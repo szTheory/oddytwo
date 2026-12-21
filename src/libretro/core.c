@@ -4,6 +4,7 @@
 #include "oddytwo/machine.h"
 #include "sha256.h"
 
+#include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -388,6 +389,15 @@ static void stop_session(const char *reason)
     environment(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 }
 
+static void publish_indexed_frame(void)
+{
+    for (size_t pixel = 0; pixel < sizeof(indexed_pixels); ++pixel) {
+        rgb_pixels[pixel] = palette[indexed_pixels[pixel] & 15u];
+    }
+    video_refresh(rgb_pixels, ODDYTWO_VIDEO_WIDTH, ODDYTWO_VIDEO_HEIGHT,
+                  ODDYTWO_VIDEO_WIDTH * sizeof(*rgb_pixels));
+}
+
 void retro_run(void)
 {
     if (session.machine == NULL) return;
@@ -407,29 +417,104 @@ void retro_run(void)
         .state = {.joystick_ports = {read_controller(), 0}}
     };
     const uint64_t target = session.tick + work;
-    oddytwo_run_result result;
-    oddytwo_video_frame_info frame;
-    size_t frame_bytes = sizeof(indexed_pixels);
-    size_t samples = 0;
-    if (oddytwo_machine_enqueue_input(session.machine, &event, 1) != ODDYTWO_STATUS_OK ||
-        oddytwo_machine_run_until(session.machine, target, work, &result) != ODDYTWO_STATUS_OK ||
-        result.stop_reason != ODDYTWO_STOP_TARGET_REACHED || result.guest_ticks != work ||
-        oddytwo_machine_copy_video(session.machine, indexed_pixels, &frame_bytes, &frame) != ODDYTWO_STATUS_OK ||
-        frame_bytes != sizeof(indexed_pixels) || frame.completion_guest_tick != target ||
-        oddytwo_machine_read_audio(session.machine, mono, ODDYTWO_AUDIO_QUEUE_CAPACITY, &samples) != ODDYTWO_STATUS_OK ||
-        samples != target / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS -
-                   session.tick / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS) {
-        stop_session("guest did not produce a complete frame and audio batch");
+    if (oddytwo_machine_enqueue_input(session.machine, &event, 1) !=
+        ODDYTWO_STATUS_OK) {
+        stop_session("could not queue the frame input snapshot");
         return;
+    }
+
+    const size_t expected_samples =
+        target / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS -
+        session.tick / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+    uint64_t advanced = 0;
+    uint64_t frame_tick = 0;
+    size_t samples = 0;
+    unsigned frames = 0;
+    for (unsigned round = 0; round < 8; ++round) {
+        oddytwo_run_result result;
+        if (oddytwo_machine_run_until(session.machine, target,
+                                      work - advanced, &result) !=
+            ODDYTWO_STATUS_OK) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (result.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE) {
+            char message[96];
+            snprintf(message, sizeof(message),
+                     "unsupported opcode %02X at PC %03X; stopping",
+                     (unsigned)result.trap_opcode, (unsigned)result.trap_pc);
+            stop_session(message);
+            return;
+        }
+        if (result.stop_reason == ODDYTWO_STOP_WORK_LIMIT) {
+            char message[96];
+            snprintf(message, sizeof(message),
+                     "guest work limit reached at tick %" PRIu64 "; stopping",
+                     target);
+            stop_session(message);
+            return;
+        }
+        if (result.stop_reason != ODDYTWO_STOP_TARGET_REACHED &&
+            result.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+
+        /* Drain whatever completed. A pressure round may have no frame yet. */
+        int delivered = 0;
+        oddytwo_video_frame_info frame;
+        size_t frame_bytes = sizeof(indexed_pixels);
+        const oddytwo_status video_status = oddytwo_machine_copy_video(
+            session.machine, indexed_pixels, &frame_bytes, &frame);
+        if (video_status == ODDYTWO_STATUS_OK &&
+            frame_bytes == sizeof(indexed_pixels)) {
+            frame_tick = frame.completion_guest_tick;
+            publish_indexed_frame();
+            ++frames;
+            delivered = 1;
+        } else if (video_status != ODDYTWO_STATUS_NO_DATA) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        size_t due = 0;
+        if (oddytwo_machine_read_audio(session.machine, mono,
+                                       ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                       &due) != ODDYTWO_STATUS_OK) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (due != 0) {
+            deliver_audio(due);
+            samples += due;
+            delivered = 1;
+        }
+
+        if (result.stop_reason == ODDYTWO_STOP_TARGET_REACHED) {
+            if (result.guest_ticks != work - advanced || frames != 1 ||
+                frame_tick != target || samples != expected_samples) {
+                stop_session("guest did not produce a complete frame and audio batch");
+                return;
+            }
+            break;
+        }
+
+        /* Output pressure is a progress stop: drain and resume the same target. */
+        advanced += result.guest_ticks;
+        if (delivered == 0 && result.guest_ticks == 0) {
+            stop_session("guest output pressure made no progress; stopping");
+            return;
+        }
+        if (advanced >= work) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (round == 7) {
+            stop_session("guest output pressure did not clear; stopping");
+            return;
+        }
     }
     session.tick = target;
     session.frame_remainder = dots % dots_per_tick;
-    for (size_t pixel = 0; pixel < sizeof(indexed_pixels); ++pixel) {
-        rgb_pixels[pixel] = palette[indexed_pixels[pixel] & 15u];
-    }
-    video_refresh(rgb_pixels, ODDYTWO_VIDEO_WIDTH, ODDYTWO_VIDEO_HEIGHT,
-                  ODDYTWO_VIDEO_WIDTH * sizeof(*rgb_pixels));
-    deliver_audio(samples);
 }
 
 size_t retro_serialize_size(void) { return 0; }

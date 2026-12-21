@@ -510,6 +510,62 @@ static int exercise_routing(api *functions, const uint8_t *docking,
     return 1;
 }
 
+static int exercise_trap_stop(api *functions, const char *fixture_dir,
+                              const uint8_t *trap)
+{
+    REQUIRE(set_system_directory(fixture_dir));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    struct retro_game_info game = {
+        .path = "trap-cartridge.bin", .data = trap, .size = 2048
+    };
+    REQUIRE(functions->load_game(&game));
+    install_run_callbacks(functions);
+    reset_observation();
+    const unsigned shutdown_before = host.shutdown_calls;
+    host.last_log[0] = '\0';
+    functions->run();
+    REQUIRE(host.shutdown_calls == shutdown_before + 1);
+    REQUIRE(host.video_calls == 0);
+    REQUIRE(strstr(host.last_log, "unsupported opcode") != NULL);
+    functions->run();
+    REQUIRE(host.video_calls == 0);
+    return 1;
+}
+
+static int exercise_stock_reset(api *functions, const char *fixture_dir,
+                                const uint8_t *cartridge)
+{
+    REQUIRE(set_system_directory(fixture_dir));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+    };
+    REQUIRE(functions->load_game(&game));
+    install_run_callbacks(functions);
+    reset_observation();
+    const unsigned shutdown_before = host.shutdown_calls;
+    functions->run();
+    REQUIRE(host.video_calls == 1 && host.shutdown_calls == shutdown_before);
+    uint32_t baseline[width * height];
+    memcpy(baseline, host.pixels, sizeof(baseline));
+
+    const unsigned system_before = host.system_directory_calls;
+    host.last_log[0] = '\0';
+    functions->reset();
+    reset_observation();
+    functions->run();
+    REQUIRE(host.video_calls == 1 && host.shutdown_calls == shutdown_before);
+    REQUIRE(memcmp(baseline, host.pixels, sizeof(baseline)) == 0);
+    REQUIRE(host.system_directory_calls == system_before);
+    REQUIRE(host.last_log[0] == '\0');
+    functions->unload_game();
+    return 1;
+}
+
 static int run_test(const char *module_path, const char *fixture_dir,
                     const char *docking_path)
 {
@@ -519,6 +575,7 @@ static int run_test(const char *module_path, const char *fixture_dir,
     uint8_t bios[1024];
     uint8_t charset[512];
     uint8_t cartridge[2048];
+    uint8_t trap[2048];
     uint8_t docking[2048];
     char path[PATH_MAX];
     REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "o2rom.bin"));
@@ -527,6 +584,8 @@ static int run_test(const char *module_path, const char *fixture_dir,
     REQUIRE(read_exact(path, charset, sizeof(charset)));
     REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "stock-cartridge.bin"));
     REQUIRE(read_exact(path, cartridge, sizeof(cartridge)));
+    REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "trap-cartridge.bin"));
+    REQUIRE(read_exact(path, trap, sizeof(trap)));
     REQUIRE(read_exact(docking_path, docking, sizeof(docking)));
 
     void *module = dlopen(module_path, RTLD_NOW | RTLD_LOCAL);
@@ -548,6 +607,8 @@ static int run_test(const char *module_path, const char *fixture_dir,
     REQUIRE(exercise_null_environment(&functions, cartridge));
     REQUIRE(exercise_declined_pixel_format(&functions, fixture_dir, cartridge));
     REQUIRE(exercise_routing(&functions, docking, cartridge));
+    REQUIRE(exercise_trap_stop(&functions, fixture_dir, trap));
+    REQUIRE(exercise_stock_reset(&functions, fixture_dir, cartridge));
 
     functions.deinit();
     REQUIRE(dlclose(module) == 0);
