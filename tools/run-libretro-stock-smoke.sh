@@ -64,6 +64,12 @@ if [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
     exit 0
 fi
 
+# Clear derived evidence from any prior run so a failed container run cannot
+# fold stale observations or a stale core digest into this run's summary.
+rm -f -- "$output_dir/observations.json" "$output_dir/core.sha256" \
+    "$output_dir/metrics.env" "$output_dir/active.mkv" "$output_dir/neutral.mkv" \
+    "$output_dir/active.log" "$output_dir/neutral.log"
+
 # Resolve every media file to an absolute path. The container mounts each file
 # at its fixed in-container name, and docker requires an absolute bind source.
 # The SHA256SUMS lookup below is keyed by basename, so it is only trusted for a
