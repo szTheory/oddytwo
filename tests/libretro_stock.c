@@ -227,6 +227,65 @@ static void reset_observation(void)
     host.callback_bad = 0;
 }
 
+typedef struct region {
+    unsigned x;
+    unsigned y;
+    unsigned width;
+    unsigned height;
+} region;
+
+enum { region_max_pixels = 20 * 8 };
+
+typedef struct region_snapshot {
+    uint32_t pixels[region_max_pixels];
+} region_snapshot;
+
+/* Sprite 0 carries keyboard row 1, sprite 1 joystick port 0 and sprite 2
+   joystick port 1. Each sprite sits at a fixed Y with the same X, so a small
+   window around it shows one input class and nothing else. */
+static const region keyboard_region = {24, 38, 20, 8};
+static const region port0_region = {24, 78, 20, 8};
+static const region port1_region = {24, 118, 20, 8};
+
+static int capture_region(const region *window, region_snapshot *snapshot)
+{
+    REQUIRE(window->width * window->height <= region_max_pixels);
+    REQUIRE(window->x + window->width <= width);
+    REQUIRE(window->y + window->height <= height);
+    for (unsigned row = 0; row < window->height; ++row) {
+        memcpy(snapshot->pixels + row * window->width,
+               host.pixels + (window->y + row) * width + window->x,
+               window->width * sizeof(uint32_t));
+    }
+    return 1;
+}
+
+static int region_unchanged(const region *window,
+                            const region_snapshot *snapshot)
+{
+    REQUIRE(window->width * window->height <= region_max_pixels);
+    for (unsigned row = 0; row < window->height; ++row) {
+        if (memcmp(snapshot->pixels + row * window->width,
+                   host.pixels + (window->y + row) * width + window->x,
+                   window->width * sizeof(uint32_t)) != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int run_stock_frame(api *functions, unsigned expected_calls)
+{
+    host.expected_input_calls = expected_calls;
+    reset_observation();
+    functions->run();
+    REQUIRE(host.video_calls == 1);
+    REQUIRE(host.poll_calls == 1);
+    REQUIRE(host.input_calls == expected_calls);
+    REQUIRE(host.input_bad == 0 && host.callback_bad == 0);
+    return 1;
+}
+
 static int read_exact(const char *path, uint8_t *data, size_t size)
 {
     FILE *file = fopen(path, "rb");
@@ -406,6 +465,86 @@ static int exercise_first_frame(api *functions, const char *fixture_dir,
     REQUIRE(host.input_bad == 0 && host.callback_bad == 0);
     REQUIRE(host.audio_frames == 780);
     REQUIRE(host.shutdown_calls == 0);
+    functions->unload_game();
+    return 1;
+}
+
+static int exercise_input_classes(api *functions, const char *fixture_dir,
+                                  const uint8_t *cartridge)
+{
+    REQUIRE(set_system_directory(fixture_dir));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    memset(host.keyboard_rows, 0, sizeof(host.keyboard_rows));
+    host.buttons[0] = 0;
+    host.buttons[1] = 0;
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin",
+        .data = cartridge,
+        .size = 2048
+    };
+    REQUIRE(functions->load_game(&game));
+    install_run_callbacks(functions);
+    const unsigned shutdown_before = host.shutdown_calls;
+
+    /* No set_controller call: both ports default connected. */
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(host.keyboard_calls == 46);
+    REQUIRE(host.port0_calls == 5);
+    REQUIRE(host.port1_calls == 5);
+    region_snapshot keyboard_baseline;
+    region_snapshot port0_baseline;
+    region_snapshot port1_baseline;
+    REQUIRE(capture_region(&keyboard_region, &keyboard_baseline));
+    REQUIRE(capture_region(&port0_region, &port0_baseline));
+    REQUIRE(capture_region(&port1_region, &port1_baseline));
+
+    /* Space is row 1 mask 0x10; only the row-1 region may change. */
+    host.keyboard_rows[1] = 0x10;
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(!region_unchanged(&keyboard_region, &keyboard_baseline));
+    REQUIRE(region_unchanged(&port0_region, &port0_baseline));
+    REQUIRE(region_unchanged(&port1_region, &port1_baseline));
+    host.keyboard_rows[1] = 0;
+
+    /* Right on port 0 changes only the port-0 region. */
+    host.buttons[0] = (uint16_t)(1u << 1);
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(!region_unchanged(&port0_region, &port0_baseline));
+    REQUIRE(region_unchanged(&keyboard_region, &keyboard_baseline));
+    REQUIRE(region_unchanged(&port1_region, &port1_baseline));
+    host.buttons[0] = 0;
+
+    /* Up on port 1 changes only the port-1 region. */
+    host.buttons[1] = (uint16_t)(1u << 0);
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(!region_unchanged(&port1_region, &port1_baseline));
+    REQUIRE(region_unchanged(&keyboard_region, &keyboard_baseline));
+    REQUIRE(region_unchanged(&port0_region, &port0_baseline));
+    host.buttons[1] = 0;
+
+    /* A disconnected port is no longer queried and stops reaching the guest. */
+    functions->set_controller(1, RETRO_DEVICE_NONE);
+    REQUIRE(run_stock_frame(functions, 51));
+    REQUIRE(host.port1_calls == 0);
+    REQUIRE(region_unchanged(&port1_region, &port1_baseline));
+    host.buttons[1] = (uint16_t)(1u << 0);
+    REQUIRE(run_stock_frame(functions, 51));
+    REQUIRE(host.port1_calls == 0);
+    REQUIRE(region_unchanged(&port1_region, &port1_baseline));
+    host.buttons[1] = 0;
+
+    /* Reconnecting restores both port queries and the port-1 region. */
+    functions->set_controller(1, RETRO_DEVICE_JOYPAD);
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(host.port0_calls == 5 && host.port1_calls == 5);
+    host.buttons[1] = (uint16_t)(1u << 0);
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(!region_unchanged(&port1_region, &port1_baseline));
+    host.buttons[1] = 0;
+
+    REQUIRE(host.shutdown_calls == shutdown_before);
     functions->unload_game();
     return 1;
 }
@@ -665,6 +804,7 @@ static int run_test(const char *module_path, const char *fixture_dir,
     REQUIRE(system.library_name != NULL && strcmp(system.library_name, "OddyTwo") == 0);
 
     REQUIRE(exercise_first_frame(&functions, fixture_dir, cartridge));
+    REQUIRE(exercise_input_classes(&functions, fixture_dir, cartridge));
     reset_observation();
     REQUIRE(exercise_refusals(&functions, bios, charset, cartridge));
     REQUIRE(exercise_null_environment(&functions, cartridge));
