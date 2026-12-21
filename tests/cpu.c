@@ -482,6 +482,46 @@ static int cpu_arithmetic_flag_vectors(const char *case_name)
     return 1;
 }
 
+static int case_cpu_da_a_vectors(void)
+{
+    static const struct da_a_vector {
+        uint8_t input;
+        int carry_in;
+        int auxiliary_in;
+        uint8_t expected;
+        int carry_out;
+    } vectors[] = {
+        {0x9Bu, 0, 0, 0x01u, 1},
+        {0x0Fu, 0, 0, 0x15u, 0},
+        {0x0Fu, 0, 1, 0x15u, 0},
+        {0x99u, 1, 0, 0xF9u, 1},
+        {0xFAu, 0, 0, 0x60u, 1},
+        {0x00u, 0, 0, 0x00u, 0}
+    };
+
+    for (size_t index = 0u; index < sizeof(vectors) / sizeof(vectors[0]); ++index) {
+        cpu_test_context context;
+        oddytwo_cpu cpu;
+        prepare_cpu(&context, &cpu);
+        cpu.accumulator = vectors[index].input;
+        if (vectors[index].carry_in) cpu.psw |= 0x80u;
+        if (vectors[index].auxiliary_in) cpu.psw |= 0x40u;
+        if (!dispatch_literal("cpu_da_a_vectors", &context, &cpu, 0x0400u,
+                              0x57u, 0u, 1u)) return 1;
+        if (cpu.accumulator != vectors[index].expected ||
+            ((cpu.psw & 0x80u) != 0u) != (vectors[index].carry_out != 0) ||
+            ((cpu.psw & 0x40u) != 0u) != (vectors[index].auxiliary_in != 0)) {
+            (void)snprintf(failure_detail, sizeof(failure_detail),
+                           "DA A %02Xh AC=%d C=%d must yield A=%02Xh C=%d with AC preserved",
+                           (unsigned)vectors[index].input, vectors[index].auxiliary_in,
+                           vectors[index].carry_in, (unsigned)vectors[index].expected,
+                           vectors[index].carry_out);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static int case_cpu_arithmetic_ram(void)
 {
     const char *case_name = "cpu_arithmetic_ram";
@@ -1106,6 +1146,7 @@ static int case_cpu_opcode_coverage(void)
         {0x68u,0x6Fu,1u,1u}, {0x60u,0x61u,1u,1u}, {0x78u,0x7Fu,1u,1u}, {0x70u,0x71u,1u,1u},
         {0x48u,0x4Fu,1u,1u}, {0x40u,0x41u,1u,1u}, {0x58u,0x5Fu,1u,1u}, {0x50u,0x51u,1u,1u}, {0xD8u,0xDFu,1u,1u}, {0xD0u,0xD1u,1u,1u},
         {0x27u,0x27u,1u,1u}, {0x37u,0x37u,1u,1u}, {0x97u,0x97u,1u,1u}, {0xA7u,0xA7u,1u,1u}, {0x47u,0x47u,1u,1u}, {0x67u,0x67u,1u,1u}, {0x77u,0x77u,1u,1u}, {0xE7u,0xE7u,1u,1u}, {0xF7u,0xF7u,1u,1u},
+        {0x57u,0x57u,1u,1u},
         {0xC5u,0xC5u,1u,1u}, {0xD5u,0xD5u,1u,1u}, {0xE5u,0xE5u,1u,1u}, {0xF5u,0xF5u,1u,1u}, {0xC7u,0xC7u,1u,1u}, {0xD7u,0xD7u,1u,1u}, {0x85u,0x85u,1u,1u}, {0x95u,0x95u,1u,1u}, {0xA5u,0xA5u,1u,1u}, {0xB5u,0xB5u,1u,1u},
         {0x04u,0xE4u,0x20u,2u}, {0x14u,0xF4u,0x20u,2u},
         {0x83u,0x83u,1u,2u}, {0x93u,0x93u,1u,2u}, {0xB3u,0xB3u,1u,2u}, {0xA3u,0xA3u,1u,2u}, {0xE3u,0xE3u,1u,2u},
@@ -1821,6 +1862,7 @@ static const struct cpu_case {
     {"cpu_memory_ports", case_cpu_memory_ports},
     {"cpu_movx_external_data", case_cpu_movx_external_data},
     {"cpu_page_bank", case_cpu_page_bank},
+    {"cpu_da_a_vectors", case_cpu_da_a_vectors},
     {"cpu_opcode_coverage", case_cpu_opcode_coverage},
     {"cpu_unsupported_repeat", case_cpu_unsupported_repeat},
     {"interrupt_entry_return", case_interrupt_entry_return},

@@ -21,6 +21,7 @@ set(_oddytwo_expected_cpu_cases
   cpu_memory_ports
   cpu_movx_external_data
   cpu_page_bank
+  cpu_da_a_vectors
   cpu_opcode_coverage
   cpu_unsupported_repeat
   interrupt_entry_return
