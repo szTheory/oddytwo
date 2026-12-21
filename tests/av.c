@@ -2700,6 +2700,52 @@ static int case_guest_fire_tune(const char *control)
 }
 #endif
 
+/* A0 readback through the machine and the total 00-FF VDC write map. */
+static int case_vdc_register_map(void)
+{
+    const char *case_name = "vdc_register_map";
+    int valid = 1;
+
+    /* The guest writes A0=28h under the VDC-only selector and reads it back
+       into internal RAM 20h, mirroring the BIOS read-modify-write path. */
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA0u, 0x28u);
+    read_vdc_to_ram(&program, 0xA0u, 0x20u);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    valid &= run_guest_until(case_name, &program, 128u, ram);
+    valid &= expect(case_name, ram[0x20u] == 0x28u,
+                    "A0 must read back the latched control byte through the machine");
+
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+
+    oddytwo_vdc_write_register(&vdc, 0xB0u, 0x28u);
+    valid &= expect(case_name,
+                    vdc.display_control == 0x28u &&
+                        oddytwo_vdc_read_register(&vdc, 0xA0u) == 0x28u,
+                    "a B0h write must mirror to the A0h control latch");
+
+    oddytwo_vdc_write_register(&vdc, 0xA0u, 0x20u);
+    for (unsigned address = 0xF0u; address <= 0xFFu; ++address) {
+        oddytwo_vdc_write_register(&vdc, (uint8_t)address, 0xFFu);
+    }
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA0u) == 0x20u,
+                    "F0h-FFh writes must leave the control latch unchanged");
+
+    oddytwo_vdc_write_register(&vdc, 0xA1u, 0xFFu);
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA1u) == 0x02u,
+                    "an A1h write must not change the A1h status read");
+
+    oddytwo_vdc_write_register(&vdc, 0xC0u, 0xAAu);
+    oddytwo_vdc_write_register(&vdc, 0xC9u, 0xFFu);
+    valid &= expect(case_name, vdc.grid_horizontal[0] == 0xAAu,
+                    "an unused C9h write must not change grid state");
+
+    return valid ? 0 : 1;
+}
+
 /* Literal VDC-level checks for the stock NTSC 8244 profile. The profile must
    assert the latched VBlank request and render sprites LSB-first while
    regular characters stay MSB-first. Profiles 1 and 2 must not change. */
@@ -2779,7 +2825,7 @@ int main(int argc, char **argv)
     static const char *const cases[] = {
         "guest_av_tracer", "guest_raster_grid", "guest_raster_status",
         "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq",
-        "guest_fire_tune", "stock_profile_status"
+        "guest_fire_tune", "stock_profile_status", "vdc_register_map"
     };
     if (argc == 2 && strcmp(argv[1], "--list-cases") == 0) {
         for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
@@ -2822,6 +2868,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
     if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune(NULL);
     if (strcmp(argv[1], cases[7]) == 0) return case_stock_profile_status();
+    if (strcmp(argv[1], cases[8]) == 0) return case_vdc_register_map();
     fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
     return 2;
 }

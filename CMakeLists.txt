@@ -391,7 +391,8 @@ if(BUILD_TESTING)
       guest_audio_pattern
       guest_sound_service_irq
       guest_fire_tune
-      stock_profile_status)
+      stock_profile_status
+      vdc_register_map)
     add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
   endforeach()

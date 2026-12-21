@@ -117,6 +117,11 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
         vdc->position_frozen = 0u;
         return result;
     }
+    if (address == VDC_CONTROL) {
+        /* The BIOS gfxoff/gfxon/copier sequence reads A0 back to preserve the
+           display state (disasm:o2romsrc:0x011E/0x0129). */
+        return vdc->display_control;
+    }
 #ifdef ODDYTWO_TESTING
     if (vdc->unhandled_read_seen == 0u) {
         vdc->unhandled_read_seen = 1u;
@@ -128,6 +133,15 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
 
 static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
 {
+    /* MAME i8244 fix_register_mirrors at the pinned commit: quad Y/X
+       registers mirror within each 16-byte block, and A0-AF is mirrored at
+       B0-BF. */
+    if ((address & 0xC2u) == 0x40u) {
+        address = (uint8_t)(address & (uint8_t)~0x0Cu);
+    }
+    if ((address & 0xE0u) == 0xA0u) {
+        address = (uint8_t)(address & (uint8_t)~0x10u);
+    }
     if (address < 0x10u) {
         size_t sprite = address / 4u;
         switch (address & 0x03u) {
@@ -201,6 +215,19 @@ static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
         vdc->sound_control = value;
         return 1;
     }
+    /* The remaining 00-FF offsets are classified so no write byte is
+       unhandled: 40-7F are quad registers (accepted here, stored in Task 3),
+       the read-only or unused registers are ignored, and F0-FF is unmapped. */
+    if (address >= 0x40u && address <= 0x7Fu) return 1;
+    if (address == 0xA1u || address == 0xA4u || address == 0xA5u ||
+        address == 0xA6u ||
+        (address >= 0xABu && address <= 0xAFu) ||
+        (address >= 0xC9u && address <= 0xCFu) ||
+        (address >= 0xD9u && address <= 0xDFu) ||
+        (address >= 0xEAu && address <= 0xEFu)) {
+        return 1;
+    }
+    if (address >= 0xF0u) return 1;
     return 0;
 }
 

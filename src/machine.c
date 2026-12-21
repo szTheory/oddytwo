@@ -77,8 +77,9 @@ static uint8_t machine_read_external_data(void *context, uint8_t address)
     uint8_t p1 = machine->cpu.p1_latch;
     int copy_enabled = (p1 & ODDYTWO_P1_COPY_ENABLE) != 0u;
     int admitted_vdc_read = address == ODDYTWO_VDC_SPRITE_SHAPE ||
-                            address == 0xA1u || address == 0xA2u ||
-                            address == 0xA4u || address == 0xA5u;
+                            address == 0xA0u || address == 0xA1u ||
+                            address == 0xA2u || address == 0xA4u ||
+                            address == 0xA5u;
     if ((p1 & ODDYTWO_P1_VDC_SELECT) == 0u && !copy_enabled) {
         if (admitted_vdc_read != 0) {
             value &= oddytwo_vdc_read_register(&machine->vdc, address);

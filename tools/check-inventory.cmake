@@ -61,6 +61,7 @@ set(_oddytwo_expected_av_cases
   guest_sound_service_irq
   guest_fire_tune
   stock_profile_status
+  vdc_register_map
 )
 set(_oddytwo_expected_fixture_cases
   fixture_rebuild_digest

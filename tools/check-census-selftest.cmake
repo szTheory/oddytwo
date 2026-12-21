@@ -65,13 +65,15 @@ function(reject_fragment label file fragment)
   endif()
 endfunction()
 
-# 1. The synthetic guest writes and reads VDC 40h, then traps at 0400h.
+# 1. The synthetic guest writes and reads VDC 40h, then traps at 0400h. The
+#    40h write is now a mapped quad register, so the write observer is null;
+#    the 40h read remains the positive unhandled-read control.
 set(report_a "${WORK_DIR}/report-a.json")
 run_report(synthetic "${report_a}")
 expect_fragment(synthetic "${report_a}" "\"status\": \"run\"")
 expect_fragment(synthetic "${report_a}" "\"stop_reason\": \"unsupported-opcode\"")
 expect_fragment(synthetic "${report_a}" "\"first_trap\": {\"pc\": 1024, \"opcode\": 6}")
-expect_fragment(synthetic "${report_a}" "\"unhandled_vdc_write\": 64")
+expect_fragment(synthetic "${report_a}" "\"unhandled_vdc_write\": null")
 
 # 2. Two runs over the same media and limits are byte-identical.
 set(report_b "${WORK_DIR}/report-b.json")

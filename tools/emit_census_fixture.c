@@ -4,8 +4,10 @@
 #include <string.h>
 
 /* Original census fixture bytes. The firmware selects the VDC-only span,
-   writes one unhandled register (40h), reads it back, and jumps to the
-   cartridge, whose first byte is the project's unsupported-opcode trap. */
+   writes one mapped quad register (40h), reads it back, and jumps to the
+   cartridge, whose first byte is the project's unsupported-opcode trap. The
+   40h write is handled by the total VDC write map; the 40h read remains the
+   positive unhandled-read control. */
 
 #define FIRMWARE_EXTENT 1024u
 #define CARTRIDGE_EXTENT 2048u

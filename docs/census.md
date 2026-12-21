@@ -14,9 +14,10 @@ never reported as passed or cited as evidence.
 ## What the census proves, and what it does not
 
 It proves the harness contract: a bounded run of an admitted stock tuple, the
-first unsupported-opcode PC and opcode, the first unhandled VDC read and write
-addresses, byte-identical repeat runs, and an honest not-run report without
-owner media.
+first unsupported-opcode PC and opcode, the first unhandled VDC read address,
+byte-identical repeat runs, and an honest not-run report without owner media.
+The stock VDC write map is total across `00h–FFh`, so a handled write is never
+reported; the unhandled-read observer is the remaining positive control.
 
 It does not prove stock BIOS boot, rendering fidelity, commercial
 compatibility, or the commercial census result. Those depend on owner media
@@ -67,7 +68,9 @@ tracked files, CI logs or release archives.
 `census_selftest` is the required synthetic control. It runs with original
 emitted bytes, proves the trap and unhandled-register reporting, proves
 byte-identical repeat runs, proves the work cap and A/V drain, and proves the
-absence path. It is the only census case in the required CTest inventory.
+absence path. Its synthetic `40h` write is a mapped quad register, so the
+unhandled-write field is null while the `40h` read exercises the read
+observer. It is the only census case in the required CTest inventory.
 
 The owner-media runner (`tools/run-census.sh`) is not a required CTest case and
 must never be registered with `add_test`. CI stays green when `.local/stock/`
