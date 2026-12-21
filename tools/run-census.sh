@@ -3,8 +3,9 @@
 #
 # Owner media lives outside tracked files (ignored .local/stock/ by default).
 # When the media directory or any of the three files is absent, this script
-# writes an explicit not-run report and exits 0. It is never a required CTest
-# case; only the synthetic census_selftest control is required.
+# writes an explicit local-only not-run report and exits 0. An absent tuple is
+# never reported as a pass and never as CI evidence. It is never a required
+# CTest case; only the synthetic census_selftest control is required.
 set -eu
 
 usage() {
@@ -49,7 +50,7 @@ done
 
 if [ ! -d "$media" ] || [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
     mkdir -p "$(dirname -- "$output")"
-    printf '{"schema": "oddytwo-stock-census-v1", "status": "not run — owner media absent"}\n' >"$output"
+    printf '{"schema": "oddytwo-stock-census-v1", "status": "not run — owner media absent", "scope": "local-only", "ci_claim": false}\n' >"$output"
     printf '%s\n' 'not run — owner media absent'
     exit 0
 fi

@@ -3,8 +3,10 @@
 #
 # Owner media lives outside tracked files (ignored .local/stock/ by default).
 # When the media directory or any of the three files is absent, this script
-# prints an explicit not-run line and exits 0. It is never a required CTest
-# case and must never be registered with add_test or the required inventory.
+# writes an explicit local-only not-run report, prints the not-run line and
+# exits 0. An absent tuple is never reported as a pass and never as CI
+# evidence. It is never a required CTest case and must never be registered
+# with add_test or the required inventory.
 #
 # Scripts:
 #   bring-up   boot the stock tuple, prove SELECT GAME within 300 frames with
@@ -65,7 +67,7 @@ done
 # to hashing when $media/SHA256SUMS is absent.
 if [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
     mkdir -p "$output_dir"
-    printf '{"schema": "oddytwo-play-v1", "status": "not run — owner media absent"}\n' \
+    printf '{"schema": "oddytwo-play-v1", "status": "not run — owner media absent", "scope": "local-only", "ci_claim": false}\n' \
         >"$output_dir/not-run.json"
     printf '%s\n' 'not run — owner media absent'
     exit 0
