@@ -10,11 +10,11 @@
 
 /* The census is a testing-build tool: it drives one machine in bounded slices,
    drains completed A/V each slice, and records only metadata (sizes, digests,
-   PCs, opcodes, register addresses, counts, integer scores and stop reasons).
-   The score path performs a controlled named-address read before and after the
-   run that yields only an integer, which is distinct from reporting guest
-   bytes. The report never carries guest RAM, register values, frame pixels or
-   media bytes. */
+   PCs, opcodes, register addresses, counts, derived position/accumulator/score
+   integers and stop reasons). The score path performs a controlled
+   named-address read before and after the run that yields only an integer,
+   which is distinct from reporting guest bytes. The report never carries
+   register dumps, RAM dumps, frame pixels or media bytes. */
 
 void oddytwo_machine_test_copy_vdc_observation(
     const oddytwo_machine *machine,
@@ -107,6 +107,9 @@ typedef struct census_result {
     uint8_t beam_y_max;
     uint64_t glyph_cells;
     uint64_t glyph_mismatches;
+    uint8_t glyph_registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                           [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS];
+    int glyph_registers_valid;
     int score_present;
     uint64_t score_before;
     uint64_t score_after;
@@ -352,6 +355,12 @@ static void drain_outputs(oddytwo_machine *machine, uint8_t *pixels,
     if (oddytwo_machine_copy_video(machine, pixels, &capacity, &frame_info) ==
         ODDYTWO_STATUS_OK) {
         ++result->video_frames;
+        /* Snapshot the character registers when the frame is drained so the
+           glyph oracle compares a register/frame pair from the same boundary,
+           not the post-run register state. */
+        oddytwo_machine_test_copy_character_registers(machine,
+                                                      result->glyph_registers);
+        result->glyph_registers_valid = 1;
     }
 
     size_t count = 0u;
@@ -449,21 +458,24 @@ static void collect_checkpoints(oddytwo_machine *machine, census_result *result)
 /* Count the SELECT GAME character cells at Y=70h and X=28h..78h, and prove
    each rendered glyph matches the owner charset. The comparison reproduces
    the renderer's regular-character geometry exactly, then checks the retained
-   last completed frame: a set glyph bit must render the cell's character
-   color and a clear bit must not. Only counts and mismatches are reported. */
-static void observe_glyphs(oddytwo_machine *machine, const uint8_t *charset,
-                           const uint8_t *frame, census_result *result)
+   last completed frame against the character registers snapshotted when that
+   frame was drained: a set glyph bit must render the cell's character color.
+   Clear bits are not compared, so an overlapping sprite, grid or quad of the
+   same color cannot cause a false mismatch. Registers are captured at the
+   drain boundary, so a guest rewrite between publication and drain is a
+   documented tolerance. Only counts and mismatches are reported. */
+static void observe_glyphs(const uint8_t *charset, const uint8_t *frame,
+                           const uint8_t registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                                                   [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS],
+                           census_result *result)
 {
     static const uint8_t target_x[11] = {
         0x28u, 0x30u, 0x38u, 0x40u, 0x48u, 0x50u, 0x58u,
         0x60u, 0x68u, 0x70u, 0x78u
     };
-    uint8_t registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
-                      [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS];
-    if (machine == NULL || charset == NULL || frame == NULL || result == NULL) {
+    if (charset == NULL || frame == NULL || registers == NULL || result == NULL) {
         return;
     }
-    oddytwo_machine_test_copy_character_registers(machine, registers);
 
     for (size_t character = 0u; character < ODDYTWO_VDC_REGULAR_CHARACTERS;
          ++character) {
@@ -504,11 +516,7 @@ static void observe_glyphs(oddytwo_machine *machine, const uint8_t *charset,
                     (row_bits & (uint8_t)(0x80u >> column)) != 0u;
                 uint8_t actual = frame[(size_t)line * ODDYTWO_VIDEO_STRIDE_BYTES +
                                        (size_t)dot];
-                if (bit_set != 0) {
-                    if (actual != expected) { mismatched = 1; break; }
-                } else {
-                    if (actual == expected) { mismatched = 1; break; }
-                }
+                if (bit_set != 0 && actual != expected) { mismatched = 1; break; }
             }
         }
         if (mismatched != 0) ++result->glyph_mismatches;
@@ -607,8 +615,8 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
         }
     }
 
-    if (result->video_frames > 0u) {
-        observe_glyphs(machine, charset, last_frame, result);
+    if (result->glyph_registers_valid != 0) {
+        observe_glyphs(charset, last_frame, result->glyph_registers, result);
     }
     return 1;
 }
