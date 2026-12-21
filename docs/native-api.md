@@ -229,7 +229,7 @@ The decoder generally handles the Phase 1 admitted movement, exchange, arithmeti
 
 Each `oddytwo_input_event` is a complete replacement snapshot at an absolute guest tick. Accepted events are copied, kept FIFO at equal timestamps, and held until the next snapshot. The 256-event limit bounds pending lookahead, not total playback: advance far enough to drain slots, then append the next chronological batch. The host must submit its complete intended event prefix through target `T` before advancing through `T`; the core cannot detect an event the host never submitted. Non-null event spans must be readable for `count` records, as with other caller-provided C spans.
 
-The current configured build measured `sizeof(oddytwo_input_event)` as 24 bytes, the 256-record ring payload as 6,144 bytes, and held-state/index/count metadata plus layout padding as 30 bytes, for 6,174 bytes of input storage per machine. The earlier 6,176-byte observation belongs to the earlier machine layout; this two-byte layout difference is not a throughput or memory-performance improvement. The testing-only helper computes the span from the actual `oddytwo_machine` type with `sizeof` and `offsetof`. These are measured AppleClang/C17 layout values, not a portable ABI size guarantee.
+The current configured build measured `sizeof(oddytwo_input_event)` as 24 bytes, the 256-record ring payload as 6,144 bytes, and held-state/index/count metadata plus layout padding as 31 bytes, for 6,175 bytes of input storage per machine. The earlier 6,176-byte observation belongs to the earlier machine layout; this one-byte layout difference is not a throughput or memory-performance improvement. The testing-only helper computes the span from the actual `oddytwo_machine` type with `sizeof` and `offsetof`. These are measured AppleClang/C17 layout values, not a portable ABI size guarantee.
 
 Keyboard reads use the CPU-owned P1/P2 latches and the existing quasi-bidirectional latch-AND-pins path. P1.2 low enables scanning, P2.0–P2.2 select the row, P2.4 reads active-low key-present, and P2.5–P2.7 read the active-low encoded column. The 46 mapped contacts are:
 
@@ -270,14 +270,15 @@ The machine owns 128 external-RAM bytes and does not mirror addresses `80h–FFh
 The admitted VDC model stores four RAM-backed sprite objects, segmented grid data, display/background controls, A7–AA tone state, beam/status latches, and directional collision state. Shape bytes occupy `80h–9Fh`; sprite controls occupy `00h–0Fh`. The synthetic renderer supports the selected crop, sprite geometry/attributes, grid segments and the named smoothing/duration controls. A1 status/service acknowledgement, A2 collision read-clear, and A4/A5 beam reads follow the selected register contract. Sound-service requests use the 24-shift boundary and A1 acknowledgement described below. Unadmitted reads return `FFh` and writes are ignored. Pixels, timing and samples are deterministic synthetic source-model output based on shared 8245 mechanisms and selected MAME-derived geometry; they are not measured NTSC 8244 edge timing, analog color, speaker output or stock software compatibility.
 
 The current AppleClang 21 C17 testing build (`ODDYTWO_TESTING`, as used by the
-census and the API tests) measured `sizeof(oddytwo_vdc)` at 181,384 bytes and
-`sizeof(oddytwo_machine)` at 191,784 bytes. The two indexed surfaces use
+census and the API tests) measured `sizeof(oddytwo_vdc)` at 181,424 bytes and
+`sizeof(oddytwo_machine)` at 191,824 bytes. The two indexed surfaces use
 174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per
-record. The four 16-byte quad blocks add 64 bytes. The remaining VDC state and
-alignment use 280 bytes, and machine fields outside the VDC use 10,400 bytes.
+record. The four 16-byte quad blocks add 64 bytes, and the remaining VDC state
+and alignment use 256 bytes (320 bytes of VDC metadata beyond the surfaces and
+audio ring). Machine fields outside the VDC use 10,400 bytes.
 The per-instruction PC watchpoint state is compiled only under `ODDYTWO_TESTING`,
-so the installed (non-testing) `oddytwo_machine` layout is unchanged at 191,688
-bytes with 10,304 bytes outside the VDC. The machine's fixed allocation owns
+so the installed (non-testing) `oddytwo_machine` layout is 191,680 bytes with
+10,304 bytes outside the VDC. The machine's fixed allocation owns
 these surfaces and queues. Output production uses no per-frame or per-sample
 allocations. These measurements describe this compiler and ABI.
 

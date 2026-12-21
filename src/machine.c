@@ -35,9 +35,10 @@ struct oddytwo_machine {
     oddytwo_vdc vdc;
 #ifdef ODDYTWO_TESTING
     /* Testing-only per-instruction PC watchpoints for the census harness.
-       Placed before held_input so the input-storage accounting is unchanged.
-       The installed struct layout is unchanged because this block is guarded
-       by ODDYTWO_TESTING. */
+       Placed before held_input; the block changes the padding after
+       held_input, so the measured testing input-storage total is 6,175 bytes
+       (not 6,174). The installed struct layout is unchanged because this
+       block is guarded by ODDYTWO_TESTING. */
     uint16_t watch_pcs[ODDYTWO_WATCH_PCS];
     uint64_t watch_first_ticks[ODDYTWO_WATCH_PCS];
     uint8_t watch_accumulators[ODDYTWO_WATCH_PCS];
