@@ -323,11 +323,15 @@ if(BUILD_TESTING)
         "-DFIXTURE_DIR=${ODDYTWO_STOCK_FIXTURE_DIR}"
         "-DOUTPUT=${ODDYTWO_STOCK_DIGEST_HEADER}"
         -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
-      DEPENDS ${ODDYTWO_STOCK_FIXTURE_FILES}
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit_stock_fixture.c"
       VERBATIM
     )
     add_custom_target(oddytwo_stock_digests DEPENDS "${ODDYTWO_STOCK_DIGEST_HEADER}")
+    # Serialize the digest generation behind the fixture target. Depending on
+    # the fixture files directly here duplicates the fixture custom command
+    # across targets, and a parallel build then races its exclusive writes.
+    add_dependencies(oddytwo_stock_digests oddytwo_stock_fixture)
 
     add_library(oddytwo_libretro_stock_test_core MODULE
       src/libretro/core.c src/libretro/media.c)

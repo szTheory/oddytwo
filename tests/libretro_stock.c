@@ -9,6 +9,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+/* macOS hides mkdtemp under a strict _XOPEN_SOURCE level. The CTest target
+   builds only on Linux; this keeps host-side syntax checks clean. */
+extern char *mkdtemp(char *);
+#endif
 
 enum { width = 360, height = 243, audio_capacity = 2000, sample_repeats = 12 };
 
@@ -57,6 +64,7 @@ typedef struct host_state {
     unsigned callback_bad;
     char system_directory[PATH_MAX];
     bool answer_system_directory;
+    bool null_system_directory;
     unsigned system_directory_calls;
     unsigned environment_calls;
 } host_state;
@@ -84,7 +92,8 @@ static bool environment(unsigned command, void *data)
     case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
         ++host.system_directory_calls;
         if (!host.answer_system_directory) return false;
-        *(const char **)data = host.system_directory;
+        *(const char **)data =
+            host.null_system_directory ? NULL : host.system_directory;
         return true;
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
         host.pixel_format = *(enum retro_pixel_format *)data;
@@ -172,6 +181,65 @@ static int read_exact(const char *path, uint8_t *data, size_t size)
     return 1;
 }
 
+static int fixture_path(char *path, size_t capacity, const char *directory,
+                        const char *name)
+{
+    const int written = snprintf(path, capacity, "%s/%s", directory, name);
+    return written >= 0 && (size_t)written < capacity;
+}
+
+static int write_exact(const char *path, const uint8_t *data, size_t size)
+{
+    FILE *file = fopen(path, "wb");
+    REQUIRE(file != NULL);
+    const size_t written = fwrite(data, 1, size, file);
+    const int closed = fclose(file);
+    REQUIRE(written == size && closed == 0);
+    return 1;
+}
+
+static int stage_bytes(const char *directory, const char *name,
+                       const uint8_t *data, size_t size)
+{
+    char path[PATH_MAX];
+    REQUIRE(fixture_path(path, sizeof(path), directory, name));
+    return write_exact(path, data, size);
+}
+
+static void remove_staged(const char *directory)
+{
+    static const char *const names[] = {
+        "o2rom.bin", "charset_i8244.bin", "stock-cartridge.bin",
+        "trap-cartridge.bin"
+    };
+    char path[PATH_MAX];
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+        if (fixture_path(path, sizeof(path), directory, names[index])) {
+            (void)remove(path);
+        }
+    }
+    (void)rmdir(directory);
+}
+
+static int make_temp_directory(char *path, size_t capacity)
+{
+    const char *base = getenv("TMPDIR");
+    if (base == NULL || base[0] == '\0') base = "/tmp";
+    const int written =
+        snprintf(path, capacity, "%s/oddytwo-stock-XXXXXX", base);
+    REQUIRE(written >= 0 && (size_t)written < capacity);
+    REQUIRE(mkdtemp(path) != NULL);
+    return 1;
+}
+
+static int set_system_directory(const char *directory)
+{
+    const int copied = snprintf(host.system_directory,
+                                sizeof(host.system_directory), "%s", directory);
+    REQUIRE(copied >= 0 && (size_t)copied < sizeof(host.system_directory));
+    return 1;
+}
+
 static int resolve(void *handle, const char *name, void *function_storage, size_t size)
 {
     void *symbol = dlsym(handle, name);
@@ -213,11 +281,233 @@ static void install_run_callbacks(api *functions)
     functions->set_audio_batch(audio_batch);
 }
 
-static int fixture_path(char *path, size_t capacity, const char *directory,
-                        const char *name)
+static int expect_refusal(api *functions, const struct retro_game_info *game)
 {
-    const int written = snprintf(path, capacity, "%s/%s", directory, name);
-    return written >= 0 && (size_t)written < capacity;
+    const unsigned pixel_calls = host.pixel_calls;
+    host.last_log[0] = '\0';
+    REQUIRE(!functions->load_game(game));
+    REQUIRE(host.last_log[0] != '\0');
+    REQUIRE(host.pixel_calls == pixel_calls);
+    REQUIRE(host.video_calls == 0 && host.audio_frames == 0);
+    return 1;
+}
+
+static int refuse_with_media(api *functions, const char *label,
+                             const uint8_t *bios, size_t bios_size,
+                             int have_bios,
+                             const uint8_t *charset, size_t charset_size,
+                             int have_charset,
+                             const uint8_t *cartridge, size_t cartridge_size)
+{
+    (void)label;
+    char directory[PATH_MAX];
+    REQUIRE(make_temp_directory(directory, sizeof(directory)));
+    if (have_bios != 0) {
+        REQUIRE(stage_bytes(directory, "o2rom.bin", bios, bios_size));
+    }
+    if (have_charset != 0) {
+        REQUIRE(stage_bytes(directory, "charset_i8244.bin", charset,
+                            charset_size));
+    }
+    REQUIRE(set_system_directory(directory));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin",
+        .data = cartridge,
+        .size = cartridge_size
+    };
+    REQUIRE(expect_refusal(functions, &game));
+    remove_staged(directory);
+    return 1;
+}
+
+static int exercise_first_frame(api *functions, const char *fixture_dir,
+                                const uint8_t *cartridge)
+{
+    REQUIRE(set_system_directory(fixture_dir));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin",
+        .data = cartridge,
+        .size = 2048
+    };
+    REQUIRE(functions->load_game(&game));
+    install_run_callbacks(functions);
+    reset_observation();
+    functions->run();
+    REQUIRE(host.video_calls == 1);
+    REQUIRE(host.poll_calls == 1);
+    REQUIRE(host.input_calls == host.expected_input_calls);
+    REQUIRE(host.input_bad == 0 && host.callback_bad == 0);
+    REQUIRE(host.audio_frames == 780);
+    REQUIRE(host.shutdown_calls == 0);
+    functions->unload_game();
+    return 1;
+}
+
+static int exercise_refusals(api *functions, const uint8_t *bios,
+                             const uint8_t *charset, const uint8_t *cartridge)
+{
+    uint8_t bios_short[1024];
+    uint8_t bios_long[1025];
+    uint8_t bios_flipped[1024];
+    uint8_t charset_short[512];
+    uint8_t charset_long[513];
+    uint8_t charset_flipped[512];
+    uint8_t cart_long[2049];
+    memcpy(bios_short, bios, sizeof(bios_short));
+    memcpy(bios_long, bios, sizeof(bios_short));
+    bios_long[1024] = 0;
+    memcpy(bios_flipped, bios, sizeof(bios_flipped));
+    bios_flipped[0] ^= 0x01u;
+    memcpy(charset_short, charset, sizeof(charset_short));
+    memcpy(charset_long, charset, sizeof(charset_short));
+    charset_long[512] = 0;
+    memcpy(charset_flipped, charset, sizeof(charset_flipped));
+    charset_flipped[0] ^= 0x01u;
+    memcpy(cart_long, cartridge, 2048);
+    cart_long[2048] = 0;
+
+    /* The callback declines the system-directory query. */
+    {
+        char directory[PATH_MAX];
+        REQUIRE(make_temp_directory(directory, sizeof(directory)));
+        REQUIRE(stage_bytes(directory, "o2rom.bin", bios, sizeof(bios_short)));
+        REQUIRE(stage_bytes(directory, "charset_i8244.bin", charset,
+                            sizeof(charset_short)));
+        REQUIRE(set_system_directory(directory));
+        host.answer_system_directory = false;
+        host.null_system_directory = false;
+        host.accept_pixel_format = true;
+        struct retro_game_info game = {
+            .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+        };
+        REQUIRE(expect_refusal(functions, &game));
+        remove_staged(directory);
+        host.answer_system_directory = true;
+    }
+    /* The callback returns true with a NULL pointer. */
+    {
+        char directory[PATH_MAX];
+        REQUIRE(make_temp_directory(directory, sizeof(directory)));
+        REQUIRE(stage_bytes(directory, "o2rom.bin", bios, sizeof(bios_short)));
+        REQUIRE(stage_bytes(directory, "charset_i8244.bin", charset,
+                            sizeof(charset_short)));
+        REQUIRE(set_system_directory(directory));
+        host.null_system_directory = true;
+        struct retro_game_info game = {
+            .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+        };
+        REQUIRE(expect_refusal(functions, &game));
+        remove_staged(directory);
+        host.null_system_directory = false;
+    }
+
+    REQUIRE(refuse_with_media(functions, "missing BIOS", NULL, 0, 0,
+                              charset, sizeof(charset_short), 1, cartridge,
+                              2048));
+    REQUIRE(refuse_with_media(functions, "short BIOS", bios_short,
+                              sizeof(bios_short) - 1, 1, charset,
+                              sizeof(charset_short), 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "long BIOS", bios_long,
+                              sizeof(bios_long), 1, charset,
+                              sizeof(charset_short), 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "wrong BIOS digest", bios_flipped,
+                              sizeof(bios_flipped), 1, charset,
+                              sizeof(charset_short), 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "missing charset", bios,
+                              sizeof(bios_short), 1, NULL, 0, 0, cartridge,
+                              2048));
+    REQUIRE(refuse_with_media(functions, "short charset", bios,
+                              sizeof(bios_short), 1, charset_short,
+                              sizeof(charset_short) - 1, 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "long charset", bios,
+                              sizeof(bios_short), 1, charset_long,
+                              sizeof(charset_long), 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "wrong charset digest", bios,
+                              sizeof(bios_short), 1, charset_flipped,
+                              sizeof(charset_flipped), 1, cartridge, 2048));
+    REQUIRE(refuse_with_media(functions, "short cartridge", bios,
+                              sizeof(bios_short), 1, charset,
+                              sizeof(charset_short), 1, cartridge, 2047));
+    REQUIRE(refuse_with_media(functions, "long cartridge", bios,
+                              sizeof(bios_short), 1, charset,
+                              sizeof(charset_short), 1, cart_long,
+                              sizeof(cart_long)));
+    return 1;
+}
+
+static int exercise_null_environment(api *functions, const uint8_t *cartridge)
+{
+    host.environment_calls = 0;
+    const unsigned pixel_calls = host.pixel_calls;
+    functions->set_environment(NULL);
+    host.last_log[0] = '\0';
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+    };
+    REQUIRE(!functions->load_game(&game));
+    REQUIRE(host.last_log[0] != '\0');
+    REQUIRE(host.environment_calls == 0);
+    REQUIRE(host.pixel_calls == pixel_calls);
+    functions->set_environment(environment);
+    return 1;
+}
+
+static int exercise_declined_pixel_format(api *functions,
+                                          const char *fixture_dir,
+                                          const uint8_t *cartridge)
+{
+    REQUIRE(set_system_directory(fixture_dir));
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = false;
+    const unsigned pixel_calls = host.pixel_calls;
+    host.last_log[0] = '\0';
+    struct retro_game_info game = {
+        .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+    };
+    REQUIRE(!functions->load_game(&game));
+    REQUIRE(host.last_log[0] != '\0');
+    REQUIRE(host.pixel_calls == pixel_calls + 1);
+    host.accept_pixel_format = true;
+    REQUIRE(functions->load_game(&game));
+    functions->unload_game();
+    return 1;
+}
+
+static int exercise_routing(api *functions, const uint8_t *docking,
+                            const uint8_t *cartridge)
+{
+    const unsigned system_before = host.system_directory_calls;
+    host.answer_system_directory = true;
+    host.null_system_directory = false;
+    host.accept_pixel_format = true;
+    struct retro_game_info docking_game = {
+        .path = "docking-beacon.bin", .data = docking, .size = 2048
+    };
+    REQUIRE(functions->load_game(&docking_game));
+    install_run_callbacks(functions);
+    reset_observation();
+    functions->run();
+    REQUIRE(host.video_calls == 1);
+    REQUIRE(host.poll_calls == 1);
+    REQUIRE(host.input_calls == 5);
+    REQUIRE(host.system_directory_calls == system_before);
+    functions->unload_game();
+
+    const unsigned stock_before = host.system_directory_calls;
+    struct retro_game_info stock_game = {
+        .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+    };
+    REQUIRE(functions->load_game(&stock_game));
+    REQUIRE(host.system_directory_calls == stock_before + 1);
+    functions->unload_game();
+    return 1;
 }
 
 static int run_test(const char *module_path, const char *fixture_dir,
@@ -225,15 +515,19 @@ static int run_test(const char *module_path, const char *fixture_dir,
 {
     REQUIRE(fixture_dir != NULL && fixture_dir[0] != '\0');
     REQUIRE(docking_path != NULL && docking_path[0] != '\0');
-    const int copied = snprintf(host.system_directory, sizeof(host.system_directory),
-                                "%s", fixture_dir);
-    REQUIRE(copied >= 0 && (size_t)copied < sizeof(host.system_directory));
 
+    uint8_t bios[1024];
+    uint8_t charset[512];
     uint8_t cartridge[2048];
-    char cartridge_path[PATH_MAX];
-    REQUIRE(fixture_path(cartridge_path, sizeof(cartridge_path), fixture_dir,
-                         "stock-cartridge.bin"));
-    REQUIRE(read_exact(cartridge_path, cartridge, sizeof(cartridge)));
+    uint8_t docking[2048];
+    char path[PATH_MAX];
+    REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "o2rom.bin"));
+    REQUIRE(read_exact(path, bios, sizeof(bios)));
+    REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "charset_i8244.bin"));
+    REQUIRE(read_exact(path, charset, sizeof(charset)));
+    REQUIRE(fixture_path(path, sizeof(path), fixture_dir, "stock-cartridge.bin"));
+    REQUIRE(read_exact(path, cartridge, sizeof(cartridge)));
+    REQUIRE(read_exact(docking_path, docking, sizeof(docking)));
 
     void *module = dlopen(module_path, RTLD_NOW | RTLD_LOCAL);
     REQUIRE(module != NULL);
@@ -248,23 +542,13 @@ static int run_test(const char *module_path, const char *fixture_dir,
     functions.get_system_info(&system);
     REQUIRE(system.library_name != NULL && strcmp(system.library_name, "OddyTwo") == 0);
 
-    struct retro_game_info game = {
-        .path = "stock-cartridge.bin",
-        .data = cartridge,
-        .size = sizeof(cartridge)
-    };
-    REQUIRE(functions.load_game(&game));
-    install_run_callbacks(&functions);
+    REQUIRE(exercise_first_frame(&functions, fixture_dir, cartridge));
     reset_observation();
-    functions.run();
-    REQUIRE(host.video_calls == 1);
-    REQUIRE(host.poll_calls == 1);
-    REQUIRE(host.input_calls == host.expected_input_calls);
-    REQUIRE(host.input_bad == 0 && host.callback_bad == 0);
-    REQUIRE(host.audio_frames == 780);
-    REQUIRE(host.shutdown_calls == 0);
+    REQUIRE(exercise_refusals(&functions, bios, charset, cartridge));
+    REQUIRE(exercise_null_environment(&functions, cartridge));
+    REQUIRE(exercise_declined_pixel_format(&functions, fixture_dir, cartridge));
+    REQUIRE(exercise_routing(&functions, docking, cartridge));
 
-    functions.unload_game();
     functions.deinit();
     REQUIRE(dlclose(module) == 0);
     return 1;
@@ -277,6 +561,6 @@ int main(int argc, char **argv)
         return 2;
     }
     if (!run_test(argv[1], argv[2], argv[3])) return 1;
-    puts("libretro_stock: passed stock discovery, digest routing and first-frame checks");
+    puts("libretro_stock: passed discovery, refusal, digest routing and first-frame checks");
     return 0;
 }
