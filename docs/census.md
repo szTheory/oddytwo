@@ -104,9 +104,13 @@ ship positions: a no-joystick control has `sprite0_x_min` equal to
 
 `select_game_glyph_cells` counts regular-character cells at Y=`70h` and X=`28h`
 through `78h`. `select_game_glyph_mismatches` reproduces the renderer's
-regular-character geometry against the retained last completed frame: a set
-glyph bit must render the cell's character color `8 + ((color >> 1) & 7)`, and a
-clear bit must not. It is `0` when every cell matches the owner charset.
+regular-character geometry against the retained last completed frame and the
+character registers snapshotted when that frame was drained: a set glyph bit
+must render the cell's character color `8 + ((color >> 1) & 7)`. Clear bits are
+not compared, so overlapping same-color sprite, grid or quad content cannot
+cause a false mismatch. Registers are captured at the drain boundary, so a guest
+rewrite between frame publication and drain is a documented tolerance. It is `0`
+when every cell matches the owner charset.
 
 `--score-address <hex>`, `--score-bytes <n>` (`n` is 1–3) and
 `--score-space internal|external` (default `external`, the cart's 128-byte RAM)
@@ -120,8 +124,11 @@ manual documents 1, 3 and 10 points for the three UFO types; the play run
 accepts only those deltas.
 
 A report contains only media sizes, SHA-256 values, PCs, opcodes, register
-addresses, counts and stop metadata. It never contains guest RAM, VDC register
-values, frame pixels or any media bytes. Reports stay under 4096 bytes
+addresses, counts, derived position/accumulator/score integers
+(`sprite0_x_min`/`sprite0_x_max`, `beam_x_min`/`beam_x_max`/`beam_y_min`/
+`beam_y_max`, `cart_entry_accumulator`, `score_before`/`score_after`/
+`score_delta`) and stop metadata. It never contains register dumps, RAM dumps,
+frame pixels or media bytes. Reports stay under 4096 bytes
 regardless of the frame count, and the self-test rejects any `ram` or `pixels`
 key.
 
