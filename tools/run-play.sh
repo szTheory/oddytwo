@@ -167,6 +167,17 @@ expect_at_most() {
     [ "$value" -le "$bound" ] || fail "assert-$field" "$field=$value exceeds $bound in $file"
 }
 
+# assert_run_healthy proves a bounded run ended at its target with no trap and
+# no unhandled VDC access, so a null checkpoint is attributable to the input
+# change rather than an early stop, work limit or output-pressure stop.
+assert_run_healthy() {
+    report=$1
+    expect_fragment "$report" '"stop_reason": "target-reached"'
+    expect_null "$report" first_trap
+    expect_null "$report" unhandled_vdc_read
+    expect_null "$report" unhandled_vdc_write
+}
+
 # run_census stages the report with mktemp, invokes the census binary with the
 # media paths, digests and extra arguments, then moves the staged file into
 # place atomically.
@@ -243,6 +254,7 @@ control_no_key() {
     : >"$schedule"
     report=$output_dir/control-no-key.json
     run_census "$report" --frames 300 --work-limit 2000000 --schedule "$schedule"
+    assert_run_healthy "$report"
     expect_null "$report" cart_entry_tick
     expect_null "$report" cart_start_tick
     printf 'control no-key: no cart entry (intended)\n'
@@ -255,6 +267,7 @@ control_wrong_key() {
         "$schedule_press_tick" "$schedule_release_tick" >"$schedule"
     report=$output_dir/control-wrong-key.json
     run_census "$report" --frames 300 --work-limit 2000000 --schedule "$schedule"
+    assert_run_healthy "$report"
     entry=$(json_field "$report" cart_entry_tick)
     if [ "$entry" = "null" ]; then
         printf 'control wrong-key: no cart entry (intended)\n'
