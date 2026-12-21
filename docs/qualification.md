@@ -35,6 +35,21 @@ not configure, build, install, or run the positive route, and it verifies that
 the published report bytes remain unchanged. A contracts-only result is not a
 new route qualification.
 
+## Pre-tag proof and the post-publish close
+
+The pre-tag local proof is the canonical qualifier plus the reproducibility
+gate: run `cmake -P tools/qualify.cmake`, then run the reproducibility gate
+against the qualification worker's clean builds. The qualifier proves the
+required route inventory, and the reproducibility gate proves the pinned
+firmware, tune, joystick and version-free README identities before any tag is
+cut.
+
+`tools/check-milestone-close.sh` is a post-publish, read-only check. It fails
+before the release exists by design, because it requires the published release,
+its four assets and their attestations. Never present a pre-publish failure as
+a defect; the local qualification and reproducibility gates are the proof that
+precedes publication.
+
 ## What a passing report means
 
 The ordinary and supported instrumented configurations each compare the
