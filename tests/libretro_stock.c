@@ -544,6 +544,14 @@ static int exercise_input_classes(api *functions, const char *fixture_dir,
     REQUIRE(!region_unchanged(&port1_region, &port1_baseline));
     host.buttons[1] = 0;
 
+    /* A disconnected port from a prior session must not leak into the next
+       load: unloading restores the documented both-ports-connected default. */
+    functions->set_controller(1, RETRO_DEVICE_NONE);
+    functions->unload_game();
+    REQUIRE(functions->load_game(&game));
+    REQUIRE(run_stock_frame(functions, 56));
+    REQUIRE(host.port0_calls == 5 && host.port1_calls == 5);
+
     REQUIRE(host.shutdown_calls == shutdown_before);
     functions->unload_game();
     return 1;

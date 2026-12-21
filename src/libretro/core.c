@@ -225,14 +225,16 @@ void retro_unload_game(void)
 {
     oddytwo_machine_destroy(session.machine);
     memset(&session, 0, sizeof(session));
+    /* A fresh session starts from the documented both-ports-connected default;
+       a previous session's device choice must not leak into the next load. */
+    controller_connected[0] = true;
+    controller_connected[1] = true;
 }
 
 void retro_deinit(void)
 {
     retro_unload_game();
     log_message = NULL;
-    controller_connected[0] = true;
-    controller_connected[1] = true;
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
