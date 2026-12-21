@@ -73,7 +73,7 @@ if(ODDYTWO_LIBRETRO)
     message(FATAL_ERROR "The OddyTwo libretro preview build targets Linux")
   endif()
   add_library(oddytwo_libretro MODULE src/libretro/core.c src/libretro/media.c)
-  target_include_directories(oddytwo_libretro PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_include_directories(oddytwo_libretro PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(oddytwo_libretro PRIVATE OddyTwo::oddytwo)
   target_compile_options(oddytwo_libretro PRIVATE -Wall -Wextra -Wpedantic -Werror)
   target_link_options(oddytwo_libretro PRIVATE "LINKER:--exclude-libs,ALL")
@@ -286,6 +286,86 @@ if(BUILD_TESTING)
     add_test(NAME libretro_preview COMMAND oddytwo_libretro_test
       $<TARGET_FILE:oddytwo_libretro> "${ODDYTWO_DOCKING_BEACON_CART}")
     set_tests_properties(libretro_preview PROPERTIES TIMEOUT 15)
+
+    set(ODDYTWO_STOCK_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/stock-fixture")
+    set(ODDYTWO_STOCK_FIXTURE_FILES
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/o2rom.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/charset_i8244.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/stock-cartridge.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/trap-cartridge.bin")
+    add_executable(oddytwo_emit_stock_fixture tools/emit_stock_fixture.c)
+    set_target_properties(oddytwo_emit_stock_fixture PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+    )
+    if(MSVC)
+      target_compile_options(oddytwo_emit_stock_fixture PRIVATE /W4 /WX)
+    else()
+      target_compile_options(oddytwo_emit_stock_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_custom_command(
+      OUTPUT ${ODDYTWO_STOCK_FIXTURE_FILES}
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_STOCK_FIXTURE_DIR}"
+      COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_STOCK_FIXTURE_FILES}
+      COMMAND $<TARGET_FILE:oddytwo_emit_stock_fixture> "${ODDYTWO_STOCK_FIXTURE_DIR}"
+      DEPENDS oddytwo_emit_stock_fixture tools/emit_stock_fixture.c
+      VERBATIM
+    )
+    add_custom_target(oddytwo_stock_fixture ALL
+      DEPENDS ${ODDYTWO_STOCK_FIXTURE_FILES})
+
+    set(ODDYTWO_STOCK_DIGEST_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/stock-test-digests.h")
+    add_custom_command(
+      OUTPUT "${ODDYTWO_STOCK_DIGEST_HEADER}"
+      COMMAND "${CMAKE_COMMAND}"
+        "-DFIXTURE_DIR=${ODDYTWO_STOCK_FIXTURE_DIR}"
+        "-DOUTPUT=${ODDYTWO_STOCK_DIGEST_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+      DEPENDS ${ODDYTWO_STOCK_FIXTURE_FILES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+      VERBATIM
+    )
+    add_custom_target(oddytwo_stock_digests DEPENDS "${ODDYTWO_STOCK_DIGEST_HEADER}")
+
+    add_library(oddytwo_libretro_stock_test_core MODULE
+      src/libretro/core.c src/libretro/media.c)
+    target_include_directories(oddytwo_libretro_stock_test_core PRIVATE
+      "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(oddytwo_libretro_stock_test_core PRIVATE
+      ODDYTWO_STOCK_TEST_DIGESTS)
+    target_link_libraries(oddytwo_libretro_stock_test_core PRIVATE OddyTwo::oddytwo)
+    target_compile_options(oddytwo_libretro_stock_test_core PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+    target_link_options(oddytwo_libretro_stock_test_core PRIVATE
+      "LINKER:--exclude-libs,ALL")
+    set_target_properties(oddytwo_libretro_stock_test_core PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+      C_VISIBILITY_PRESET hidden
+      PREFIX ""
+    )
+    add_dependencies(oddytwo_libretro_stock_test_core oddytwo_stock_digests)
+
+    add_executable(oddytwo_libretro_stock_test tests/libretro_stock.c)
+    target_include_directories(oddytwo_libretro_stock_test PRIVATE src/libretro)
+    target_compile_options(oddytwo_libretro_stock_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oddytwo_libretro_stock_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(oddytwo_libretro_stock_test PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+    )
+    add_dependencies(oddytwo_libretro_stock_test
+      oddytwo_libretro_stock_test_core oddytwo_stock_fixture
+      oddytwo_docking_beacon_images)
+    add_test(NAME libretro_stock COMMAND oddytwo_libretro_stock_test
+      $<TARGET_FILE:oddytwo_libretro_stock_test_core>
+      "${ODDYTWO_STOCK_FIXTURE_DIR}" "${ODDYTWO_DOCKING_BEACON_CART}")
+    set_tests_properties(libretro_stock PROPERTIES TIMEOUT 20)
   endif()
 
   add_executable(oddytwo_tracer tests/tracer.c)
@@ -521,6 +601,9 @@ if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
       oddytwo_docking_beacon_tests
       oddytwo_libretro
       oddytwo_libretro_test
+      oddytwo_emit_stock_fixture
+      oddytwo_libretro_stock_test_core
+      oddytwo_libretro_stock_test
       oddytwo_tracer
       oddytwo_api_tests
       oddytwo_av_tests

@@ -464,9 +464,11 @@ static void collect_checkpoints(oddytwo_machine *machine, census_result *result)
    same color cannot cause a false mismatch. Registers are captured at the
    drain boundary, so a guest rewrite between publication and drain is a
    documented tolerance. Only counts and mismatches are reported. */
+/* Registers are passed flattened: qualifying a pointer-to-array parameter
+   const is rejected by GCC 12's -Wpedantic before C2X even though the caller's
+   array is never modified. */
 static void observe_glyphs(const uint8_t *charset, const uint8_t *frame,
-                           const uint8_t registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
-                                                   [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS],
+                           const uint8_t *registers,
                            census_result *result)
 {
     static const uint8_t target_x[11] = {
@@ -479,7 +481,8 @@ static void observe_glyphs(const uint8_t *charset, const uint8_t *frame,
 
     for (size_t character = 0u; character < ODDYTWO_VDC_REGULAR_CHARACTERS;
          ++character) {
-        const uint8_t *cell = registers[character];
+        const uint8_t *cell =
+            registers + character * ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS;
         uint16_t y = cell[0];
         uint16_t x = cell[1];
         if (y != 0x70u) continue;
@@ -616,7 +619,8 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
     }
 
     if (result->glyph_registers_valid != 0) {
-        observe_glyphs(charset, last_frame, result->glyph_registers, result);
+        observe_glyphs(charset, last_frame, &result->glyph_registers[0][0],
+                       result);
     }
     return 1;
 }
