@@ -71,9 +71,15 @@ void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table,
     if (vdc == NULL) return;
     memset(vdc, 0, sizeof(*vdc));
     vdc->character_table = character_table;
-    vdc->frame_irq_enabled = (uint8_t)(
-        profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ);
-    vdc->sprite_lsb_first = vdc->frame_irq_enabled;
+    /* Profile 1 keeps the live VBlank bit and MSB-first sprites. The
+       synthetic frame-IRQ profile and the stock NTSC profile both assert a
+       latched VBlank request at line 242, dot 365 and render sprites
+       LSB-first; the two properties stay independently assignable. */
+    int latched_frame_irq =
+        profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ ||
+        profile_id == ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    vdc->frame_irq_enabled = (uint8_t)latched_frame_irq;
+    vdc->sprite_lsb_first = (uint8_t)latched_frame_irq;
 }
 
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)

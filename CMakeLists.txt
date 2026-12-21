@@ -312,6 +312,7 @@ if(BUILD_TESTING)
 
   add_executable(oddytwo_av_tests tests/av.c)
   target_link_libraries(oddytwo_av_tests PRIVATE OddyTwo::oddytwo)
+  target_include_directories(oddytwo_av_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   set_target_properties(oddytwo_av_tests PROPERTIES
     C_STANDARD 17
     C_STANDARD_REQUIRED ON
@@ -389,7 +390,8 @@ if(BUILD_TESTING)
       guest_vdc_collision
       guest_audio_pattern
       guest_sound_service_irq
-      guest_fire_tune)
+      guest_fire_tune
+      stock_profile_status)
     add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
   endforeach()

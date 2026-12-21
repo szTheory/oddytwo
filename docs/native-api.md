@@ -150,12 +150,12 @@ A create refusal publishes no machine. A replace refusal preserves media
 identity, CPU fields, internal and external RAM, VDC registers/raster/output,
 timer, instruction debt, trap, guest time, held input, and queued events. A
 successful stock replacement copies the media and starts a fresh zero-time
-epoch. In Phase 19 the stock profile maps to the current synthetic VDC behavior
-with no frame-IRQ assertion and no LSB-first sprites; LSB-first sprites and an
-asserted VBlank IRQ are Phase 20 work driven by the trace census. The
-owner-media layout, sizes and digest policy are recorded in
-[stock owner media](stock-media.md). The commercial census is not run in Phase
-19 and is never reported as passed.
+epoch. The stock NTSC profile asserts the VBlank request at line 242, dot 365
+and reports it through `A1h` bit 3 until acknowledged, renders sprites
+LSB-first, and renders regular characters and quad objects MSB-first. Profiles
+1 and 2 keep their prior behavior. The owner-media layout, sizes and digest
+policy are recorded in [stock owner media](stock-media.md). The commercial
+census is not run in Phase 19 and is never reported as passed.
 
 ## Hello replacement guest ABI
 

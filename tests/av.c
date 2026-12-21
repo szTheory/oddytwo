@@ -1,4 +1,5 @@
 #include "oddytwo/machine.h"
+#include "vdc8244.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2699,12 +2700,86 @@ static int case_guest_fire_tune(const char *control)
 }
 #endif
 
+/* Literal VDC-level checks for the stock NTSC 8244 profile. The profile must
+   assert the latched VBlank request and render sprites LSB-first while
+   regular characters stay MSB-first. Profiles 1 and 2 must not change. */
+static int case_stock_profile_status(void)
+{
+    const char *case_name = "stock_profile_status";
+    int valid = 1;
+
+    static oddytwo_vdc profile1;
+    static oddytwo_vdc profile2;
+    static oddytwo_vdc profile3;
+    oddytwo_vdc_init(&profile1, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+    oddytwo_vdc_init(&profile2, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ);
+    oddytwo_vdc_init(&profile3, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+
+    valid &= expect(case_name,
+                    profile1.frame_irq_enabled == 0u &&
+                        profile1.sprite_lsb_first == 0u,
+                    "profile 1 must keep the live VBlank bit and MSB-first sprites");
+    valid &= expect(case_name,
+                    profile2.frame_irq_enabled == 1u &&
+                        profile2.sprite_lsb_first == 1u,
+                    "profile 2 must keep the latched frame IRQ and LSB-first sprites");
+    valid &= expect(case_name,
+                    profile3.frame_irq_enabled == 1u &&
+                        profile3.sprite_lsb_first == 1u,
+                    "profile 3 must assert the frame IRQ and render LSB-first sprites");
+
+    /* Line 242, dot 365 raises the request; the A1 read acknowledges it. */
+    for (uint32_t tick = 1u; tick <= 5524u; ++tick) {
+        oddytwo_vdc_advance_tick(&profile3, tick);
+    }
+    valid &= expect(case_name, profile3.frame_irq_pending == 1u,
+                    "the stock profile must latch the VBlank request by line 242 dot 370");
+    uint8_t status = oddytwo_vdc_read_register(&profile3, 0xA1u);
+    valid &= expect(case_name, (status & 0x08u) != 0u,
+                    "A1 bit 3 must report the stock VBlank request");
+    status = oddytwo_vdc_read_register(&profile3, 0xA1u);
+    valid &= expect(case_name, (status & 0x08u) == 0u,
+                    "the second A1 read must clear the stock VBlank request");
+
+    /* Stock sprites are LSB-first: shape bit 0 lights the leftmost dot. */
+    static oddytwo_vdc sprite_vdc;
+    oddytwo_vdc_init(&sprite_vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x00u, 24u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x01u, 10u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x02u, 0x00u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x80u, 0x01u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0xA0u, 0x20u);
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&sprite_vdc, tick);
+    }
+    valid &= expect_pixel(case_name, sprite_vdc.working, 30u, 24u, 0x08u);
+    valid &= expect_pixel(case_name, sprite_vdc.working, 44u, 24u, 0x00u);
+
+    /* Profile 1 regular characters remain MSB-first. */
+    uint8_t glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    glyphs[12u] = 0x80u;
+    static oddytwo_vdc character_vdc;
+    oddytwo_vdc_init(&character_vdc, glyphs, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+    oddytwo_vdc_write_register(&character_vdc, 0x10u, 24u);
+    oddytwo_vdc_write_register(&character_vdc, 0x11u, 10u);
+    oddytwo_vdc_write_register(&character_vdc, 0x12u, 0u);
+    oddytwo_vdc_write_register(&character_vdc, 0x13u, 0u);
+    oddytwo_vdc_write_register(&character_vdc, 0xA0u, 0x20u);
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&character_vdc, tick);
+    }
+    valid &= expect_pixel(case_name, character_vdc.working, 30u, 24u, 0x08u);
+    valid &= expect_pixel(case_name, character_vdc.working, 44u, 24u, 0x00u);
+
+    return valid ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     static const char *const cases[] = {
         "guest_av_tracer", "guest_raster_grid", "guest_raster_status",
         "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq",
-        "guest_fire_tune"
+        "guest_fire_tune", "stock_profile_status"
     };
     if (argc == 2 && strcmp(argv[1], "--list-cases") == 0) {
         for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
@@ -2746,6 +2821,7 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], cases[4]) == 0) return case_guest_audio_pattern();
     if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
     if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune(NULL);
+    if (strcmp(argv[1], cases[7]) == 0) return case_stock_profile_status();
     fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
     return 2;
 }
