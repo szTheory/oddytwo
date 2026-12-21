@@ -265,7 +265,7 @@ static int case_guest_ram_progress(void)
         0x23u, 0xB7u, 0x39u,       /* select VDC */
         0xB8u, 0xA0u,              /* R0 = display control */
         0x23u, 0x00u, 0x90u,       /* explicitly disable display */
-        0x80u, 0xB8u, 0x23u, 0xA0u, /* A0 reads as the released value */
+        0x80u, 0xB8u, 0x23u, 0xA0u, /* A0 reads back the disabled latch */
         0x23u, 0xAFu, 0x39u,       /* select RAM only to seed external memory */
         0xB8u, 0x6Au, 0x23u, 0x00u, 0x90u, /* seed external RAM[6Ah] */
         0xB9u, 0x80u,              /* R1 = sprite-shape byte */
@@ -330,7 +330,7 @@ static int case_guest_ram_progress(void)
             return 1;
         }
         if (ram[0x20u] != 0x5Au || ram[0x21u] != seed || ram[0x22u] != seed ||
-            ram[0x23u] != 0xFFu || ram[0x24u] != 0xFFu) {
+            ram[0x23u] != 0x00u || ram[0x24u] != 0xFFu) {
             fprintf(stderr,
                     "%s: movx_copy_literal_mismatch seed=%02Xh marker=%02Xh vdc=%02Xh source=%02Xh a0=%02Xh other=%02Xh\n",
                     case_name, (unsigned)seed, (unsigned)ram[0x20u],
@@ -577,7 +577,7 @@ static int case_console_copy_guest(void)
         0xFFu, 0x5Au, 0x34u, 0x5Au, 0x5Au, 0x96u, 0x96u, 0x96u,
         0xFFu, 0x6Cu, 0x96u, 0x96u, 0xFFu, 0x96u, 0xFFu, 0xFFu,
         0x26u, 0x7Bu,
-        0xFFu, 0xFFu, 0xFFu, 0x3Cu
+        0xFFu, 0xFFu, 0x00u, 0x3Cu
     };
     EXPECT(case_name,
            run_console_guest(case_name, "console P1 read/write table", &program, ram) == 0,

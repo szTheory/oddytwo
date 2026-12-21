@@ -2492,7 +2492,7 @@ static int case_api_console_lifecycle(void)
     EXPECT_CLEAN(case_name,
                  read_ram_exact(machine_a, ram) && ram[0x20u] == 0x5Au &&
                      ram[0x21u] == 0xC3u && ram[0x22u] == 0xE8u &&
-                     ram[0x23u] == 0xF8u && ram[0x24u] == 0xFFu &&
+                     ram[0x23u] == 0xF8u && ram[0x24u] == 0x20u &&
                      ram[0x2Fu] == 0x01u,
                  "read-only guest must witness retained RAM/VDC and held/released input literals");
     copy_test_state(machine_a, &after);
@@ -2564,7 +2564,7 @@ static int case_api_console_lifecycle(void)
                      run.guest_ticks == read_only_target && run.applied_input_events == 0u &&
                      read_ram_exact(machine_a, ram) && ram[0x20u] == 0x00u &&
                      ram[0x21u] == 0x00u && ram[0x22u] == 0xF8u &&
-                     ram[0x23u] == 0xF8u && ram[0x24u] == 0xFFu,
+                     ram[0x23u] == 0xF8u && ram[0x24u] == 0x00u,
                  "new read-only guest must observe cleared stores and released input before reseeding");
 
     copy_test_state(machine_b, &other_after);
@@ -2597,7 +2597,7 @@ static int case_api_console_lifecycle(void)
                      run.applied_input_events == 1u && read_ram_exact(machine_b, ram) &&
                      ram[0x20u] == 0xA6u && ram[0x21u] == 0x69u &&
                      ram[0x22u] == 0x08u && ram[0x23u] == 0xF8u &&
-                     ram[0x24u] == 0xFFu && ram[0x2Fu] == 0x01u,
+                     ram[0x24u] == 0x20u && ram[0x2Fu] == 0x01u,
                  "machine B guest must observe its own stores and held/released input history");
 
 cleanup:
