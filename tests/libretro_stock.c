@@ -57,6 +57,11 @@ typedef struct host_state {
     unsigned poll_calls;
     unsigned input_calls;
     unsigned expected_input_calls;
+    unsigned keyboard_calls;
+    unsigned port0_calls;
+    unsigned port1_calls;
+    uint8_t keyboard_rows[8];
+    uint16_t buttons[2];
     unsigned input_bad;
     int16_t audio[audio_capacity * 2];
     size_t audio_frames;
@@ -142,6 +147,38 @@ static void input_poll(void)
     ++host.poll_calls;
 }
 
+typedef struct test_contact {
+    unsigned key;
+    uint8_t row;
+    uint8_t mask;
+} test_contact;
+
+/* Mirrors the core's key_contacts order so the fake frontend can prove the
+   stock route polls all 46 contacts by their printed label. */
+static const test_contact test_contacts[] = {
+    {RETROK_0, 0, 0x01}, {RETROK_1, 0, 0x02}, {RETROK_2, 0, 0x04},
+    {RETROK_3, 0, 0x08}, {RETROK_4, 0, 0x10}, {RETROK_5, 0, 0x20},
+    {RETROK_6, 0, 0x40}, {RETROK_7, 0, 0x80},
+    {RETROK_8, 1, 0x01}, {RETROK_9, 1, 0x02}, {RETROK_SPACE, 1, 0x10},
+    {RETROK_QUESTION, 1, 0x20}, {RETROK_l, 1, 0x40}, {RETROK_p, 1, 0x80},
+    {RETROK_PLUS, 2, 0x01}, {RETROK_w, 2, 0x02}, {RETROK_e, 2, 0x04},
+    {RETROK_r, 2, 0x08}, {RETROK_t, 2, 0x10}, {RETROK_u, 2, 0x20},
+    {RETROK_i, 2, 0x40}, {RETROK_o, 2, 0x80},
+    {RETROK_q, 3, 0x01}, {RETROK_s, 3, 0x02}, {RETROK_d, 3, 0x04},
+    {RETROK_f, 3, 0x08}, {RETROK_g, 3, 0x10}, {RETROK_h, 3, 0x20},
+    {RETROK_j, 3, 0x40}, {RETROK_k, 3, 0x80},
+    {RETROK_a, 4, 0x01}, {RETROK_z, 4, 0x02}, {RETROK_x, 4, 0x04},
+    {RETROK_c, 4, 0x08}, {RETROK_v, 4, 0x10}, {RETROK_b, 4, 0x20},
+    {RETROK_m, 4, 0x40}, {RETROK_PERIOD, 4, 0x80},
+    {RETROK_MINUS, 5, 0x01}, {RETROK_ASTERISK, 5, 0x02},
+    {RETROK_SLASH, 5, 0x04}, {RETROK_EQUALS, 5, 0x08},
+    {RETROK_y, 5, 0x10}, {RETROK_n, 5, 0x20},
+    {RETROK_CLEAR, 5, 0x40}, {RETROK_RETURN, 5, 0x80}
+};
+
+_Static_assert(sizeof(test_contacts) / sizeof(test_contacts[0]) == 46,
+               "the fake keyboard must accept all 46 mapped contacts");
+
 static int16_t input_state(unsigned port, unsigned device, unsigned index, unsigned id)
 {
     static const unsigned expected_ids[5] = {
@@ -149,12 +186,30 @@ static int16_t input_state(unsigned port, unsigned device, unsigned index, unsig
         RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
         RETRO_DEVICE_ID_JOYPAD_B
     };
-    const unsigned query = host.input_calls++;
-    if (query >= 5 || port != 0 || device != RETRO_DEVICE_JOYPAD || index != 0 ||
-        id != expected_ids[query]) {
-        ++host.input_bad;
-        return 0;
+    ++host.input_calls;
+    if (device == RETRO_DEVICE_KEYBOARD) {
+        const unsigned query = host.keyboard_calls++;
+        const test_contact *contact = &test_contacts[query % 46];
+        if (port != 0 || index != 0 || id != contact->key) {
+            ++host.input_bad;
+            return 0;
+        }
+        return (host.keyboard_rows[contact->row] & contact->mask) != 0 ? 1 : 0;
     }
+    if (device == RETRO_DEVICE_JOYPAD) {
+        if (port > 1 || index != 0) {
+            ++host.input_bad;
+            return 0;
+        }
+        const unsigned query =
+            port == 0 ? host.port0_calls++ : host.port1_calls++;
+        if (id != expected_ids[query % 5]) {
+            ++host.input_bad;
+            return 0;
+        }
+        return (host.buttons[port] & (uint16_t)(1u << (query % 5))) != 0 ? 1 : 0;
+    }
+    ++host.input_bad;
     return 0;
 }
 
@@ -163,6 +218,9 @@ static void reset_observation(void)
     host.video_calls = 0;
     host.poll_calls = 0;
     host.input_calls = 0;
+    host.keyboard_calls = 0;
+    host.port0_calls = 0;
+    host.port1_calls = 0;
     host.audio_frames = 0;
     host.batch_calls = 0;
     host.input_bad = 0;
@@ -338,10 +396,13 @@ static int exercise_first_frame(api *functions, const char *fixture_dir,
     REQUIRE(functions->load_game(&game));
     install_run_callbacks(functions);
     reset_observation();
+    host.expected_input_calls = 56;
     functions->run();
     REQUIRE(host.video_calls == 1);
     REQUIRE(host.poll_calls == 1);
     REQUIRE(host.input_calls == host.expected_input_calls);
+    REQUIRE(host.keyboard_calls == 46);
+    REQUIRE(host.port0_calls == 5 && host.port1_calls == 5);
     REQUIRE(host.input_bad == 0 && host.callback_bad == 0);
     REQUIRE(host.audio_frames == 780);
     REQUIRE(host.shutdown_calls == 0);
@@ -493,10 +554,12 @@ static int exercise_routing(api *functions, const uint8_t *docking,
     REQUIRE(functions->load_game(&docking_game));
     install_run_callbacks(functions);
     reset_observation();
+    host.expected_input_calls = 5;
     functions->run();
     REQUIRE(host.video_calls == 1);
     REQUIRE(host.poll_calls == 1);
     REQUIRE(host.input_calls == 5);
+    REQUIRE(host.keyboard_calls == 0 && host.port1_calls == 0);
     REQUIRE(host.system_directory_calls == system_before);
     functions->unload_game();
 

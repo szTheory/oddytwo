@@ -6,9 +6,10 @@
 /* Original synthetic stock fixtures. No owner bytes are used. The BIOS selects
    the VDC-only path and jumps to the cartridge. The stock cartridge scans
    keyboard row 1, joystick port 0 and joystick port 1, then copies the three
-   reads into three distinct VDC sprite attribute registers so the follow-on
-   input tests can observe them. The trap cartridge's first byte is the
-   project's unsupported-opcode trap. */
+   reads into the three sprites' attribute registers. The sprites sit at fixed
+   Y positions 40, 80 and 120 with the same X, so each input class shows up in
+   its own on-screen region. The trap cartridge's first byte is the project's
+   unsupported-opcode trap. */
 
 #define BIOS_EXTENT 1024u
 #define CHARSET_EXTENT 512u
@@ -64,10 +65,10 @@ static const uint8_t guest_program[] = {
     0xB9u, 0x00u, 0x23u, 0x28u, 0x91u, /* sprite 0 Y=40 */
     0xB9u, 0x01u, 0x23u, 0x0Au, 0x91u, /* sprite 0 X=10 */
     0xB9u, 0x80u, 0x23u, 0x01u, 0x91u, /* sprite 0 shape */
-    0xB9u, 0x04u, 0x23u, 0x3Cu, 0x91u, /* sprite 1 Y=60 */
+    0xB9u, 0x04u, 0x23u, 0x50u, 0x91u, /* sprite 1 Y=80 */
     0xB9u, 0x05u, 0x23u, 0x0Au, 0x91u, /* sprite 1 X=10 */
     0xB9u, 0x88u, 0x23u, 0x01u, 0x91u, /* sprite 1 shape */
-    0xB9u, 0x08u, 0x23u, 0x50u, 0x91u, /* sprite 2 Y=80 */
+    0xB9u, 0x08u, 0x23u, 0x78u, 0x91u, /* sprite 2 Y=120 */
     0xB9u, 0x09u, 0x23u, 0x0Au, 0x91u, /* sprite 2 X=10 */
     0xB9u, 0x90u, 0x23u, 0x01u, 0x91u, /* sprite 2 shape */
     0xB9u, 0xA0u, 0x23u, 0x20u, 0x91u, /* display on */

@@ -50,7 +50,7 @@ static retro_audio_sample_batch_t audio_batch;
 static retro_input_poll_t input_poll;
 static retro_input_state_t input_state;
 static retro_log_printf_t log_message;
-static bool controller_connected = true;
+static bool controller_connected[2] = {true, true};
 
 static struct {
     oddytwo_machine *machine;
@@ -231,7 +231,8 @@ void retro_deinit(void)
 {
     retro_unload_game();
     log_message = NULL;
-    controller_connected = true;
+    controller_connected[0] = true;
+    controller_connected[1] = true;
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
@@ -328,26 +329,82 @@ void retro_reset(void)
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-    if (port == 0) controller_connected = device == RETRO_DEVICE_JOYPAD;
+    if (port < 2) controller_connected[port] = device == RETRO_DEVICE_JOYPAD;
 }
 
-static uint8_t read_controller(void)
+/* One electrical keyboard contact: the RetroArch keycode, the P2 row it sits on
+   and the bit that selects its column in oddytwo_input_state.keyboard_rows. */
+typedef struct key_contact {
+    unsigned key;
+    uint8_t row;
+    uint8_t mask;
+} key_contact;
+
+/* The 46 mapped contacts from docs/native-api.md, in printed-label order. Only
+   lowercase letter keycodes exist in the libretro ABI, so L/P/W/E/.../Y/N use
+   RETROK_l, RETROK_p, RETROK_w and so on. */
+static const key_contact key_contacts[] = {
+    {RETROK_0, 0, 0x01}, {RETROK_1, 0, 0x02}, {RETROK_2, 0, 0x04},
+    {RETROK_3, 0, 0x08}, {RETROK_4, 0, 0x10}, {RETROK_5, 0, 0x20},
+    {RETROK_6, 0, 0x40}, {RETROK_7, 0, 0x80},
+    {RETROK_8, 1, 0x01}, {RETROK_9, 1, 0x02}, {RETROK_SPACE, 1, 0x10},
+    {RETROK_QUESTION, 1, 0x20}, {RETROK_l, 1, 0x40}, {RETROK_p, 1, 0x80},
+    {RETROK_PLUS, 2, 0x01}, {RETROK_w, 2, 0x02}, {RETROK_e, 2, 0x04},
+    {RETROK_r, 2, 0x08}, {RETROK_t, 2, 0x10}, {RETROK_u, 2, 0x20},
+    {RETROK_i, 2, 0x40}, {RETROK_o, 2, 0x80},
+    {RETROK_q, 3, 0x01}, {RETROK_s, 3, 0x02}, {RETROK_d, 3, 0x04},
+    {RETROK_f, 3, 0x08}, {RETROK_g, 3, 0x10}, {RETROK_h, 3, 0x20},
+    {RETROK_j, 3, 0x40}, {RETROK_k, 3, 0x80},
+    {RETROK_a, 4, 0x01}, {RETROK_z, 4, 0x02}, {RETROK_x, 4, 0x04},
+    {RETROK_c, 4, 0x08}, {RETROK_v, 4, 0x10}, {RETROK_b, 4, 0x20},
+    {RETROK_m, 4, 0x40}, {RETROK_PERIOD, 4, 0x80},
+    {RETROK_MINUS, 5, 0x01}, {RETROK_ASTERISK, 5, 0x02},
+    {RETROK_SLASH, 5, 0x04}, {RETROK_EQUALS, 5, 0x08},
+    {RETROK_y, 5, 0x10}, {RETROK_n, 5, 0x20},
+    {RETROK_CLEAR, 5, 0x40}, {RETROK_RETURN, 5, 0x80}
+};
+
+_Static_assert(sizeof(key_contacts) / sizeof(key_contacts[0]) == 46,
+               "the stock keyboard table must hold all 46 mapped contacts");
+
+static void read_keyboard(uint8_t rows[8])
+{
+    memset(rows, 0, 8);
+    for (size_t contact = 0;
+         contact < sizeof(key_contacts) / sizeof(key_contacts[0]); ++contact) {
+        if (input_state(0, RETRO_DEVICE_KEYBOARD, 0, key_contacts[contact].key)) {
+            rows[key_contacts[contact].row] |= key_contacts[contact].mask;
+        }
+    }
+}
+
+static uint8_t read_controller(unsigned port)
 {
     static const unsigned buttons[] = {
         RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_RIGHT,
         RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
         RETRO_DEVICE_ID_JOYPAD_B
     };
-    input_poll();
+    if (port >= 2 || !controller_connected[port]) return 0;
     uint8_t pressed = 0;
-    if (controller_connected) {
-        for (unsigned bit = 0; bit < sizeof(buttons) / sizeof(buttons[0]); ++bit) {
-            if (input_state(0, RETRO_DEVICE_JOYPAD, 0, buttons[bit])) {
-                pressed |= (uint8_t)(1u << bit);
-            }
+    for (unsigned bit = 0; bit < sizeof(buttons) / sizeof(buttons[0]); ++bit) {
+        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, buttons[bit])) {
+            pressed |= (uint8_t)(1u << bit);
         }
     }
     return pressed;
+}
+
+/* Assemble the stock snapshot. Keyboard text entry and joystick player mapping
+   are separate input classes: the 46 key contacts fill keyboard_rows and each
+   port fills its own joystick_ports byte. Keyboard bits are never copied into
+   joystick port 0. */
+static void read_stock_input(oddytwo_input_state *state)
+{
+    memset(state, 0, sizeof(*state));
+    read_keyboard(state->keyboard_rows);
+    state->joystick_ports[0] = read_controller(0);
+    state->joystick_ports[1] = read_controller(1);
 }
 
 static void deliver_audio(size_t count)
@@ -412,9 +469,16 @@ void retro_run(void)
         stop_session("guest clock exhausted");
         return;
     }
+    input_poll();
+    oddytwo_input_state state = {0};
+    if (session.route_kind == route_stock) {
+        read_stock_input(&state);
+    } else {
+        state.joystick_ports[0] = read_controller(0);
+    }
     const oddytwo_input_event event = {
         .guest_tick = session.tick,
-        .state = {.joystick_ports = {read_controller(), 0}}
+        .state = state
     };
     const uint64_t target = session.tick + work;
     if (oddytwo_machine_enqueue_input(session.machine, &event, 1) !=
