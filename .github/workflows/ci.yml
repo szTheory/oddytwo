@@ -49,6 +49,8 @@ jobs:
         run: tools/check-bundled-readme.sh docs/steam-deck.md
       - name: Bundled README gate self-test
         run: sh tools/check-bundled-readme-selftest.sh
+      - name: Check the compatibility matrix is one scoped row
+        run: tools/check-compatibility-matrix.sh
       - name: Self-test the character fixture checker
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest
