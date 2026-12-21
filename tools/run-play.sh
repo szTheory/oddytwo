@@ -517,7 +517,15 @@ run_play_controls() {
     control_play_no_joystick
     control_play_wrong_port
     control_play_no_fire
-    printf 'play controls: no-joystick and wrong-port did not move the ship; no-fire did not score; every control kept the cart entry\n'
+    no_joystick_delta=$(json_field "$output_dir/control-no-joystick.json" score_delta)
+    wrong_port_delta=$(json_field "$output_dir/control-wrong-port.json" score_delta)
+    [ "$no_joystick_delta" = "$wrong_port_delta" ] ||
+        fail control-baseline-mismatch \
+            "no-joystick ($no_joystick_delta) and wrong-port ($wrong_port_delta) score deltas differ"
+    [ "$(json_field "$output_dir/control-no-fire.json" score_delta)" = "0" ] ||
+        fail control-no-fire-scored \
+            "no-fire did not leave the score at zero"
+    printf 'play controls: no-joystick and wrong-port did not move the ship and share the same collision baseline; no-fire did not score; every control kept the cart entry\n'
 }
 
 # The derivation is a local-only step: the probe under .local/play/ links the

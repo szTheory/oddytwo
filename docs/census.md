@@ -223,8 +223,10 @@ The game awards its 1/3/10 points through a shared UFO collision handler; a
 stationary ship still collides with UFOs, so the no-joystick and wrong-port
 controls prove the absence of ship movement rather than a zero score. The
 no-fire control proves the score requires fire: with the same movement and no
-fire presses, the score stays 0. A control that moves the ship when it should
-not, scores when it should not, or loses the cart entry fails the script.
+fire presses, the score stays 0. The script also requires the no-joystick and
+wrong-port score deltas to match, so both controls leave the same collision
+baseline. A control that moves the ship when it should not, scores when it
+should not, or loses the cart entry fails the script.
 
 ### Play bounded limits
 
