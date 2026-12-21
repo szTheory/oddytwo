@@ -118,7 +118,7 @@ audible sample 328 at tick 29848 with value 32767 and the last audible sample
 1311 at tick 119301 with value 21844, with 176 nonzero of 1315 samples. The
 evidence identity is the firmware
 `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, the tune
-source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 55
+source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 60
 cases per lane and 24 required proof markers. This qualifies the named synthetic
 route only, not stock firmware, host audio playback, physical hardware or PAL
 tone.
