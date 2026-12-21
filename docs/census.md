@@ -243,10 +243,12 @@ should not, or loses the cart entry fails the script.
 - Noise, LUM and T1 are not required by the trace; they remain out of scope.
 - Beam phase follows the documented `X = dot/2`, `Y = line & 0xFF` formula
   rather than a per-read MAME comparison.
-- Object and grid write gating is a bounded limit with zero counts: the
-  60-second play report records `object_writes_display_enabled = 0` and
-  `grid_writes_grid_enabled = 0`. The existing object gate already ignores
-  object writes while display bit 5 is set; no new gate is added.
+- Object and grid write gating is a bounded limit with zero observed counts:
+  the 60-second play report records `object_writes_display_enabled = 0` and
+  `grid_writes_grid_enabled = 0`, and the play lane asserts both. Quad and
+  regular-character writes are gated while display bit 5 is set; sprite-control
+  writes (`00h–0Fh`) are stored unconditionally, a bounded divergence from the
+  reference that the zero count keeps inert for the named cart.
 
 ### Admission controls
 

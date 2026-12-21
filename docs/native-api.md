@@ -165,8 +165,10 @@ sub-objects sit on a 16-pixel pitch, the fourth sub-object's pointer fixes the
 character height, each glyph row is read MSB-first, and the color is
 `8 + ((color >> 1) & 7)`. Writes apply the MAME `fix_register_mirrors` rule:
 quad Y/X registers mirror within each 16-byte block, and `A0h–AFh` mirrors at
-`B0h–BFh`. Object writes are ignored while the display is enabled, matching the
-reference. The `C00h–FFFh` program mirror is verified by the existing
+`B0h–BFh`. Quad (`40h–7Fh`) and regular-character (`10h–3Fh`) writes are ignored
+while the display is enabled; sprite-control writes (`00h–0Fh`) are stored
+unconditionally, a bounded divergence from the reference. The `C00h–FFFh`
+program mirror is verified by the existing
 `cpu_page_bank` case.
 
 The following are explicit bounded limits rather than implemented behavior:
@@ -178,8 +180,11 @@ The following are explicit bounded limits rather than implemented behavior:
   them.
 - `B0h–BFh` reads are a bounded limit at the machine layer; only the writes
   mirror to `A0h–AFh`.
-- Object and grid write gating while display or grid is enabled is a bounded
-  limit pending the census write counts.
+- Object and grid write gating is a bounded limit with zero observed counts:
+  the named cart records `object_writes_display_enabled = 0` and
+  `grid_writes_grid_enabled = 0`. Quad and regular-character writes are gated
+  while display bit 5 is set; sprite-control writes (`00h–0Fh`) are stored
+  unconditionally, a bounded divergence pending a cart that requires the gate.
 
 ## Hello replacement guest ABI
 
