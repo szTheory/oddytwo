@@ -59,7 +59,11 @@ done
 [ -n "$cart" ] || cart=$media/o2_30.bin
 [ -n "$charset" ] || charset=$media/charset_i8244.bin
 
-if [ ! -d "$media" ] || [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
+# Only the three media files are required. An explicit --bios/--cart/--charset
+# overrides the default media directory, so an absent $media directory must not
+# turn a complete explicit tuple into a not-run report; digest_for falls back
+# to hashing when $media/SHA256SUMS is absent.
+if [ ! -f "$bios" ] || [ ! -f "$cart" ] || [ ! -f "$charset" ]; then
     mkdir -p "$output_dir"
     printf '{"schema": "oddytwo-play-v1", "status": "not run — owner media absent"}\n' \
         >"$output_dir/not-run.json"
