@@ -1136,6 +1136,9 @@ static int case_cpu_opcode_coverage(void)
         uint8_t stride;
         uint8_t cycles;
     } admitted_range;
+    /* This manifest is the refusal authority: an unlisted byte must trap at its
+       PC without retiring, and the manifest is updated only alongside a literal
+       vector that proves the newly admitted opcode. */
     static const admitted_range expected[] = {
         {0x00u,0x00u,1u,1u}, {0x23u,0x23u,1u,2u},
         {0xB8u,0xBFu,1u,2u}, {0xB0u,0xB1u,1u,2u},
