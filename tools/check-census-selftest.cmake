@@ -199,4 +199,110 @@ expect_fragment(synthetic "${report_a}" "\"clock_da_tick\": null")
 expect_fragment(synthetic "${report_a}" "\"select_game_frame\": null")
 expect_fragment(synthetic "${report_a}" "\"cart_entry_accumulator\": null")
 
+# 11. A deterministic schedule applies at absolute guest ticks with no
+#     defaults. Press Space (row 1, mask 10h) at tick 8 and release at tick 64
+#     on the long-running diagnostic route: exactly two snapshots are applied.
+set(schedule_file "${WORK_DIR}/schedule.txt")
+file(WRITE "${schedule_file}"
+  "# press then release Space (row 1, mask 10h)\n8 key 1 0x10\n64 key 1 0x00\n")
+set(report_schedule "${WORK_DIR}/report-schedule.json")
+execute_process(
+  COMMAND "${CENSUS_EXECUTABLE}"
+    --bios "${DIAGNOSTIC_SHIM}"
+    --cart "${DIAGNOSTIC_CARTRIDGE}"
+    --charset "${CHARACTER_TABLE}"
+    --bios-digest "${diag_shim_hash}"
+    --cart-digest "${diag_cartridge_hash}"
+    --charset-digest "${charset_hash}"
+    --frames 4
+    --schedule "${schedule_file}"
+    --output "${report_schedule}"
+  RESULT_VARIABLE result
+  OUTPUT_VARIABLE stdout
+  ERROR_VARIABLE stderr
+)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "census schedule: expected success, got ${result}:\n${stdout}${stderr}")
+endif()
+expect_fragment(schedule "${report_schedule}" "\"input_events_applied\": 2,")
+
+# 12. The scheduled run repeats byte-identically.
+set(report_schedule_b "${WORK_DIR}/report-schedule-b.json")
+execute_process(
+  COMMAND "${CENSUS_EXECUTABLE}"
+    --bios "${DIAGNOSTIC_SHIM}"
+    --cart "${DIAGNOSTIC_CARTRIDGE}"
+    --charset "${CHARACTER_TABLE}"
+    --bios-digest "${diag_shim_hash}"
+    --cart-digest "${diag_cartridge_hash}"
+    --charset-digest "${charset_hash}"
+    --frames 4
+    --schedule "${schedule_file}"
+    --output "${report_schedule_b}"
+  RESULT_VARIABLE result
+  OUTPUT_VARIABLE stdout
+  ERROR_VARIABLE stderr
+)
+if(NOT result EQUAL 0)
+  message(FATAL_ERROR "census schedule repeat: expected success, got ${result}:\n${stdout}${stderr}")
+endif()
+file(SHA256 "${report_schedule}" schedule_hash_a)
+file(SHA256 "${report_schedule_b}" schedule_hash_b)
+if(NOT schedule_hash_a STREQUAL schedule_hash_b)
+  message(FATAL_ERROR "census schedule: repeat runs produced different reports")
+endif()
+
+# 13. A decreasing or malformed schedule is refused and writes no report.
+set(bad_schedule "${WORK_DIR}/bad-schedule.txt")
+file(WRITE "${bad_schedule}" "64 key 1 0x10\n8 key 1 0x00\n")
+set(bad_report "${WORK_DIR}/report-bad-schedule.json")
+file(REMOVE "${bad_report}")
+execute_process(
+  COMMAND "${CENSUS_EXECUTABLE}"
+    --bios "${DIAGNOSTIC_SHIM}"
+    --cart "${DIAGNOSTIC_CARTRIDGE}"
+    --charset "${CHARACTER_TABLE}"
+    --bios-digest "${diag_shim_hash}"
+    --cart-digest "${diag_cartridge_hash}"
+    --charset-digest "${charset_hash}"
+    --frames 4
+    --schedule "${bad_schedule}"
+    --output "${bad_report}"
+  RESULT_VARIABLE bad_result
+  OUTPUT_VARIABLE bad_stdout
+  ERROR_VARIABLE bad_stderr
+)
+if(bad_result EQUAL 0)
+  message(FATAL_ERROR "census schedule: decreasing schedule was accepted:\n${bad_stdout}${bad_stderr}")
+endif()
+if(EXISTS "${bad_report}")
+  message(FATAL_ERROR "census schedule: a refused schedule wrote a report")
+endif()
+
+set(malformed_schedule "${WORK_DIR}/malformed-schedule.txt")
+file(WRITE "${malformed_schedule}" "8 key 1\n")
+set(malformed_report "${WORK_DIR}/report-malformed-schedule.json")
+file(REMOVE "${malformed_report}")
+execute_process(
+  COMMAND "${CENSUS_EXECUTABLE}"
+    --bios "${DIAGNOSTIC_SHIM}"
+    --cart "${DIAGNOSTIC_CARTRIDGE}"
+    --charset "${CHARACTER_TABLE}"
+    --bios-digest "${diag_shim_hash}"
+    --cart-digest "${diag_cartridge_hash}"
+    --charset-digest "${charset_hash}"
+    --frames 4
+    --schedule "${malformed_schedule}"
+    --output "${malformed_report}"
+  RESULT_VARIABLE malformed_result
+  OUTPUT_VARIABLE malformed_stdout
+  ERROR_VARIABLE malformed_stderr
+)
+if(malformed_result EQUAL 0)
+  message(FATAL_ERROR "census schedule: malformed schedule was accepted:\n${malformed_stdout}${malformed_stderr}")
+endif()
+if(EXISTS "${malformed_report}")
+  message(FATAL_ERROR "census schedule: a malformed schedule wrote a report")
+endif()
+
 message(STATUS "census self-test passed")

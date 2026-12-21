@@ -43,6 +43,7 @@ typedef struct census_options {
     const char *cart_digest;
     const char *charset_digest;
     const char *output_path;
+    const char *schedule_path;
     uint64_t frames;
     uint64_t work_limit;
 } census_options;
@@ -54,6 +55,7 @@ typedef struct census_result {
     uint64_t instructions;
     uint64_t video_frames;
     uint64_t audio_samples;
+    uint64_t input_events_applied;
     int trap_seen;
     uint16_t trap_pc;
     uint8_t trap_opcode;
@@ -100,10 +102,17 @@ static int parse_digest(const char *text, uint8_t out[32])
 static int parse_u64(const char *text, uint64_t *out)
 {
     if (text == NULL || *text == '\0' || out == NULL) return 0;
+    int base = 10;
+    const char *start = text;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        base = 16;
+        start = text + 2;
+        if (*start == '\0') return 0;
+    }
     errno = 0;
     char *end = NULL;
-    unsigned long long value = strtoull(text, &end, 10);
-    if (errno != 0 || end == text || *end != '\0') return 0;
+    unsigned long long value = strtoull(start, &end, base);
+    if (errno != 0 || end == start || *end != '\0') return 0;
     *out = (uint64_t)value;
     return 1;
 }
@@ -128,6 +137,8 @@ static int parse_arguments(int argc, char **argv, census_options *options)
             options->charset_digest = value;
         } else if (strcmp(name, "--output") == 0) {
             options->output_path = value;
+        } else if (strcmp(name, "--schedule") == 0) {
+            options->schedule_path = value;
         } else if (strcmp(name, "--frames") == 0) {
             if (!parse_u64(value, &options->frames)) return 0;
         } else if (strcmp(name, "--work-limit") == 0) {
@@ -148,6 +159,113 @@ static int read_exact(const char *path, uint8_t *bytes, size_t size)
     int error = ferror(input);
     int closed = fclose(input);
     return read_size == size && trailing == EOF && error == 0 && closed == 0;
+}
+
+/* Parse the deterministic input schedule. Each non-comment line is a change
+   record: a tick, then either "key <row> <mask>" or "joy <port> <mask>".
+   Records are applied to a running state and emitted as full snapshots, so the
+   census injects exactly the scheduled state and nothing else. */
+static int parse_schedule(const char *path,
+                          oddytwo_input_event events[ODDYTWO_INPUT_QUEUE_CAPACITY],
+                          size_t *out_count)
+{
+    static const uint8_t row_masks[8] = {
+        0xFFu, 0xF3u, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0x00u, 0x00u
+    };
+    FILE *input = fopen(path, "r");
+    if (input == NULL) {
+        fprintf(stderr, "census: schedule-open-failed\n");
+        return 0;
+    }
+
+    oddytwo_input_state running;
+    memset(&running, 0, sizeof(running));
+    size_t count = 0u;
+    uint64_t previous_tick = 0u;
+    int have_previous = 0;
+    char line[256];
+    int ok = 1;
+
+    while (ok && fgets(line, sizeof(line), input) != NULL) {
+        size_t length = strlen(line);
+        if (length > 0u && line[length - 1u] != '\n' && feof(input) == 0) {
+            fprintf(stderr, "census: schedule-line-too-long\n");
+            ok = 0;
+            break;
+        }
+        char *comment = strchr(line, '#');
+        if (comment != NULL) *comment = '\0';
+
+        char *tick_text = strtok(line, " \t\r\n");
+        if (tick_text == NULL) continue;
+        char *kind = strtok(NULL, " \t\r\n");
+        char *first_text = strtok(NULL, " \t\r\n");
+        char *second_text = strtok(NULL, " \t\r\n");
+        char *extra = strtok(NULL, " \t\r\n");
+
+        uint64_t tick = 0u;
+        uint64_t first = 0u;
+        uint64_t second = 0u;
+        if (kind == NULL || first_text == NULL || second_text == NULL ||
+            extra != NULL || !parse_u64(tick_text, &tick) ||
+            !parse_u64(first_text, &first) ||
+            !parse_u64(second_text, &second)) {
+            fprintf(stderr, "census: schedule-malformed-line\n");
+            ok = 0;
+            break;
+        }
+        if (have_previous != 0 && tick < previous_tick) {
+            fprintf(stderr, "census: schedule-decreasing-tick\n");
+            ok = 0;
+            break;
+        }
+        previous_tick = tick;
+        have_previous = 1;
+
+        if (strcmp(kind, "key") == 0) {
+            if (first > 7u || second > 0xFFu) {
+                fprintf(stderr, "census: schedule-invalid-key\n");
+                ok = 0;
+                break;
+            }
+            if ((second & (uint8_t)~row_masks[first]) != 0u) {
+                fprintf(stderr, "census: schedule-invalid-key-mask\n");
+                ok = 0;
+                break;
+            }
+            running.keyboard_rows[first] = (uint8_t)second;
+        } else if (strcmp(kind, "joy") == 0) {
+            if (first > 1u || second > 0x1Fu) {
+                fprintf(stderr, "census: schedule-invalid-joystick\n");
+                ok = 0;
+                break;
+            }
+            running.joystick_ports[first] = (uint8_t)second;
+        } else {
+            fprintf(stderr, "census: schedule-unknown-kind\n");
+            ok = 0;
+            break;
+        }
+
+        if (count >= ODDYTWO_INPUT_QUEUE_CAPACITY) {
+            fprintf(stderr, "census: schedule-too-many-records\n");
+            ok = 0;
+            break;
+        }
+        memset(&events[count], 0, sizeof(events[count]));
+        events[count].guest_tick = tick;
+        events[count].state = running;
+        ++count;
+    }
+
+    if (ferror(input) != 0) {
+        fprintf(stderr, "census: schedule-read-failed\n");
+        ok = 0;
+    }
+    fclose(input);
+    if (ok == 0) return 0;
+    *out_count = count;
+    return 1;
 }
 
 static void print_digest(FILE *out, const uint8_t digest[32])
@@ -300,6 +418,7 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
         result->guest_ticks = current_tick;
         result->work_units = total_work;
         result->instructions += run.instructions;
+        result->input_events_applied += run.applied_input_events;
 
         if (run.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE) {
             result->stop_reason = "unsupported-opcode";
@@ -365,6 +484,8 @@ static void write_report(FILE *out, const census_options *options,
     fprintf(out, "    \"instructions\": %" PRIu64 ",\n", result->instructions);
     fprintf(out, "    \"video_frames\": %" PRIu64 ",\n", result->video_frames);
     fprintf(out, "    \"audio_samples\": %" PRIu64 ",\n", result->audio_samples);
+    fprintf(out, "    \"input_events_applied\": %" PRIu64 ",\n",
+            result->input_events_applied);
     if (result->trap_seen != 0) {
         fprintf(out, "    \"first_trap\": {\"pc\": %u, \"opcode\": %u},\n",
                 (unsigned)result->trap_pc, (unsigned)result->trap_opcode);
@@ -426,7 +547,7 @@ int main(int argc, char **argv)
                 "usage: %s --bios <path> --cart <path> --charset <path> "
                 "--bios-digest <hex> --cart-digest <hex> "
                 "--charset-digest <hex> [--frames N] [--work-limit N] "
-                "[--output <path>]\n",
+                "[--schedule <path>] [--output <path>]\n",
                 argv[0]);
         return 2;
     }
@@ -441,9 +562,17 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    /* Parse and stage the deterministic schedule before any run. No default
+       key or joystick is ever injected; an absent schedule means no input. */
+    oddytwo_input_event schedule_events[ODDYTWO_INPUT_QUEUE_CAPACITY];
+    size_t schedule_count = 0u;
+    if (options.schedule_path != NULL &&
+        !parse_schedule(options.schedule_path, schedule_events, &schedule_count)) {
+        return 2;
+    }
+
     oddytwo_stock_media media;
-    memset(&media, 0, sizeof(media));
-    media.config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    memset(&media, 0, sizeof(media));    media.config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
     media.config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
     media.config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
     media.config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
@@ -470,6 +599,16 @@ int main(int argc, char **argv)
 
     census_result result;
     memset(&result, 0, sizeof(result));
+    if (schedule_count > 0u) {
+        oddytwo_status enqueue_status =
+            oddytwo_machine_enqueue_input(machine, schedule_events, schedule_count);
+        if (enqueue_status != ODDYTWO_STATUS_OK) {
+            fprintf(stderr, "census: schedule-enqueue-refused: %s\n",
+                    status_name(enqueue_status));
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+    }
     register_checkpoints(machine);
     int completed = run_census(machine, &options, &result);
     if (completed) collect_checkpoints(machine, &result);

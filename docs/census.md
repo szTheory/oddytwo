@@ -44,6 +44,7 @@ host paths or timestamps in the body:
   - `instructions`
   - `video_frames`
   - `audio_samples`
+  - `input_events_applied`
   - `first_trap` (`{"pc": <n>, "opcode": <n>}` or `null`)
   - `unhandled_vdc_read` (address or `null`)
   - `unhandled_vdc_write` (address or `null`)
@@ -61,6 +62,23 @@ Every checkpoint value is an integer or `null`.
 
 `stop_reason` is one of `target-reached`, `work-limit`, `unsupported-opcode` or
 `no-progress`.
+
+## Deterministic input schedule
+
+`--schedule <path>` applies a deterministic input timeline at absolute guest
+ticks. Each non-comment line is a change record: a tick, then either
+`key <row> <mask>` or `joy <port> <mask>`. Integers are decimal or `0x`-prefixed
+hex; `#` starts a comment. A change record updates a running input state, and
+the census enqueues a full snapshot of that state at the tick. Ticks must be
+nondecreasing, keyboard rows are `0–7`, row masks must match the machine's
+admitted masks (`FF/F3/FF/FF/FF/FF/00/00`), joystick ports are `0–1`, and
+joystick masks stay within `1F`. A malformed line, a decreasing tick, or more
+than 256 records fails closed with a named error and writes no report.
+
+There is no default key or joystick; an empty or absent schedule means no
+input. A schedule is the only input source, and the harness never injects a
+default event. The count of applied snapshots is reported as
+`input_events_applied`.
 
 A report contains only media sizes, SHA-256 values, PCs, opcodes, register
 addresses, counts and stop metadata. It never contains guest RAM, VDC register
