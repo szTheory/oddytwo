@@ -728,6 +728,48 @@ void oddytwo_machine_test_copy_vdc_observation(
     out_observation->unhandled_read_address = machine->vdc.unhandled_read_address;
     out_observation->unhandled_write_seen = machine->vdc.unhandled_write_seen;
     out_observation->unhandled_write_address = machine->vdc.unhandled_write_address;
+    out_observation->quad_nonoff_writes = machine->vdc.quad_nonoff_writes;
+    out_observation->object_writes_display_enabled =
+        machine->vdc.object_writes_display_enabled;
+    out_observation->grid_writes_grid_enabled =
+        machine->vdc.grid_writes_grid_enabled;
+    out_observation->sprite0_x_min = machine->vdc.sprite0_x_min;
+    out_observation->sprite0_x_max = machine->vdc.sprite0_x_max;
+    out_observation->sprite_seen = machine->vdc.sprite_seen;
+    out_observation->beam_x_min = machine->vdc.beam_x_min;
+    out_observation->beam_x_max = machine->vdc.beam_x_max;
+    out_observation->beam_x_seen = machine->vdc.beam_x_seen;
+    out_observation->beam_y_min = machine->vdc.beam_y_min;
+    out_observation->beam_y_max = machine->vdc.beam_y_max;
+    out_observation->beam_y_seen = machine->vdc.beam_y_seen;
+}
+
+void oddytwo_machine_test_copy_character_registers(
+    const oddytwo_machine *machine,
+    uint8_t out_registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                        [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS])
+{
+    if (machine == NULL || out_registers == NULL) return;
+    memcpy(out_registers, machine->vdc.regular_character,
+           sizeof(machine->vdc.regular_character));
+}
+
+oddytwo_status oddytwo_machine_test_read_external_ram(
+    const oddytwo_machine *machine,
+    uint8_t *out_bytes,
+    size_t *inout_capacity)
+{
+    if (machine == NULL || inout_capacity == NULL) {
+        return ODDYTWO_STATUS_INVALID_ARGUMENT;
+    }
+    size_t capacity = *inout_capacity;
+    *inout_capacity = ODDYTWO_EXTERNAL_RAM_BYTES;
+    if (out_bytes == NULL) return ODDYTWO_STATUS_OK;
+    if (capacity < ODDYTWO_EXTERNAL_RAM_BYTES) {
+        return ODDYTWO_STATUS_BUFFER_TOO_SMALL;
+    }
+    memcpy(out_bytes, machine->external_ram, ODDYTWO_EXTERNAL_RAM_BYTES);
+    return ODDYTWO_STATUS_OK;
 }
 
 void oddytwo_machine_test_watch_pc(oddytwo_machine *machine, uint16_t pc)

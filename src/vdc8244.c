@@ -110,10 +110,31 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
         return status;
     }
     if (address == VDC_BEAM_Y) {
-        return vdc->position_frozen != 0u ? vdc->latched_beam_y : beam_y(vdc);
+        uint8_t result = vdc->position_frozen != 0u ? vdc->latched_beam_y : beam_y(vdc);
+#ifdef ODDYTWO_TESTING
+        if (vdc->beam_y_seen == 0u) {
+            vdc->beam_y_seen = 1u;
+            vdc->beam_y_min = result;
+            vdc->beam_y_max = result;
+        } else {
+            if (result < vdc->beam_y_min) vdc->beam_y_min = result;
+            if (result > vdc->beam_y_max) vdc->beam_y_max = result;
+        }
+#endif
+        return result;
     }
     if (address == VDC_BEAM_X) {
         uint8_t result = vdc->position_frozen != 0u ? vdc->latched_beam_x : beam_x(vdc);
+#ifdef ODDYTWO_TESTING
+        if (vdc->beam_x_seen == 0u) {
+            vdc->beam_x_seen = 1u;
+            vdc->beam_x_min = result;
+            vdc->beam_x_max = result;
+        } else {
+            if (result < vdc->beam_x_min) vdc->beam_x_min = result;
+            if (result > vdc->beam_x_max) vdc->beam_x_max = result;
+        }
+#endif
         vdc->position_frozen = 0u;
         return result;
     }
@@ -142,11 +163,36 @@ static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
     if ((address & 0xE0u) == 0xA0u) {
         address = (uint8_t)(address & (uint8_t)~0x10u);
     }
+#ifdef ODDYTWO_TESTING
+    /* Census counters: object writes below 80h while the display is enabled
+       and grid writes while the grid is enabled are the writes MAME ignores. */
+    if (address < 0x80u && (vdc->display_control & VDC_DISPLAY_ENABLE) != 0u) {
+        ++vdc->object_writes_display_enabled;
+    }
+    if (address >= 0xC0u && address <= 0xE9u &&
+        (vdc->display_control & VDC_GRID_ENABLE) != 0u) {
+        ++vdc->grid_writes_grid_enabled;
+    }
+#endif
     if (address < 0x10u) {
         size_t sprite = address / 4u;
         switch (address & 0x03u) {
         case 0u: vdc->sprite_y[sprite] = value; break;
-        case 1u: vdc->sprite_x[sprite] = value; break;
+        case 1u:
+            vdc->sprite_x[sprite] = value;
+#ifdef ODDYTWO_TESTING
+            if (sprite == 0u) {
+                if (vdc->sprite_seen == 0u) {
+                    vdc->sprite_seen = 1u;
+                    vdc->sprite0_x_min = value;
+                    vdc->sprite0_x_max = value;
+                } else {
+                    if (value < vdc->sprite0_x_min) vdc->sprite0_x_min = value;
+                    if (value > vdc->sprite0_x_max) vdc->sprite0_x_max = value;
+                }
+            }
+#endif
+            break;
         case 2u: vdc->sprite_attribute[sprite] = value; break;
         default: break;
         }
@@ -219,6 +265,9 @@ static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
        unhandled: 40-7F are quad registers, the read-only or unused registers
        are ignored, and F0-FF is unmapped. */
     if (address >= 0x40u && address <= 0x7Fu) {
+#ifdef ODDYTWO_TESTING
+        if (value != 0xF8u) ++vdc->quad_nonoff_writes;
+#endif
         /* MAME gates object writes while the display is enabled. */
         if ((vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
             size_t offset = (size_t)(address - 0x40u);

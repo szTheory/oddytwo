@@ -176,6 +176,8 @@ reject_fragment(drain "${report_drain}" "output-pressure")
 # 8. The report never carries guest bytes and stays small regardless of frames.
 reject_fragment(drain "${report_drain}" "\"ram\"")
 reject_fragment(drain "${report_drain}" "\"pixels\"")
+reject_fragment(drain "${report_drain}" "\"score_bytes\"")
+reject_fragment(drain "${report_drain}" "\"register_values\"")
 file(SIZE "${report_drain}" drain_size)
 if(drain_size GREATER_EQUAL 4096)
   message(FATAL_ERROR "census drain: report is ${drain_size} bytes, expected under 4096")
@@ -304,5 +306,20 @@ endif()
 if(EXISTS "${malformed_report}")
   message(FATAL_ERROR "census schedule: a malformed schedule wrote a report")
 endif()
+
+# 14. The VDC counters classify the synthetic 40h write: one quad non-off
+#     write, with no display- or grid-gated writes.
+expect_fragment(synthetic "${report_a}" "\"quad_nonoff_writes\": 1,")
+expect_fragment(synthetic "${report_a}" "\"object_writes_display_enabled\": 0,")
+expect_fragment(synthetic "${report_a}" "\"grid_writes_grid_enabled\": 0,")
+
+# 15. A one-byte packed-BCD score address yields integer fields (all zero on
+#     the synthetic fixture's untouched external RAM).
+set(report_score "${WORK_DIR}/report-score.json")
+run_report(score "${report_score}" --score-address 0x00 --score-bytes 1
+           --score-space external)
+expect_fragment(score "${report_score}" "\"score_before\": 0,")
+expect_fragment(score "${report_score}" "\"score_after\": 0,")
+expect_fragment(score "${report_score}" "\"score_delta\": 0,")
 
 message(STATUS "census self-test passed")

@@ -45,6 +45,12 @@ host paths or timestamps in the body:
   - `video_frames`
   - `audio_samples`
   - `input_events_applied`
+  - `quad_nonoff_writes`, `object_writes_display_enabled`,
+    `grid_writes_grid_enabled` (counts)
+  - `sprite0_x_min`, `sprite0_x_max` (integer or `null`)
+  - `beam_x_min`, `beam_x_max`, `beam_y_min`, `beam_y_max` (integer or `null`)
+  - `select_game_glyph_cells`, `select_game_glyph_mismatches` (counts)
+  - `score_before`, `score_after`, `score_delta` (integer or `null`)
   - `first_trap` (`{"pc": <n>, "opcode": <n>}` or `null`)
   - `unhandled_vdc_read` (address or `null`)
   - `unhandled_vdc_write` (address or `null`)
@@ -79,6 +85,28 @@ There is no default key or joystick; an empty or absent schedule means no
 input. A schedule is the only input source, and the harness never injects a
 default event. The count of applied snapshots is reported as
 `input_events_applied`.
+
+## VDC counters, glyph proof and score
+
+The VDC observer records `quad_nonoff_writes` (writes to `40h–7Fh` with a value
+other than `F8h`), `object_writes_display_enabled` (writes below `80h` while
+display bit 5 is set) and `grid_writes_grid_enabled` (writes `C0h–E9h` while
+grid bit 3 is set). It records the sprite 0 X range on writes to `01h` and the
+`A4h`/`A5h` beam X/Y ranges on every read, each as an integer or `null`.
+
+`select_game_glyph_cells` counts regular-character cells at Y=`70h` and X=`28h`
+through `78h`. `select_game_glyph_mismatches` reproduces the renderer's
+regular-character geometry against the retained last completed frame: a set
+glyph bit must render the cell's character color `8 + ((color >> 1) & 7)`, and a
+clear bit must not. It is `0` when every cell matches the owner charset.
+
+`--score-address <hex>`, `--score-bytes <n>` (`n` is 1–3) and
+`--score-space internal|external` (default `external`, the cart's 128-byte RAM)
+select a packed-BCD score. The census performs a controlled named-address read
+before and after the run and reports `score_before`, `score_after` and
+`score_delta` as integers, decoding the bytes as little-endian packed BCD. The
+read yields only an integer; no RAM byte, register tuple or score byte is ever
+reported.
 
 A report contains only media sizes, SHA-256 values, PCs, opcodes, register
 addresses, counts and stop metadata. It never contains guest RAM, VDC register

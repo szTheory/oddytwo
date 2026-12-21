@@ -10,8 +10,11 @@
 
 /* The census is a testing-build tool: it drives one machine in bounded slices,
    drains completed A/V each slice, and records only metadata (sizes, digests,
-   PCs, opcodes, register addresses, counts and stop reasons). It never reads
-   or reports guest RAM, register values or frame pixels. */
+   PCs, opcodes, register addresses, counts, integer scores and stop reasons).
+   The score path performs a controlled named-address read before and after the
+   run that yields only an integer, which is distinct from reporting guest
+   bytes. The report never carries guest RAM, register values, frame pixels or
+   media bytes. */
 
 void oddytwo_machine_test_copy_vdc_observation(
     const oddytwo_machine *machine,
@@ -20,6 +23,14 @@ void oddytwo_machine_test_watch_pc(oddytwo_machine *machine, uint16_t pc);
 int oddytwo_machine_test_watch_result(const oddytwo_machine *machine, uint16_t pc,
                                       uint64_t *out_tick,
                                       uint8_t *out_accumulator);
+void oddytwo_machine_test_copy_character_registers(
+    const oddytwo_machine *machine,
+    uint8_t out_registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                        [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS]);
+oddytwo_status oddytwo_machine_test_read_external_ram(
+    const oddytwo_machine *machine,
+    uint8_t *out_bytes,
+    size_t *inout_capacity);
 
 enum {
     TICKS_PER_FRAME_CEIL = 5984, /* ceil(455 * 263 / 20) */
@@ -32,7 +43,8 @@ enum {
     CHECKPOINT_SELECT_GAME_PC = 0x2C3,
     CHECKPOINT_CART_ENTRY_PC = 0x408,
     CHECKPOINT_CART_START_PC = 0x500,
-    CHECKPOINT_CLOCK_DA_PC = 0x1CA
+    CHECKPOINT_CLOCK_DA_PC = 0x1CA,
+    CENSUS_EXTERNAL_RAM_BYTES = 128
 };
 
 typedef struct census_options {
@@ -46,6 +58,10 @@ typedef struct census_options {
     const char *schedule_path;
     uint64_t frames;
     uint64_t work_limit;
+    int score_enabled;
+    uint64_t score_address;
+    uint64_t score_bytes;
+    int score_external;
 } census_options;
 
 typedef struct census_result {
@@ -77,6 +93,24 @@ typedef struct census_result {
     uint64_t clock_da_tick;
     int cart_entry_accumulator_seen;
     uint8_t cart_entry_accumulator;
+    uint64_t quad_nonoff_writes;
+    uint64_t object_writes_display_enabled;
+    uint64_t grid_writes_grid_enabled;
+    int sprite_seen;
+    uint8_t sprite0_x_min;
+    uint8_t sprite0_x_max;
+    int beam_x_seen;
+    uint8_t beam_x_min;
+    uint8_t beam_x_max;
+    int beam_y_seen;
+    uint8_t beam_y_min;
+    uint8_t beam_y_max;
+    uint64_t glyph_cells;
+    uint64_t glyph_mismatches;
+    int score_present;
+    uint64_t score_before;
+    uint64_t score_after;
+    int64_t score_delta;
 } census_result;
 
 static int hex_value(char c)
@@ -139,6 +173,22 @@ static int parse_arguments(int argc, char **argv, census_options *options)
             options->output_path = value;
         } else if (strcmp(name, "--schedule") == 0) {
             options->schedule_path = value;
+        } else if (strcmp(name, "--score-address") == 0) {
+            if (!parse_u64(value, &options->score_address)) return 0;
+            options->score_enabled = 1;
+        } else if (strcmp(name, "--score-bytes") == 0) {
+            if (!parse_u64(value, &options->score_bytes) ||
+                options->score_bytes < 1u || options->score_bytes > 3u) {
+                return 0;
+            }
+        } else if (strcmp(name, "--score-space") == 0) {
+            if (strcmp(value, "internal") == 0) {
+                options->score_external = 0;
+            } else if (strcmp(value, "external") == 0) {
+                options->score_external = 1;
+            } else {
+                return 0;
+            }
         } else if (strcmp(name, "--frames") == 0) {
             if (!parse_u64(value, &options->frames)) return 0;
         } else if (strcmp(name, "--work-limit") == 0) {
@@ -324,6 +374,25 @@ static void observe(oddytwo_machine *machine, census_result *result)
         result->write_seen = 1;
         result->write_address = observation.unhandled_write_address;
     }
+    result->quad_nonoff_writes = observation.quad_nonoff_writes;
+    result->object_writes_display_enabled =
+        observation.object_writes_display_enabled;
+    result->grid_writes_grid_enabled = observation.grid_writes_grid_enabled;
+    if (observation.sprite_seen != 0u) {
+        result->sprite_seen = 1;
+        result->sprite0_x_min = observation.sprite0_x_min;
+        result->sprite0_x_max = observation.sprite0_x_max;
+    }
+    if (observation.beam_x_seen != 0u) {
+        result->beam_x_seen = 1;
+        result->beam_x_min = observation.beam_x_min;
+        result->beam_x_max = observation.beam_x_max;
+    }
+    if (observation.beam_y_seen != 0u) {
+        result->beam_y_seen = 1;
+        result->beam_y_min = observation.beam_y_min;
+        result->beam_y_max = observation.beam_y_max;
+    }
 }
 
 /* Register the six named PC watchpoints before the run. The census records
@@ -377,15 +446,115 @@ static void collect_checkpoints(oddytwo_machine *machine, census_result *result)
     }
 }
 
+/* Count the SELECT GAME character cells at Y=70h and X=28h..78h, and prove
+   each rendered glyph matches the owner charset. The comparison reproduces
+   the renderer's regular-character geometry exactly, then checks the retained
+   last completed frame: a set glyph bit must render the cell's character
+   color and a clear bit must not. Only counts and mismatches are reported. */
+static void observe_glyphs(oddytwo_machine *machine, const uint8_t *charset,
+                           const uint8_t *frame, census_result *result)
+{
+    static const uint8_t target_x[11] = {
+        0x28u, 0x30u, 0x38u, 0x40u, 0x48u, 0x50u, 0x58u,
+        0x60u, 0x68u, 0x70u, 0x78u
+    };
+    uint8_t registers[ODDYTWO_VDC_REGULAR_CHARACTERS]
+                      [ODDYTWO_VDC_REGULAR_CHARACTER_REGISTERS];
+    if (machine == NULL || charset == NULL || frame == NULL || result == NULL) {
+        return;
+    }
+    oddytwo_machine_test_copy_character_registers(machine, registers);
+
+    for (size_t character = 0u; character < ODDYTWO_VDC_REGULAR_CHARACTERS;
+         ++character) {
+        const uint8_t *cell = registers[character];
+        uint16_t y = cell[0];
+        uint16_t x = cell[1];
+        if (y != 0x70u) continue;
+        int selected = 0;
+        for (size_t index = 0u; index < 11u; ++index) {
+            if (x == target_x[index]) { selected = 1; break; }
+        }
+        if (selected == 0) continue;
+
+        ++result->glyph_cells;
+
+        uint8_t pointer_byte = cell[2];
+        uint8_t color = cell[3];
+        uint16_t x_start = (uint16_t)(2u * ((uint16_t)x + 5u));
+        uint16_t row_count = (uint16_t)(
+            7u - (((y >> 1u) + pointer_byte) & 0x07u));
+        if (row_count == 0u) row_count = 8u;
+        uint16_t table_base = (uint16_t)pointer_byte |
+                              (uint16_t)((uint16_t)(color & 0x01u) << 8u);
+        uint8_t expected = (uint8_t)(8u + ((color >> 1u) & 0x07u));
+        int mismatched = 0;
+
+        for (uint16_t line = y;
+             line < (uint16_t)(y + row_count * 2u) && mismatched == 0;
+             ++line) {
+            uint16_t relative_row = (uint16_t)((line - y) / 2u);
+            uint16_t table_offset = (uint16_t)(
+                (table_base + (y >> 1u) + relative_row) & 0x01FFu);
+            uint8_t row_bits = charset[table_offset];
+            for (uint16_t dot = x_start;
+                 dot < (uint16_t)(x_start + 16u); ++dot) {
+                uint16_t column = (uint16_t)((dot - x_start) / 2u);
+                int bit_set =
+                    (row_bits & (uint8_t)(0x80u >> column)) != 0u;
+                uint8_t actual = frame[(size_t)line * ODDYTWO_VIDEO_STRIDE_BYTES +
+                                       (size_t)dot];
+                if (bit_set != 0) {
+                    if (actual != expected) { mismatched = 1; break; }
+                } else {
+                    if (actual == expected) { mismatched = 1; break; }
+                }
+            }
+        }
+        if (mismatched != 0) ++result->glyph_mismatches;
+    }
+}
+
+/* Controlled named-address read: copy the selected RAM space into a local
+   buffer, extract the requested bytes and decode them as little-endian packed
+   BCD. Only the resulting integer is retained; no RAM byte is reported. */
+static int read_score(oddytwo_machine *machine, const census_options *options,
+                      uint64_t *out_score)
+{
+    uint8_t bytes[128];
+    size_t capacity = sizeof(bytes);
+    oddytwo_status status;
+    if (options->score_external != 0) {
+        status = oddytwo_machine_test_read_external_ram(machine, bytes, &capacity);
+    } else {
+        status = oddytwo_machine_read_ram(machine, bytes, &capacity);
+    }
+    if (status != ODDYTWO_STATUS_OK) return 0;
+
+    uint64_t value = 0u;
+    uint64_t scale = 1u;
+    for (uint64_t index = 0u; index < options->score_bytes; ++index) {
+        uint8_t byte = bytes[options->score_address + index];
+        value += (uint64_t)(((byte >> 4u) & 0x0Fu) * 10u +
+                            (byte & 0x0Fu)) * scale;
+        scale *= 100u;
+    }
+    *out_score = value;
+    return 1;
+}
+
 static int run_census(oddytwo_machine *machine, const census_options *options,
-                      census_result *result)
+                      const uint8_t *charset, census_result *result)
 {
     const uint64_t target = options->frames * (uint64_t)TICKS_PER_FRAME_CEIL;
-    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    /* The last drained frame persists across slices so the glyph comparison
+       can run once after the loop; it is never reported. */
+    uint8_t last_frame[ODDYTWO_VIDEO_FRAME_BYTES];
     oddytwo_audio_sample samples[ODDYTWO_AUDIO_QUEUE_CAPACITY];
     uint64_t current_tick = 0u;
     uint64_t total_work = 0u;
     unsigned no_progress = 0u;
+    memset(last_frame, 0, sizeof(last_frame));
     result->stop_reason = "target-reached";
 
     for (;;) {
@@ -410,7 +579,7 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
             return 0;
         }
 
-        drain_outputs(machine, pixels, samples, result);
+        drain_outputs(machine, last_frame, samples, result);
         observe(machine, result);
 
         current_tick += run.guest_ticks;
@@ -437,6 +606,10 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
             no_progress = 0u;
         }
     }
+
+    if (result->video_frames > 0u) {
+        observe_glyphs(machine, charset, last_frame, result);
+    }
     return 1;
 }
 
@@ -444,6 +617,15 @@ static void write_integer_field(FILE *out, const char *name, int present,
                                 uint64_t value, int trailing_comma)
 {
     fprintf(out, "      \"%s\": ", name);
+    if (present != 0) fprintf(out, "%" PRIu64, value);
+    else fprintf(out, "null");
+    fprintf(out, trailing_comma != 0 ? ",\n" : "\n");
+}
+
+static void write_result_integer(FILE *out, const char *name, int present,
+                                 uint64_t value, int trailing_comma)
+{
+    fprintf(out, "    \"%s\": ", name);
     if (present != 0) fprintf(out, "%" PRIu64, value);
     else fprintf(out, "null");
     fprintf(out, trailing_comma != 0 ? ",\n" : "\n");
@@ -486,6 +668,36 @@ static void write_report(FILE *out, const census_options *options,
     fprintf(out, "    \"audio_samples\": %" PRIu64 ",\n", result->audio_samples);
     fprintf(out, "    \"input_events_applied\": %" PRIu64 ",\n",
             result->input_events_applied);
+    fprintf(out, "    \"quad_nonoff_writes\": %" PRIu64 ",\n",
+            result->quad_nonoff_writes);
+    fprintf(out, "    \"object_writes_display_enabled\": %" PRIu64 ",\n",
+            result->object_writes_display_enabled);
+    fprintf(out, "    \"grid_writes_grid_enabled\": %" PRIu64 ",\n",
+            result->grid_writes_grid_enabled);
+    write_result_integer(out, "sprite0_x_min", result->sprite_seen,
+                         result->sprite0_x_min, 1);
+    write_result_integer(out, "sprite0_x_max", result->sprite_seen,
+                         result->sprite0_x_max, 1);
+    write_result_integer(out, "beam_x_min", result->beam_x_seen,
+                         result->beam_x_min, 1);
+    write_result_integer(out, "beam_x_max", result->beam_x_seen,
+                         result->beam_x_max, 1);
+    write_result_integer(out, "beam_y_min", result->beam_y_seen,
+                         result->beam_y_min, 1);
+    write_result_integer(out, "beam_y_max", result->beam_y_seen,
+                         result->beam_y_max, 1);
+    fprintf(out, "    \"select_game_glyph_cells\": %" PRIu64 ",\n",
+            result->glyph_cells);
+    fprintf(out, "    \"select_game_glyph_mismatches\": %" PRIu64 ",\n",
+            result->glyph_mismatches);
+    write_result_integer(out, "score_before", result->score_present,
+                         result->score_before, 1);
+    write_result_integer(out, "score_after", result->score_present,
+                         result->score_after, 1);
+    fprintf(out, "    \"score_delta\": ");
+    if (result->score_present != 0) fprintf(out, "%" PRId64, result->score_delta);
+    else fprintf(out, "null");
+    fprintf(out, ",\n");
     if (result->trap_seen != 0) {
         fprintf(out, "    \"first_trap\": {\"pc\": %u, \"opcode\": %u},\n",
                 (unsigned)result->trap_pc, (unsigned)result->trap_opcode);
@@ -537,6 +749,8 @@ int main(int argc, char **argv)
     memset(&options, 0, sizeof(options));
     options.frames = DEFAULT_FRAMES;
     options.work_limit = DEFAULT_WORK_LIMIT;
+    options.score_bytes = 1u;
+    options.score_external = 1;
 
     if (!parse_arguments(argc, argv, &options) || options.bios_path == NULL ||
         options.cart_path == NULL || options.charset_path == NULL ||
@@ -547,8 +761,19 @@ int main(int argc, char **argv)
                 "usage: %s --bios <path> --cart <path> --charset <path> "
                 "--bios-digest <hex> --cart-digest <hex> "
                 "--charset-digest <hex> [--frames N] [--work-limit N] "
-                "[--schedule <path>] [--output <path>]\n",
+                "[--schedule <path>] [--score-address <hex>] [--score-bytes N] "
+                "[--score-space internal|external] [--output <path>]\n",
                 argv[0]);
+        return 2;
+    }
+
+    uint64_t score_space_bytes = options.score_external != 0
+        ? (uint64_t)CENSUS_EXTERNAL_RAM_BYTES
+        : (uint64_t)ODDYTWO_RAM_BYTES;
+    if (options.score_enabled != 0 &&
+        (options.score_address >= score_space_bytes ||
+         options.score_bytes > score_space_bytes - options.score_address)) {
+        fprintf(stderr, "census: score range exceeds the selected RAM space\n");
         return 2;
     }
 
@@ -599,6 +824,16 @@ int main(int argc, char **argv)
 
     census_result result;
     memset(&result, 0, sizeof(result));
+    if (options.score_enabled != 0) {
+        uint64_t before = 0u;
+        if (!read_score(machine, &options, &before)) {
+            fprintf(stderr, "census: score-before-read-failed\n");
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        result.score_present = 1;
+        result.score_before = before;
+    }
     if (schedule_count > 0u) {
         oddytwo_status enqueue_status =
             oddytwo_machine_enqueue_input(machine, schedule_events, schedule_count);
@@ -610,8 +845,18 @@ int main(int argc, char **argv)
         }
     }
     register_checkpoints(machine);
-    int completed = run_census(machine, &options, &result);
+    int completed = run_census(machine, &options, charset, &result);
     if (completed) collect_checkpoints(machine, &result);
+    if (completed && options.score_enabled != 0) {
+        uint64_t after = 0u;
+        if (!read_score(machine, &options, &after)) {
+            fprintf(stderr, "census: score-after-read-failed\n");
+            oddytwo_machine_destroy(machine);
+            return 1;
+        }
+        result.score_after = after;
+        result.score_delta = (int64_t)after - (int64_t)result.score_before;
+    }
     oddytwo_machine_destroy(machine);
     if (!completed) {
         fprintf(stderr, "census: bounded run failed\n");

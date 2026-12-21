@@ -19,14 +19,25 @@ enum {
 };
 
 #ifdef ODDYTWO_TESTING
-/* Testing-only first-occurrence observer for the census harness. Never
-   compiled into the installed library; the ordinary struct layout is
-   unchanged. */
+/* Testing-only observer for the census harness. Never compiled into the
+   installed library; the ordinary struct layout is unchanged. */
 typedef struct oddytwo_vdc_observation {
     uint8_t unhandled_read_seen;
     uint8_t unhandled_read_address;
     uint8_t unhandled_write_seen;
     uint8_t unhandled_write_address;
+    uint64_t quad_nonoff_writes;
+    uint64_t object_writes_display_enabled;
+    uint64_t grid_writes_grid_enabled;
+    uint8_t sprite0_x_min;
+    uint8_t sprite0_x_max;
+    uint8_t sprite_seen;
+    uint8_t beam_x_min;
+    uint8_t beam_x_max;
+    uint8_t beam_x_seen;
+    uint8_t beam_y_min;
+    uint8_t beam_y_max;
+    uint8_t beam_y_seen;
 } oddytwo_vdc_observation;
 #endif
 
@@ -76,6 +87,18 @@ typedef struct oddytwo_vdc {
     uint8_t unhandled_read_address;
     uint8_t unhandled_write_seen;
     uint8_t unhandled_write_address;
+    uint64_t quad_nonoff_writes;
+    uint64_t object_writes_display_enabled;
+    uint64_t grid_writes_grid_enabled;
+    uint8_t sprite0_x_min;
+    uint8_t sprite0_x_max;
+    uint8_t sprite_seen;
+    uint8_t beam_x_min;
+    uint8_t beam_x_max;
+    uint8_t beam_x_seen;
+    uint8_t beam_y_min;
+    uint8_t beam_y_max;
+    uint8_t beam_y_seen;
 #endif
 } oddytwo_vdc;
 
