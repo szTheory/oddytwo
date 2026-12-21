@@ -220,11 +220,11 @@ changes exactly one input class. Each control writes
 `.local/play/control-<name>.json` and asserts the cart entry with accumulator
 `0x0C`.
 
-| Control | Change | Intended failure | Observed |
-|---------|--------|------------------|----------|
-| `no-joystick` | Remove every `joy` record | Ship X range unchanged | `sprite0_x_min` = `sprite0_x_max` = `0x51`; score delta 3 from UFO-ship collisions |
-| `wrong-port` | Rewrite every `joy` record from port 0 to port 1 | Ship X range unchanged | same as no-joystick |
-| `no-fire` | Remove only the FIRE presses, keep the movement | No score | Ship X range moves (`0x49..0x51`); score delta 0 |
+| Control | Change | Intended failure |
+|---------|--------|------------------|
+| `no-joystick` | Remove every `joy` record | Ship X range unchanged |
+| `wrong-port` | Rewrite every `joy` record from port 0 to port 1 | Ship X range unchanged |
+| `no-fire` | Remove only the FIRE presses, keep the movement | No score |
 
 The game awards its 1/3/10 points through a shared UFO collision handler; a
 stationary ship still collides with UFOs, so the no-joystick and wrong-port
