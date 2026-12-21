@@ -53,6 +53,8 @@ jobs:
         run: tools/check-compatibility-matrix.sh
       - name: Self-test the compatibility matrix lint
         run: sh tools/check-compatibility-matrix-selftest.sh
+      - name: Check owner-media lanes stay out of CI
+        run: sh tools/check-owner-media-lanes.sh --not-run-only
       - name: Self-test the character fixture checker
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest

@@ -154,9 +154,12 @@ must never be registered with `add_test`. CI stays green when `.local/stock/`
 is absent.
 
 These lanes feed the single public [compatibility matrix](compatibility.md).
-The play, census and libretro not-run reports carry `scope: local-only` and
-`ci_claim: false` once Plan 22-02 lands, so a clean checkout is never mistaken
-for CI evidence.
+The play, census and libretro not-run reports all carry `scope: local-only` and
+`ci_claim: false`, so a clean checkout is never mistaken for CI evidence.
+`tools/check-owner-media-lanes.sh --not-run-only` runs in Linux CI: it drives
+all three runners against an absent media tuple, asserts the four-field not-run
+contract, and proves none of the three runner names appears in the required
+CTest inventory or in any workflow.
 
 ## Owner-media play lane
 
