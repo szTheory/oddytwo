@@ -194,6 +194,8 @@ summary=$output_dir/summary.json
     printf '  "menu_frames": %s,\n' "$(json_field "$observations" menu_frames)"
     printf '  "cart_transition_frame": %s,\n' "$(json_field "$observations" cart_transition_frame)"
     printf '  "movement_observed": %s,\n' "$(json_field "$observations" movement_observed)"
+    printf '  "ship_x_min": %s,\n' "$(json_field "$observations" ship_x_min)"
+    printf '  "ship_x_max": %s,\n' "$(json_field "$observations" ship_x_max)"
     printf '  "frame_region_changed": %s,\n' "$(json_field "$observations" frame_region_changed)"
     printf '  "changed_block_count": %s,\n' "$(json_field "$observations" changed_block_count)"
     printf '  "score_delta_status": "deferred",\n'

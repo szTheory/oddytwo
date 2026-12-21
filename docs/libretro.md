@@ -83,16 +83,19 @@ stopping the session.
 
 The Docker/RetroArch smoke is local-only. It boots the stock tuple in
 RetroArch 1.14.0 under xvfb in the pinned Debian image, enters the cart with
-SPACE, moves the ship and records a 60-second run. Its output stays under the
-ignored `.local/verification/libretro-stock/` directory and its evidence JSON
-carries `ci_claim: false`; it is never a CTest case and never CI evidence. The
-smoke asserts a frame-region change (a whole-frame signature difference, ship
-and UFO motion included) rather than an isolated score read. The exact
-external RAM 0x13 packed-BCD score delta is not exposed through the libretro
-ABI, so it stays with the native play lane (`tools/run-play.sh`). The smoke
-starts the SPACE keydown as soon as the RetroArch window exists; a pre-run
-keydown fallback is documented for owners when the window only becomes
-addressable after the BIOS key poll.
+SPACE, starts a round with Fire, moves the ship with the mapped Left key and
+records a 60-second run. Its output stays under the ignored
+`.local/verification/libretro-stock/` directory and its evidence JSON carries
+`ci_claim: false`; it is never a CTest case and never CI evidence. The smoke
+asserts a sustained cart transition, a tracked ship movement (the ship is
+followed at full resolution because the coarse block grid cannot see a sprite
+that moves a few pixels) and a frame-region change (a whole-frame signature
+difference, ship and UFO motion included) rather than an isolated score read.
+The exact external RAM 0x13 packed-BCD score delta is not exposed through the
+libretro ABI, so it stays with the native play lane (`tools/run-play.sh`). The
+smoke holds the SPACE keydown before the RetroArch process starts, with a short
+settle so the X server processes it, then releases it after the BIOS key poll;
+input attribution remains the deterministic `libretro_stock` test's job.
 
 ## Upstream source
 
