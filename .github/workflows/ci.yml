@@ -51,6 +51,8 @@ jobs:
         run: sh tools/check-bundled-readme-selftest.sh
       - name: Check the compatibility matrix is one scoped row
         run: tools/check-compatibility-matrix.sh
+      - name: Self-test the compatibility matrix lint
+        run: sh tools/check-compatibility-matrix-selftest.sh
       - name: Self-test the character fixture checker
         run: >-
           cmake -DWORK_DIR=build/character-fixture-selftest
