@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.8.0-alpha.2...v0.9.0-alpha.2) (2026-12-24)
+
+
+### Features
+
+* qualify playable evidence and publish the compatibility matrix ([236dfa8](https://github.com/szTheory/oddytwo/commit/236dfa8ae8d158de1f33ad938383de08f9eec29e))
+
 ## [0.8.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.8.0-alpha.1...v0.8.0-alpha.2) (2026-12-20)
 
 
