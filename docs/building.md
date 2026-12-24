@@ -27,12 +27,16 @@ probe succeeds and the instrumented semantics execute; an unavailable probe is
 reported explicitly and is not an instrumented pass.
 
 Pull requests run the ordinary-lane configure, the portable CTest suite and the
-relocated native package smoke on Ubuntu as the `PR canonical gate` job. The
-full qualifier's installed-consumer source-read denial test uses Darwin
+relocated native package smoke on Ubuntu as the `PR canonical gate` job, plus
+the conventional-commit title check in the `pr-title` job and the Collision
+Fire route in the `fire-route` job. `guest_fire_tune` is excluded from the
+plain CTest runs and is owned by `fire-route` and the macOS full qualification,
+which run the executable directly so an exit-77 skip cannot pass as execution.
+The full qualifier's installed-consumer source-read denial test uses Darwin
 `sandbox-exec`, so macOS full qualification remains on the weekly, tag and
 manual lanes. The aggregate `ci-gate` job is the only required status check on
-`main`; it requires the Linux and PR gate jobs on pull requests and the macOS
-job on tag, schedule and manual runs.
+`main`; it requires the Linux, PR gate, `pr-title` and `fire-route` jobs on
+pull requests and the macOS job on tag, schedule and manual runs.
 
 The qualifier locks its selected output root, uses separate ordinary and
 sanitized build trees, and serializes both lanes. Do not run concurrent checks
@@ -64,6 +68,30 @@ unenforced denial policy. Together the report records seven package outcomes
 and seventeen consumer markers (24 required proof markers) in a full qualification, alongside the required case
 inventory and disposable report-mutation, lock, and interruption controls. The
 qualification report describes every required control class and its result.
+
+The version checker's `--no-tag` mode asserts that `version.txt` equals
+`.release-please-manifest.json` on every Linux job event; its tag mode remains
+the release gate.
+
+The protected-media guard runs on every Linux job event:
+
+```sh
+tools/check-protected-media.sh --index
+tools/check-protected-media.sh --history HEAD
+sh tools/check-protected-media-selftest.sh
+```
+
+Detection is by content digest, not by path or extension. The guard size-filters
+candidates and then compares SHA-256 values against `tools/protected-media.sha256`,
+which contains one-way identifiers only, never media bytes. `--index` scans the
+tracked blobs, `--history HEAD` scans every object reachable from the named
+revision, and `--archive <tar.gz>` scans the regular members of a release
+archive. Releases are cut from `main`, so `--history HEAD` covers the full
+history a release depends on; a blob that exists only on an unmerged branch is
+outside that release's history. Both packaging scripts run `--archive` on the
+tar.gz they produce before it is published, so a match aborts packaging. The
+self-test plants a synthetic match and proves each mode rejects it, so a guard
+that silently passes cannot land.
 
 The source denial observed here uses Darwin `sandbox-exec`, which is deprecated
 on macOS. A host without this backend cannot claim the same installed-consumer

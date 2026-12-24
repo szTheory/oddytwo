@@ -39,5 +39,8 @@ cmp "$package/README.md" "$root/docs/steam-deck.md"
 "$root/tools/check-bundled-readme.sh" "$package/README.md"
 
 tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+# Refuse a release archive that carries a known protected-media digest before
+# it is moved into the output directory.
+"$root/tools/check-protected-media.sh" --archive "$stage/$name.tar.gz"
 (cd "$stage" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 mv -- "$stage/$name.tar.gz" "$stage/$name.tar.gz.sha256" "$out/"

@@ -42,7 +42,7 @@ The synthetic external RAM owns 128 bytes and responds only at addresses 00h–7
 
 The selected VDC register subset follows shared sprite, grid, status, collision, and beam-strobe mechanisms in Intel's [8245 Rev 0 specification](https://devsaurus.github.io/mcs-48/mcs-48.pdf), printed pages 8–18 (PDF pages 58–67). That document describes an 8245 and supplies shared-family behavior; its PAL sync parameters do not qualify NTSC 8244 timing or physical Odyssey² beam edges.
 
-The private register map uses four interleaved sprite entries at 00h–0Fh: Y at `4*n`, X at `4*n+1`, the 8-bit attribute at `4*n+2`, and an unimplemented upper attribute byte at `4*n+3`. Sprite shape RAM writes span 80h–9Fh, eight bytes per sprite; the prior selected readback at 80h remains the only admitted shape read. A0h and A3h are write-only control and color latches. A1h is a read/acknowledge status word; A2h writes overlap-enable bits and reads/clears overlap status; A4h reads beam Y; A5h reads beam X and releases a frozen position latch. Unsupported reads return FFh and unsupported writes have no effect. Warm CPU reset preserves VDC state; creation and successful route replacement clear it.
+The private register map uses four interleaved sprite entries at 00h–0Fh: Y at `4*n`, X at `4*n+1`, the 8-bit attribute at `4*n+2`, and an unimplemented upper attribute byte at `4*n+3`. Sprite shape RAM writes span 80h–9Fh, eight bytes per sprite; the prior selected readback at 80h remains the only admitted shape read. A0h is a read/write control latch and A3h is a write-only color latch; an A0h read returns the latched control byte, so the BIOS gfxoff/gfxon read-modify-write preserves display state. A1h is a read/acknowledge status word; A2h writes overlap-enable bits and reads/clears overlap status; A4h reads beam Y; A5h reads beam X and releases a frozen position latch. Unsupported reads return FFh and unsupported writes have no effect. Warm CPU reset preserves VDC state; creation and successful route replacement clear it.
 
 Sprite attributes use Intel's bit layout: bits 3–5 are R/G/B, bit 2 doubles each shape pixel's horizontal and vertical extent, bit 1 enables odd/even-line smoothing, bit 0 adds the X9 delay, and bits 6–7 are ignored. The source delay table has 0, 140, or 280 ns entries. The synthetic raster maps those entries to 0, 1, or 2 integer horizontal samples; this conversion is a deterministic profile rule, not a physical NTSC timing claim. Normal shape pixels occupy 2 horizontal samples by 2 lines; duration uses 4 by 4. Sprite coordinates use `x = 2 * (X + 5)` and `y = Y`. Sprites always set the indexed-palette bright bit. At an overlap, the lowest sprite number supplies the visible color.
 
@@ -68,6 +68,7 @@ Each row lists literal opcode bytes; Rn means all eight encodings in the inclusi
 | 68–6F; 60–61; 78–7F; 70–71 | ADD Rn/@Ri; ADDC Rn/@Ri | 1 |
 | 48–4F; 40–41; 58–5F; 50–51; D8–DF; D0–D1 | ORL/ANL/XRL Rn/@Ri | 1 |
 | 27; 37; 97; A7; 47; 67; 77; E7; F7 | CLR A; CPL A; CLR C; CPL C; SWAP A; RRC A; RR A; RL A; RLC A | 1 |
+| 57 | DA A | 1 |
 | C5; D5; E5; F5; C7; D7; 85; 95; A5; B5 | SEL RB0/RB1/MB0/MB1; MOV A,PSW; MOV PSW,A; CLR/CPL F0; CLR/CPL F1 | 1 |
 | 04,24,44,64,84,A4,C4,E4; 14,34,54,74,94,B4,D4,F4 | JMP; CALL (all eight page selectors, using MB latch) | 2 |
 | 83; 93; B3; A3; E3 | RET; RETR; JMPP @A; MOVP A,@A; MOVP3 A,@A | 2 |
@@ -77,7 +78,7 @@ Each row lists literal opcode bytes; Rn means all eight encodings in the inclusi
 | 88; 89; 8A; 98; 99; 9A | ORL BUS/P1/P2,#; ANL BUS/P1/P2,# | 2 |
 | 42; 62; 45; 55; 65; 25; 35; 05; 15 | MOV A,T; MOV T,A; STRT CNT; STRT T; STOP TCNT; EN/DIS TCNTI; EN/DIS I | 1 |
 
-Other real MCS-48 instructions remain unsupported, including decimal adjust, 8243 expander operations, and clock-output control. Omitted does not mean NOP.
+Other real MCS-48 instructions remain unsupported: 8243 expander operations and clock-output control. Omitted does not mean NOP; any other byte traps at its PC with its opcode rather than executing as a no-op.
 
 ## Literal vectors and evidence
 
@@ -86,6 +87,7 @@ The vectors use manually chosen byte programs and expected values. They do not c
 | Case | Literal input | Expected result |
 | --- | --- | --- |
 | Arithmetic tracer | A=FFh; ADD A,#01h | A=00h, CY=1, AC=1; stores 00h/C8h/A5h at RAM 20h–22h and reaches the branch marker in 18 ticks |
+| DA A | A=9Bh/AC=0/C=0; A=0Fh/AC=0; A=0Fh/AC=1; A=99h/C=1; A=FAh; A=00h | A=01h/C=1/AC=0; A=15h; A=15h/AC=1; A=F9h/C=1; A=60h/C=1; A=00h. AC is read but never written; C is set by either adjustment. Intel §4 printed page 4-13; the BIOS clock routine uses it at disasm:o2romsrc:0x1CA/0x1D6/0x1EB/0x1FA |
 | Register banks | RB0 R0=11h; SEL RB1; RB1 R0=22h | Subsequent indirect stores retain 11h and 22h separately |
 | CALL/RET/PSW | At 400h: 94 20, initial PSW=A8h; subroutine executes CLR C, CLR F0, RET | RAM 08h=02h, RAM 09h=A4h; returns to 402h with SP=0 and PSW upper flags cleared |
 | Eight stack levels | CALLs at 400h, 410h, …, 470h to 410h, 420h, …, 480h | All eight RAM pairs contain their literal return PCs and saved A0h PSW upper nibble; SP wraps to zero; eight RETs unwind to 402h |
@@ -108,6 +110,8 @@ The vectors use manually chosen byte programs and expected values. They do not c
 Intel's DJNZ detailed entry says a jump starting at byte location 255 must target the following page. The same sequential-fetch page convention is applied to the conditional branch cases above; the 4FEh/4FFh tests prevent choosing the operand page by advancing PC too far. Program mapping and mirror behavior are additionally exercised through the public machine API.
 
 The cpu_opcode_coverage case holds its own opcode-range/cost manifest and dispatches each byte from 00h through FFh. Every listed byte must retire with its declared cost; every other byte must trap at the supplied PC with the supplied byte. Family vectors add meaningful initial and final state for register endpoints, both indirect pointers, arithmetic flags, stack, table flow, pins and outputs.
+
+The Phase 19 census reports `census:first_trap@null` at the 600-frame target, and the 60-second probe reports no trap; no opcode beyond `57` (DA A) is added. A future trap is an evidence event that requires a new literal vector or an explicit refusal, never a silent fallthrough.
 
 ## Time and hardware qualification boundary
 

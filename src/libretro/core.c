@@ -2,18 +2,46 @@
 #include "media.h"
 #include "oddytwo_version.h"
 #include "oddytwo/machine.h"
+#include "sha256.h"
 
+#include <inttypes.h>
+#include <stdio.h>
 #include <string.h>
 
 enum {
     dots_per_frame = 119665,
     dots_per_tick = 20,
-    sample_repeats = 12
+    sample_repeats = 12,
+    route_preview = 0,
+    route_stock = 1,
+    digest_bytes = 32
 };
 
 static const uint8_t preview_shim[ODDYTWO_SHIM_BYTES] = {0x84u, 0x00u};
 static const uint8_t shim_name[] = "Docking Beacon reset";
 static const uint8_t cart_name[] = "Docking Beacon";
+static const uint8_t stock_bios_name[] = "o2rom.bin";
+static const uint8_t stock_cartridge_name[] = "o2_30.bin";
+static const uint8_t stock_charset_name[] = "charset_i8244.bin";
+
+#ifdef ODDYTWO_STOCK_TEST_DIGESTS
+#include "stock-test-digests.h"
+static const uint8_t stock_bios_digest[digest_bytes] = ODDYTWO_STOCK_BIOS_DIGEST;
+static const uint8_t stock_charset_digest[digest_bytes] = ODDYTWO_STOCK_CHARSET_DIGEST;
+#else
+static const uint8_t stock_bios_digest[digest_bytes] = {
+    0xcbu, 0x0cu, 0x5du, 0x9eu, 0xd6u, 0x4fu, 0x7cu, 0x1du,
+    0x88u, 0x70u, 0x33u, 0x34u, 0x51u, 0x83u, 0x26u, 0x38u,
+    0x88u, 0x5bu, 0x9au, 0xa3u, 0xd7u, 0x01u, 0x3fu, 0x0cu,
+    0x05u, 0xfdu, 0x2au, 0x20u, 0xa5u, 0xe5u, 0xbfu, 0xefu
+};
+static const uint8_t stock_charset_digest[digest_bytes] = {
+    0x39u, 0x52u, 0x92u, 0x9cu, 0x03u, 0xd3u, 0x13u, 0x8fu,
+    0xe5u, 0xeau, 0xa7u, 0xd1u, 0x76u, 0x7au, 0x58u, 0x7au,
+    0xecu, 0xccu, 0x5bu, 0xafu, 0xa4u, 0xb1u, 0xe2u, 0x63u,
+    0x3bu, 0x08u, 0x77u, 0xc4u, 0x39u, 0x16u, 0x7au, 0x25u
+};
+#endif
 
 static retro_environment_t environment;
 static retro_video_refresh_t video_refresh;
@@ -22,11 +50,15 @@ static retro_audio_sample_batch_t audio_batch;
 static retro_input_poll_t input_poll;
 static retro_input_state_t input_state;
 static retro_log_printf_t log_message;
-static bool controller_connected = true;
+static bool controller_connected[2] = {true, true};
 
 static struct {
     oddytwo_machine *machine;
     uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    uint8_t bios[ODDYTWO_SHIM_BYTES];
+    uint8_t charset[ODDYTWO_CHARACTER_BYTES];
+    uint8_t cart_digest[digest_bytes];
+    uint8_t route_kind;
     uint64_t tick;
     unsigned frame_remainder;
 } session;
@@ -79,6 +111,99 @@ static void reset_pacing(void)
     session.frame_remainder = dots_per_tick - 1;
 }
 
+/* Read exactly size bytes and reject short files, trailing bytes and I/O
+   errors. Mirrors the census helper; no partial copy reaches the caller. */
+static int read_exact(const char *path, uint8_t *bytes, size_t size)
+{
+    FILE *input = fopen(path, "rb");
+    if (input == NULL) return 0;
+    size_t read_size = fread(bytes, 1, size, input);
+    int trailing = fgetc(input);
+    int error = ferror(input);
+    int closed = fclose(input);
+    return read_size == size && trailing == EOF && error == 0 && closed == 0;
+}
+
+static const char *stock_status_name(oddytwo_status status)
+{
+    switch (status) {
+    case ODDYTWO_STATUS_INVALID_MEDIA: return "invalid media";
+    case ODDYTWO_STATUS_UNSUPPORTED: return "unsupported stock tuple";
+    case ODDYTWO_STATUS_DIGEST_MISMATCH: return "digest mismatch";
+    case ODDYTWO_STATUS_NO_MEMORY: return "out of memory";
+    default: return "admission refused";
+    }
+}
+
+static void build_stock_media(oddytwo_stock_media *media)
+{
+    memset(media, 0, sizeof(*media));
+    media->config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    media->config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    media->config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
+    media->config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
+    media->config.shim = (oddytwo_span){session.bios, ODDYTWO_SHIM_BYTES};
+    media->config.cartridge =
+        (oddytwo_span){session.cartridge, ODDYTWO_CARTRIDGE_BYTES};
+    media->config.shim_label = stock_bios_name;
+    media->config.shim_label_size = sizeof(stock_bios_name) - 1u;
+    media->config.cartridge_label = stock_cartridge_name;
+    media->config.cartridge_label_size = sizeof(stock_cartridge_name) - 1u;
+    media->characters.route_id = ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE;
+    media->characters.table =
+        (oddytwo_span){session.charset, ODDYTWO_CHARACTER_BYTES};
+    media->characters.label = stock_charset_name;
+    media->characters.label_size = sizeof(stock_charset_name) - 1u;
+    memcpy(media->bios_digest.bytes, stock_bios_digest, sizeof(stock_bios_digest));
+    oddytwo_sha256(session.cartridge, ODDYTWO_CARTRIDGE_BYTES,
+                   media->cartridge_digest.bytes);
+    memcpy(media->character_digest.bytes, stock_charset_digest,
+           sizeof(stock_charset_digest));
+}
+
+/* Discover and authenticate the owner BIOS and charset, then retain the
+   cartridge and its self-computed digest. This stage publishes no machine and
+   does not negotiate the pixel format. */
+static bool load_stock_spans(const struct retro_game_info *game)
+{
+    const char *directory = NULL;
+    if (!environment(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &directory) ||
+        directory == NULL) {
+        return refuse("the frontend did not provide a system directory for the owner BIOS and charset");
+    }
+
+    char path[4096];
+    int written = snprintf(path, sizeof(path), "%s/o2rom.bin", directory);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+        return refuse("the system directory path is too long for o2rom.bin");
+    }
+    if (!read_exact(path, session.bios, sizeof(session.bios))) {
+        return refuse("expected a 1024-byte owner BIOS at o2rom.bin");
+    }
+    uint8_t actual[digest_bytes];
+    oddytwo_sha256(session.bios, sizeof(session.bios), actual);
+    if (memcmp(actual, stock_bios_digest, sizeof(actual)) != 0) {
+        return refuse("owner BIOS does not match the admitted NTSC revision");
+    }
+
+    written = snprintf(path, sizeof(path), "%s/charset_i8244.bin", directory);
+    if (written < 0 || (size_t)written >= sizeof(path)) {
+        return refuse("the system directory path is too long for charset_i8244.bin");
+    }
+    if (!read_exact(path, session.charset, sizeof(session.charset))) {
+        return refuse("expected a 512-byte owner charset at charset_i8244.bin");
+    }
+    oddytwo_sha256(session.charset, sizeof(session.charset), actual);
+    if (memcmp(actual, stock_charset_digest, sizeof(actual)) != 0) {
+        return refuse("owner charset does not match the admitted 8244 table");
+    }
+
+    memcpy(session.cartridge, game->data, sizeof(session.cartridge));
+    oddytwo_sha256(session.cartridge, sizeof(session.cartridge),
+                   session.cart_digest);
+    return true;
+}
+
 void retro_set_environment(retro_environment_t callback) { environment = callback; }
 void retro_set_video_refresh(retro_video_refresh_t callback) { video_refresh = callback; }
 void retro_set_audio_sample(retro_audio_sample_t callback) { audio_sample = callback; }
@@ -99,13 +224,16 @@ void retro_unload_game(void)
 {
     oddytwo_machine_destroy(session.machine);
     memset(&session, 0, sizeof(session));
+    /* A fresh session starts from the documented both-ports-connected default;
+       a previous session's device choice must not leak into the next load. */
+    controller_connected[0] = true;
+    controller_connected[1] = true;
 }
 
 void retro_deinit(void)
 {
     retro_unload_game();
     log_message = NULL;
-    controller_connected = true;
 }
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
@@ -116,7 +244,7 @@ void retro_get_system_info(struct retro_system_info *info)
     *info = (struct retro_system_info){
         .library_name = "OddyTwo",
         .library_version = ODDYTWO_LIBRARY_VERSION,
-        .valid_extensions = "od2p",
+        .valid_extensions = "od2p|bin|rom",
         .need_fullpath = false,
         .block_extract = true
     };
@@ -139,21 +267,41 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
 bool retro_load_game(const struct retro_game_info *game)
 {
     if (session.machine != NULL) return refuse("a guest is already loaded");
-    if (game == NULL || game->data == NULL) return refuse("a Docking Beacon cartridge is required");
-    if (game->size != ODDYTWO_CARTRIDGE_BYTES) return refuse("expected a 2048-byte Docking Beacon cartridge");
-    if (!oddytwo_preview_cartridge(game->data, game->size)) {
-        return refuse("unsupported Docking Beacon cartridge checksum");
-    }
+    if (game == NULL || game->data == NULL) return refuse("a 2048-byte cartridge is required");
+    if (game->size != ODDYTWO_CARTRIDGE_BYTES) return refuse("expected a 2048-byte cartridge");
     if (environment == NULL) return refuse("frontend environment callback is missing");
+
+    /* Route by content digest: the Docking Beacon bytes keep the preview path
+       with no media reads; anything else takes the stock route. */
+    const bool preview = oddytwo_preview_cartridge(game->data, game->size);
+    if (!preview && !load_stock_spans(game)) return false;
+
     enum retro_pixel_format format = RETRO_PIXEL_FORMAT_XRGB8888;
     if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &format)) {
         return refuse("frontend declined XRGB8888 video");
     }
-    const oddytwo_machine_config route = preview_route(game->data);
-    if (oddytwo_machine_create(&route, &session.machine) != ODDYTWO_STATUS_OK) {
-        return refuse("could not create the preview machine");
+
+    if (preview) {
+        const oddytwo_machine_config route = preview_route(game->data);
+        if (oddytwo_machine_create(&route, &session.machine) != ODDYTWO_STATUS_OK) {
+            return refuse("could not create the preview machine");
+        }
+        memcpy(session.cartridge, game->data, sizeof(session.cartridge));
+    } else {
+        oddytwo_stock_media media;
+        build_stock_media(&media);
+        const oddytwo_status status =
+            oddytwo_machine_create_stock(&media, &session.machine);
+        if (status != ODDYTWO_STATUS_OK) {
+            char message[96];
+            snprintf(message, sizeof(message),
+                     "could not create the stock machine: %s",
+                     stock_status_name(status));
+            return refuse(message);
+        }
     }
-    memcpy(session.cartridge, game->data, sizeof(session.cartridge));
+
+    session.route_kind = preview ? route_preview : route_stock;
     reset_pacing();
     environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void *)input_descriptors);
     return true;
@@ -162,36 +310,102 @@ bool retro_load_game(const struct retro_game_info *game)
 void retro_reset(void)
 {
     if (session.machine == NULL) return;
-    const oddytwo_machine_config route = preview_route(session.cartridge);
-    if (oddytwo_machine_replace_routes(session.machine, &route) != ODDYTWO_STATUS_OK) {
-        (void)refuse("could not reset the preview machine");
-        return;
+    if (session.route_kind == route_stock) {
+        oddytwo_stock_media media;
+        build_stock_media(&media);
+        if (oddytwo_machine_replace_routes_stock(session.machine, &media) !=
+            ODDYTWO_STATUS_OK) {
+            (void)refuse("could not reset the stock machine");
+            return;
+        }
+    } else {
+        const oddytwo_machine_config route = preview_route(session.cartridge);
+        if (oddytwo_machine_replace_routes(session.machine, &route) != ODDYTWO_STATUS_OK) {
+            (void)refuse("could not reset the preview machine");
+            return;
+        }
     }
     reset_pacing();
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device)
 {
-    if (port == 0) controller_connected = device == RETRO_DEVICE_JOYPAD;
+    if (port < 2) controller_connected[port] = device == RETRO_DEVICE_JOYPAD;
 }
 
-static uint8_t read_controller(void)
+/* One electrical keyboard contact: the RetroArch keycode, the P2 row it sits on
+   and the bit that selects its column in oddytwo_input_state.keyboard_rows. */
+typedef struct key_contact {
+    unsigned key;
+    uint8_t row;
+    uint8_t mask;
+} key_contact;
+
+/* The 46 mapped contacts from docs/native-api.md, in printed-label order. Only
+   lowercase letter keycodes exist in the libretro ABI, so L/P/W/E/.../Y/N use
+   RETROK_l, RETROK_p, RETROK_w and so on. */
+static const key_contact key_contacts[] = {
+    {RETROK_0, 0, 0x01}, {RETROK_1, 0, 0x02}, {RETROK_2, 0, 0x04},
+    {RETROK_3, 0, 0x08}, {RETROK_4, 0, 0x10}, {RETROK_5, 0, 0x20},
+    {RETROK_6, 0, 0x40}, {RETROK_7, 0, 0x80},
+    {RETROK_8, 1, 0x01}, {RETROK_9, 1, 0x02}, {RETROK_SPACE, 1, 0x10},
+    {RETROK_QUESTION, 1, 0x20}, {RETROK_l, 1, 0x40}, {RETROK_p, 1, 0x80},
+    {RETROK_PLUS, 2, 0x01}, {RETROK_w, 2, 0x02}, {RETROK_e, 2, 0x04},
+    {RETROK_r, 2, 0x08}, {RETROK_t, 2, 0x10}, {RETROK_u, 2, 0x20},
+    {RETROK_i, 2, 0x40}, {RETROK_o, 2, 0x80},
+    {RETROK_q, 3, 0x01}, {RETROK_s, 3, 0x02}, {RETROK_d, 3, 0x04},
+    {RETROK_f, 3, 0x08}, {RETROK_g, 3, 0x10}, {RETROK_h, 3, 0x20},
+    {RETROK_j, 3, 0x40}, {RETROK_k, 3, 0x80},
+    {RETROK_a, 4, 0x01}, {RETROK_z, 4, 0x02}, {RETROK_x, 4, 0x04},
+    {RETROK_c, 4, 0x08}, {RETROK_v, 4, 0x10}, {RETROK_b, 4, 0x20},
+    {RETROK_m, 4, 0x40}, {RETROK_PERIOD, 4, 0x80},
+    {RETROK_MINUS, 5, 0x01}, {RETROK_ASTERISK, 5, 0x02},
+    {RETROK_SLASH, 5, 0x04}, {RETROK_EQUALS, 5, 0x08},
+    {RETROK_y, 5, 0x10}, {RETROK_n, 5, 0x20},
+    {RETROK_CLEAR, 5, 0x40}, {RETROK_RETURN, 5, 0x80}
+};
+
+_Static_assert(sizeof(key_contacts) / sizeof(key_contacts[0]) == 46,
+               "the stock keyboard table must hold all 46 mapped contacts");
+
+static void read_keyboard(uint8_t rows[8])
+{
+    memset(rows, 0, 8);
+    for (size_t contact = 0;
+         contact < sizeof(key_contacts) / sizeof(key_contacts[0]); ++contact) {
+        if (input_state(0, RETRO_DEVICE_KEYBOARD, 0, key_contacts[contact].key)) {
+            rows[key_contacts[contact].row] |= key_contacts[contact].mask;
+        }
+    }
+}
+
+static uint8_t read_controller(unsigned port)
 {
     static const unsigned buttons[] = {
         RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_RIGHT,
         RETRO_DEVICE_ID_JOYPAD_DOWN, RETRO_DEVICE_ID_JOYPAD_LEFT,
         RETRO_DEVICE_ID_JOYPAD_B
     };
-    input_poll();
+    if (port >= 2 || !controller_connected[port]) return 0;
     uint8_t pressed = 0;
-    if (controller_connected) {
-        for (unsigned bit = 0; bit < sizeof(buttons) / sizeof(buttons[0]); ++bit) {
-            if (input_state(0, RETRO_DEVICE_JOYPAD, 0, buttons[bit])) {
-                pressed |= (uint8_t)(1u << bit);
-            }
+    for (unsigned bit = 0; bit < sizeof(buttons) / sizeof(buttons[0]); ++bit) {
+        if (input_state(port, RETRO_DEVICE_JOYPAD, 0, buttons[bit])) {
+            pressed |= (uint8_t)(1u << bit);
         }
     }
     return pressed;
+}
+
+/* Assemble the stock snapshot. Keyboard text entry and joystick player mapping
+   are separate input classes: the 46 key contacts fill keyboard_rows and each
+   port fills its own joystick_ports byte. Keyboard bits are never copied into
+   joystick port 0. */
+static void read_stock_input(oddytwo_input_state *state)
+{
+    memset(state, 0, sizeof(*state));
+    read_keyboard(state->keyboard_rows);
+    state->joystick_ports[0] = read_controller(0);
+    state->joystick_ports[1] = read_controller(1);
 }
 
 static void deliver_audio(size_t count)
@@ -233,6 +447,15 @@ static void stop_session(const char *reason)
     environment(RETRO_ENVIRONMENT_SHUTDOWN, NULL);
 }
 
+static void publish_indexed_frame(void)
+{
+    for (size_t pixel = 0; pixel < sizeof(indexed_pixels); ++pixel) {
+        rgb_pixels[pixel] = palette[indexed_pixels[pixel] & 15u];
+    }
+    video_refresh(rgb_pixels, ODDYTWO_VIDEO_WIDTH, ODDYTWO_VIDEO_HEIGHT,
+                  ODDYTWO_VIDEO_WIDTH * sizeof(*rgb_pixels));
+}
+
 void retro_run(void)
 {
     if (session.machine == NULL) return;
@@ -247,34 +470,116 @@ void retro_run(void)
         stop_session("guest clock exhausted");
         return;
     }
+    input_poll();
+    oddytwo_input_state state = {0};
+    if (session.route_kind == route_stock) {
+        read_stock_input(&state);
+    } else {
+        state.joystick_ports[0] = read_controller(0);
+    }
     const oddytwo_input_event event = {
         .guest_tick = session.tick,
-        .state = {.joystick_ports = {read_controller(), 0}}
+        .state = state
     };
     const uint64_t target = session.tick + work;
-    oddytwo_run_result result;
-    oddytwo_video_frame_info frame;
-    size_t frame_bytes = sizeof(indexed_pixels);
-    size_t samples = 0;
-    if (oddytwo_machine_enqueue_input(session.machine, &event, 1) != ODDYTWO_STATUS_OK ||
-        oddytwo_machine_run_until(session.machine, target, work, &result) != ODDYTWO_STATUS_OK ||
-        result.stop_reason != ODDYTWO_STOP_TARGET_REACHED || result.guest_ticks != work ||
-        oddytwo_machine_copy_video(session.machine, indexed_pixels, &frame_bytes, &frame) != ODDYTWO_STATUS_OK ||
-        frame_bytes != sizeof(indexed_pixels) || frame.completion_guest_tick != target ||
-        oddytwo_machine_read_audio(session.machine, mono, ODDYTWO_AUDIO_QUEUE_CAPACITY, &samples) != ODDYTWO_STATUS_OK ||
-        samples != target / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS -
-                   session.tick / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS) {
-        stop_session("guest did not produce a complete frame and audio batch");
+    if (oddytwo_machine_enqueue_input(session.machine, &event, 1) !=
+        ODDYTWO_STATUS_OK) {
+        stop_session("could not queue the frame input snapshot");
         return;
+    }
+
+    const size_t expected_samples =
+        target / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS -
+        session.tick / ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS;
+    uint64_t advanced = 0;
+    uint64_t frame_tick = 0;
+    size_t samples = 0;
+    unsigned frames = 0;
+    for (unsigned round = 0; round < 8; ++round) {
+        oddytwo_run_result result;
+        if (oddytwo_machine_run_until(session.machine, target,
+                                      work - advanced, &result) !=
+            ODDYTWO_STATUS_OK) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (result.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE) {
+            char message[96];
+            snprintf(message, sizeof(message),
+                     "unsupported opcode %02X at PC %03X; stopping",
+                     (unsigned)result.trap_opcode, (unsigned)result.trap_pc);
+            stop_session(message);
+            return;
+        }
+        if (result.stop_reason == ODDYTWO_STOP_WORK_LIMIT) {
+            char message[96];
+            snprintf(message, sizeof(message),
+                     "guest work limit reached at tick %" PRIu64 "; stopping",
+                     target);
+            stop_session(message);
+            return;
+        }
+        if (result.stop_reason != ODDYTWO_STOP_TARGET_REACHED &&
+            result.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+
+        /* Drain whatever completed. A pressure round may have no frame yet. */
+        int delivered = 0;
+        oddytwo_video_frame_info frame;
+        size_t frame_bytes = sizeof(indexed_pixels);
+        const oddytwo_status video_status = oddytwo_machine_copy_video(
+            session.machine, indexed_pixels, &frame_bytes, &frame);
+        if (video_status == ODDYTWO_STATUS_OK &&
+            frame_bytes == sizeof(indexed_pixels)) {
+            frame_tick = frame.completion_guest_tick;
+            publish_indexed_frame();
+            ++frames;
+            delivered = 1;
+        } else if (video_status != ODDYTWO_STATUS_NO_DATA) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        size_t due = 0;
+        if (oddytwo_machine_read_audio(session.machine, mono,
+                                       ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                       &due) != ODDYTWO_STATUS_OK) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (due != 0) {
+            deliver_audio(due);
+            samples += due;
+            delivered = 1;
+        }
+
+        if (result.stop_reason == ODDYTWO_STOP_TARGET_REACHED) {
+            if (result.guest_ticks != work - advanced || frames != 1 ||
+                frame_tick != target || samples != expected_samples) {
+                stop_session("guest did not produce a complete frame and audio batch");
+                return;
+            }
+            break;
+        }
+
+        /* Output pressure is a progress stop: drain and resume the same target. */
+        advanced += result.guest_ticks;
+        if (delivered == 0 && result.guest_ticks == 0) {
+            stop_session("guest output pressure made no progress; stopping");
+            return;
+        }
+        if (advanced >= work) {
+            stop_session("guest did not produce a complete frame and audio batch");
+            return;
+        }
+        if (round == 7) {
+            stop_session("guest output pressure did not clear; stopping");
+            return;
+        }
     }
     session.tick = target;
     session.frame_remainder = dots % dots_per_tick;
-    for (size_t pixel = 0; pixel < sizeof(indexed_pixels); ++pixel) {
-        rgb_pixels[pixel] = palette[indexed_pixels[pixel] & 15u];
-    }
-    video_refresh(rgb_pixels, ODDYTWO_VIDEO_WIDTH, ODDYTWO_VIDEO_HEIGHT,
-                  ODDYTWO_VIDEO_WIDTH * sizeof(*rgb_pixels));
-    deliver_audio(samples);
 }
 
 size_t retro_serialize_size(void) { return 0; }

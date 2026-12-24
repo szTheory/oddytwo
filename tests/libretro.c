@@ -310,7 +310,7 @@ static int run_test(const char *module_path, const char *cartridge_path)
     struct retro_system_info system = {0};
     functions.get_system_info(&system);
     REQUIRE(system.library_name != NULL && strcmp(system.library_name, "OddyTwo") == 0);
-    REQUIRE(system.valid_extensions != NULL && strcmp(system.valid_extensions, "od2p") == 0);
+    REQUIRE(system.valid_extensions != NULL && strcmp(system.valid_extensions, "od2p|bin|rom") == 0);
     REQUIRE(!system.need_fullpath && system.block_extract);
     struct retro_system_av_info av = {0};
     functions.get_av_info(&av);

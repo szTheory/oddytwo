@@ -1,4 +1,5 @@
 #include "oddytwo/machine.h"
+#include "vdc8244.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2699,12 +2700,193 @@ static int case_guest_fire_tune(const char *control)
 }
 #endif
 
+/* Quad objects at 40h-7Fh render MSB-first with MAME draw_major geometry. */
+static int case_quad_render_literal(void)
+{
+    const char *case_name = "quad_render_literal";
+    static uint8_t glyphs[ODDYTWO_CHARACTER_BYTES];
+    memset(glyphs, 0, sizeof(glyphs));
+    glyphs[12u] = 0x80u;
+
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, glyphs, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    /* Object writes are gated while the display is on, so write first. */
+    oddytwo_vdc_write_register(&vdc, 0x40u, 24u);   /* Y */
+    oddytwo_vdc_write_register(&vdc, 0x41u, 10u);   /* X */
+    oddytwo_vdc_write_register(&vdc, 0x42u, 0u);    /* sub 0 PTR */
+    oddytwo_vdc_write_register(&vdc, 0x43u, 0u);    /* sub 0 COLOR */
+    oddytwo_vdc_write_register(&vdc, 0x46u, 0u);    /* sub 1 PTR */
+    oddytwo_vdc_write_register(&vdc, 0x47u, 0u);    /* sub 1 COLOR */
+    oddytwo_vdc_write_register(&vdc, 0x4Eu, 0x08u); /* sub 3 PTR sets height */
+    oddytwo_vdc_write_register(&vdc, 0x4Fu, 0u);    /* sub 3 COLOR */
+    oddytwo_vdc_write_register(&vdc, 0xA0u, 0x20u); /* display on */
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&vdc, tick);
+    }
+
+    int valid = 1;
+    valid &= expect_pixel(case_name, vdc.working, 30u, 24u, 0x08u);
+    valid &= expect_pixel(case_name, vdc.working, 44u, 24u, 0x00u);
+    valid &= expect_pixel(case_name, vdc.working, 46u, 24u, 0x08u);
+    return valid ? 0 : 1;
+}
+
+/* The stock collision direction for sprite classes 0-3 is literal. */
+static int case_stock_collision_literal(void)
+{
+    const char *case_name = "stock_collision_literal";
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    oddytwo_vdc_write_register(&vdc, 0xA2u, 0x0Fu);
+    /* Two coincident sprites using LSB-first shape bit 0. */
+    oddytwo_vdc_write_register(&vdc, 0x00u, 24u);
+    oddytwo_vdc_write_register(&vdc, 0x01u, 10u);
+    oddytwo_vdc_write_register(&vdc, 0x02u, 0x08u);
+    oddytwo_vdc_write_register(&vdc, 0x80u, 0x01u);
+    oddytwo_vdc_write_register(&vdc, 0x04u, 24u);
+    oddytwo_vdc_write_register(&vdc, 0x05u, 10u);
+    oddytwo_vdc_write_register(&vdc, 0x06u, 0x10u);
+    oddytwo_vdc_write_register(&vdc, 0x88u, 0x01u);
+    oddytwo_vdc_write_register(&vdc, 0xA0u, 0x20u);
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&vdc, tick);
+    }
+
+    int valid = 1;
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA2u) == 0x03u,
+                    "coincident sprites 0 and 1 must latch A2=03h");
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA2u) == 0x00u,
+                    "the second A2 read must clear the collision latch");
+    return valid ? 0 : 1;
+}
+
+/* A0 readback through the machine and the total 00-FF VDC write map. */
+static int case_vdc_register_map(void)
+{
+    const char *case_name = "vdc_register_map";
+    int valid = 1;
+
+    /* The guest writes A0=28h under the VDC-only selector and reads it back
+       into internal RAM 20h, mirroring the BIOS read-modify-write path. */
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA0u, 0x28u);
+    read_vdc_to_ram(&program, 0xA0u, 0x20u);
+    uint8_t ram[ODDYTWO_RAM_BYTES];
+    valid &= run_guest_until(case_name, &program, 128u, ram);
+    valid &= expect(case_name, ram[0x20u] == 0x28u,
+                    "A0 must read back the latched control byte through the machine");
+
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+
+    oddytwo_vdc_write_register(&vdc, 0xB0u, 0x28u);
+    valid &= expect(case_name,
+                    vdc.display_control == 0x28u &&
+                        oddytwo_vdc_read_register(&vdc, 0xA0u) == 0x28u,
+                    "a B0h write must mirror to the A0h control latch");
+
+    oddytwo_vdc_write_register(&vdc, 0xA0u, 0x20u);
+    for (unsigned address = 0xF0u; address <= 0xFFu; ++address) {
+        oddytwo_vdc_write_register(&vdc, (uint8_t)address, 0xFFu);
+    }
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA0u) == 0x20u,
+                    "F0h-FFh writes must leave the control latch unchanged");
+
+    oddytwo_vdc_write_register(&vdc, 0xA1u, 0xFFu);
+    valid &= expect(case_name, oddytwo_vdc_read_register(&vdc, 0xA1u) == 0x02u,
+                    "an A1h write must not change the A1h status read");
+
+    oddytwo_vdc_write_register(&vdc, 0xC0u, 0xAAu);
+    oddytwo_vdc_write_register(&vdc, 0xC9u, 0xFFu);
+    valid &= expect(case_name, vdc.grid_horizontal[0] == 0xAAu,
+                    "an unused C9h write must not change grid state");
+
+    return valid ? 0 : 1;
+}
+
+/* Literal VDC-level checks for the stock NTSC 8244 profile. The profile must
+   assert the latched VBlank request and render sprites LSB-first while
+   regular characters stay MSB-first. Profiles 1 and 2 must not change. */
+static int case_stock_profile_status(void)
+{
+    const char *case_name = "stock_profile_status";
+    int valid = 1;
+
+    static oddytwo_vdc profile1;
+    static oddytwo_vdc profile2;
+    static oddytwo_vdc profile3;
+    oddytwo_vdc_init(&profile1, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+    oddytwo_vdc_init(&profile2, NULL, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ);
+    oddytwo_vdc_init(&profile3, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+
+    valid &= expect(case_name,
+                    profile1.frame_irq_enabled == 0u &&
+                        profile1.sprite_lsb_first == 0u,
+                    "profile 1 must keep the live VBlank bit and MSB-first sprites");
+    valid &= expect(case_name,
+                    profile2.frame_irq_enabled == 1u &&
+                        profile2.sprite_lsb_first == 1u,
+                    "profile 2 must keep the latched frame IRQ and LSB-first sprites");
+    valid &= expect(case_name,
+                    profile3.frame_irq_enabled == 1u &&
+                        profile3.sprite_lsb_first == 1u,
+                    "profile 3 must assert the frame IRQ and render LSB-first sprites");
+
+    /* Line 242, dot 365 raises the request; the A1 read acknowledges it. */
+    for (uint32_t tick = 1u; tick <= 5524u; ++tick) {
+        oddytwo_vdc_advance_tick(&profile3, tick);
+    }
+    valid &= expect(case_name, profile3.frame_irq_pending == 1u,
+                    "the stock profile must latch the VBlank request by line 242 dot 370");
+    uint8_t status = oddytwo_vdc_read_register(&profile3, 0xA1u);
+    valid &= expect(case_name, (status & 0x08u) != 0u,
+                    "A1 bit 3 must report the stock VBlank request");
+    status = oddytwo_vdc_read_register(&profile3, 0xA1u);
+    valid &= expect(case_name, (status & 0x08u) == 0u,
+                    "the second A1 read must clear the stock VBlank request");
+
+    /* Stock sprites are LSB-first: shape bit 0 lights the leftmost dot. */
+    static oddytwo_vdc sprite_vdc;
+    oddytwo_vdc_init(&sprite_vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x00u, 24u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x01u, 10u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x02u, 0x00u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0x80u, 0x01u);
+    oddytwo_vdc_write_register(&sprite_vdc, 0xA0u, 0x20u);
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&sprite_vdc, tick);
+    }
+    valid &= expect_pixel(case_name, sprite_vdc.working, 30u, 24u, 0x08u);
+    valid &= expect_pixel(case_name, sprite_vdc.working, 44u, 24u, 0x00u);
+
+    /* Profile 1 regular characters remain MSB-first. */
+    uint8_t glyphs[ODDYTWO_CHARACTER_BYTES] = {0};
+    glyphs[12u] = 0x80u;
+    static oddytwo_vdc character_vdc;
+    oddytwo_vdc_init(&character_vdc, glyphs, ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244);
+    oddytwo_vdc_write_register(&character_vdc, 0x10u, 24u);
+    oddytwo_vdc_write_register(&character_vdc, 0x11u, 10u);
+    oddytwo_vdc_write_register(&character_vdc, 0x12u, 0u);
+    oddytwo_vdc_write_register(&character_vdc, 0x13u, 0u);
+    oddytwo_vdc_write_register(&character_vdc, 0xA0u, 0x20u);
+    for (uint32_t tick = 1u; tick <= 550u; ++tick) {
+        oddytwo_vdc_advance_tick(&character_vdc, tick);
+    }
+    valid &= expect_pixel(case_name, character_vdc.working, 30u, 24u, 0x08u);
+    valid &= expect_pixel(case_name, character_vdc.working, 44u, 24u, 0x00u);
+
+    return valid ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     static const char *const cases[] = {
         "guest_av_tracer", "guest_raster_grid", "guest_raster_status",
         "guest_vdc_collision", "guest_audio_pattern", "guest_sound_service_irq",
-        "guest_fire_tune"
+        "guest_fire_tune", "stock_profile_status", "vdc_register_map",
+        "quad_render_literal", "stock_collision_literal"
     };
     if (argc == 2 && strcmp(argv[1], "--list-cases") == 0) {
         for (size_t index = 0u; index < sizeof(cases) / sizeof(cases[0]); ++index) {
@@ -2746,6 +2928,10 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], cases[4]) == 0) return case_guest_audio_pattern();
     if (strcmp(argv[1], cases[5]) == 0) return case_guest_sound_service_irq();
     if (strcmp(argv[1], cases[6]) == 0) return case_guest_fire_tune(NULL);
+    if (strcmp(argv[1], cases[7]) == 0) return case_stock_profile_status();
+    if (strcmp(argv[1], cases[8]) == 0) return case_vdc_register_map();
+    if (strcmp(argv[1], cases[9]) == 0) return case_quad_render_literal();
+    if (strcmp(argv[1], cases[10]) == 0) return case_stock_collision_literal();
     fprintf(stderr, "unknown A/V test case: %s\n", argv[1]);
     return 2;
 }

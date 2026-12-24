@@ -1,6 +1,6 @@
 # Native machine API contract
 
-This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, Phase 10 media routes, and Phase 11 frame-IRQ profile. It records implemented behavior without promising a stable ABI or public release.
+This document describes the current C API, including the Phase 2 electrical-input and console-wiring additions, Phase 3 bounded synthetic A/V, Phase 10 media routes, Phase 11 frame-IRQ profile, and Phase 19 hash-pinned stock owner media. It records implemented behavior without promising a stable ABI or public release.
 
 ## Build and package use
 
@@ -26,12 +26,14 @@ The core contains no filesystem, wall clock, host input device, presentation, or
 | Read RAM | Copies the 64-byte internal RAM into a caller buffer. A null output with a valid capacity pointer queries the required capacity. A short buffer returns `BUFFER_TOO_SMALL`, reports 64, and remains untouched. A capacity of 64 or more copies exactly 64 bytes and preserves trailing caller bytes. Invalid null combinations do not change the destination or capacity. |
 | Copy identity | Copies the explicit profile, board, route IDs, label lengths, and copied label bytes into a caller-owned buffer. The caller supplies a capacity; null output queries `sizeof(oddytwo_identity)`. A short buffer returns `BUFFER_TOO_SMALL`, reports the required size, and remains untouched. It does not return or infer a content digest. |
 
-The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 KiB board. The guest address map is the 1 KiB firmware image at `000h–3FFh`, the cartridge at `400h–BFFh`, and a mirror of the cartridge's upper 1 KiB at `C00h–FFFh`. The firmware executes a real jump into the cartridge. `ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ` preserves this geometry and adds a latched external interrupt at line 242, dot 365. Its A1h bit 3 reports that pending request and an A1h read acknowledges it. The existing profile retains its live VBlank bit. Sprite rows are low-bit-first only in the frame-IRQ profile.
+The profile names a synthetic NTSC/8244 source model and an ordinary unbanked 2 KiB board. The guest address map is the 1 KiB firmware image at `000h–3FFh`, the cartridge at `400h–BFFh`, and a mirror of the cartridge's upper 1 KiB at `C00h–FFFh`. The firmware executes a real jump into the cartridge. `ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ` preserves this geometry and adds a latched external interrupt at line 242, dot 365. Its A1h bit 3 reports that pending request and an A1h read acknowledges it. The existing profile retains its live VBlank bit. Sprite rows are low-bit-first in the frame-IRQ and stock profiles; the original synthetic NTSC/8244 profile keeps MSB-first sprites.
 
 ### Admitted media tuples
 
 Route IDs are descriptive type labels. They do not identify or authenticate
 asset bytes; the caller or qualification layer owns provenance and digests.
+The one exception is the stock tuple, whose descriptor carries an expected
+SHA-256 per span and whose SHA-256 values are the content authentication.
 
 | Firmware route | Cartridge route | Character route | Result |
 |---|---|---|---|
@@ -39,18 +41,21 @@ asset bytes; the caller or qualification layer owns provenance and digests.
 | `ODDYTWO_ROUTE_ORIGINAL_HELLO_FIRMWARE` (4) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Project-authored Hello replacement route |
 | `ODDYTWO_ROUTE_ORIGINAL_JOYSTICK_FIRMWARE` (6) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | absent | Synthetic frame-IRQ profile for the joystick demonstration |
 | `ODDYTWO_ROUTE_ORIGINAL_COLLISION_FIRMWARE` (7) | `ODDYTWO_ROUTE_THIRD_PARTY_HOMEBREW_CARTRIDGE` (5) | `ODDYTWO_ROUTE_ORIGINAL_CHARACTER_TABLE` (3), required | Synthetic frame-IRQ profile for the Collision Demonstration |
+| `ODDYTWO_ROUTE_STOCK_NTSC_BIOS` (8) | `ODDYTWO_ROUTE_STOCK_CARTRIDGE` (9) | `ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE` (10), required | Stock NTSC profile (3) with hash-pinned owner media |
 | Any unknown, mixed, or incomplete combination | — | — | `UNSUPPORTED` before span validation |
 
-All four tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
+All five tuples use the unbanked 2 KiB board and fixed 1,024-byte firmware and
 2,048-byte cartridge spans. The reset-shim and Hello routes use the original
 synthetic NTSC/8244 profile. Hello requires the exact 512-byte character table.
 The joystick route uses the frame-IRQ profile and has no character media. The
 Collision route uses the same profile but requires the original character-table
-descriptor through both character-aware entry points. The legacy tuple
-continues to accept character-aware create and replace calls. On an admitted
-tuple, null, wrong-sized, or malformed-label spans return `INVALID_MEDIA`. A
-refused replacement leaves the current identity, CPU, guest-time epoch, raster,
-and pending outputs available for continuation.
+descriptor through both character-aware entry points. The stock route uses the
+stock NTSC profile and requires all three hash-pinned spans through the
+stock-aware entry points only. The legacy tuple continues to accept
+character-aware create and replace calls. On an admitted tuple, null,
+wrong-sized, or malformed-label spans return `INVALID_MEDIA`. A refused
+replacement leaves the current identity, CPU, guest-time epoch, raster, and
+pending outputs available for continuation.
 
 For both RAM and identity reads, `inout_capacity` must point to writable `size_t` storage that does not overlap the output buffer. Overlapping destinations cannot simultaneously retain a size value and the promised output bytes, so disjoint storage is a caller precondition. A null output still requires a valid capacity pointer.
 
@@ -113,10 +118,73 @@ audible sample 328 at tick 29848 with value 32767 and the last audible sample
 1311 at tick 119301 with value 21844, with 176 nonzero of 1315 samples. The
 evidence identity is the firmware
 `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, the tune
-source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 52
+source `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32`, 60
 cases per lane and 24 required proof markers. This qualifies the named synthetic
 route only, not stock firmware, host audio playback, physical hardware or PAL
 tone.
+
+## Stock owner media
+
+`oddytwo_stock_media` bundles the existing `oddytwo_machine_config` and
+`oddytwo_character_descriptor` with three 32-byte SHA-256 digests: one for the
+1,024-byte NTSC BIOS in the shim span, one for the 2,048-byte cartridge, and one
+for the 512-byte 8244 charset. `oddytwo_machine_create_stock` and
+`oddytwo_machine_replace_routes_stock` are the only entry points that accept the
+stock tuple. The legacy create and replace entry points reject it because they
+carry no digest descriptor.
+
+The profile and route IDs remain descriptive labels; the descriptor's SHA-256
+values are the content authentication. Admission checks the tuple and board,
+then the exact span sizes and labels, and only then recomputes each span's
+SHA-256. A span is never hashed or copied before its exact size and label
+checks pass. The refusal mapping is explicit:
+
+| Refusal class | Status |
+|---|---|
+| Wrong span size, null span with an exact declared size, or malformed label | `INVALID_MEDIA` |
+| Recomputed digest differs from the descriptor for any span | `DIGEST_MISMATCH` |
+| Mixed stock/synthetic tuple, unknown profile/board/route, or the legacy entry point with the stock tuple | `UNSUPPORTED` |
+| Null output handle or null stock descriptor | `INVALID_ARGUMENT` |
+
+A create refusal publishes no machine. A replace refusal preserves media
+identity, CPU fields, internal and external RAM, VDC registers/raster/output,
+timer, instruction debt, trap, guest time, held input, and queued events. A
+successful stock replacement copies the media and starts a fresh zero-time
+epoch. The stock NTSC profile asserts the VBlank request at line 242, dot 365
+and reports it through `A1h` bit 3 until acknowledged, renders sprites
+LSB-first, and renders regular characters and quad objects MSB-first. Profiles
+1 and 2 keep their prior behavior. The owner-media layout, sizes and digest
+policy are recorded in [stock owner media](stock-media.md). The commercial
+census is not run in Phase 19 and is never reported as passed.
+
+### Stock VDC behavior and bounded limits
+
+The stock NTSC profile renders quad objects at `40h–7Fh` with the pinned MAME
+`draw_major` geometry: the first sub-object starts at `2*(X+5)`, four
+sub-objects sit on a 16-pixel pitch, the fourth sub-object's pointer fixes the
+character height, each glyph row is read MSB-first, and the color is
+`8 + ((color >> 1) & 7)`. Writes apply the MAME `fix_register_mirrors` rule:
+quad Y/X registers mirror within each 16-byte block, and `A0h–AFh` mirrors at
+`B0h–BFh`. Quad (`40h–7Fh`) and regular-character (`10h–3Fh`) writes are ignored
+while the display is enabled; sprite-control writes (`00h–0Fh`) are stored
+unconditionally, a bounded divergence from the reference. The `C00h–FFFh`
+program mirror is verified by the existing
+`cpu_page_bank` case.
+
+The following are explicit bounded limits rather than implemented behavior:
+
+- Quad collision is a bounded limit: the named cart writes `A2=8Fh` (mask
+  `0Fh`), so only sprite classes `0–3` participate.
+- Noise mode is a bounded limit and stays muted; LUM (`P1.7`) and the T1
+  counter are bounded limits and stay inert, because the trace does not use
+  them.
+- `B0h–BFh` reads are a bounded limit at the machine layer; only the writes
+  mirror to `A0h–AFh`.
+- Object and grid write gating is a bounded limit with zero observed counts:
+  the named cart records `object_writes_display_enabled = 0` and
+  `grid_writes_grid_enabled = 0`. Quad and regular-character writes are gated
+  while display bit 5 is set; sprite-control writes (`00h–0Fh`) are stored
+  unconditionally, a bounded divergence pending a cart that requires the gate.
 
 ## Hello replacement guest ABI
 
@@ -166,7 +234,7 @@ The decoder generally handles the Phase 1 admitted movement, exchange, arithmeti
 
 Each `oddytwo_input_event` is a complete replacement snapshot at an absolute guest tick. Accepted events are copied, kept FIFO at equal timestamps, and held until the next snapshot. The 256-event limit bounds pending lookahead, not total playback: advance far enough to drain slots, then append the next chronological batch. The host must submit its complete intended event prefix through target `T` before advancing through `T`; the core cannot detect an event the host never submitted. Non-null event spans must be readable for `count` records, as with other caller-provided C spans.
 
-The current configured build measured `sizeof(oddytwo_input_event)` as 24 bytes, the 256-record ring payload as 6,144 bytes, and held-state/index/count metadata plus layout padding as 30 bytes, for 6,174 bytes of input storage per machine. The earlier 6,176-byte observation belongs to the earlier machine layout; this two-byte layout difference is not a throughput or memory-performance improvement. The testing-only helper computes the span from the actual `oddytwo_machine` type with `sizeof` and `offsetof`. These are measured AppleClang/C17 layout values, not a portable ABI size guarantee.
+The current configured build measured `sizeof(oddytwo_input_event)` as 24 bytes, the 256-record ring payload as 6,144 bytes, and held-state/index/count metadata plus layout padding as 31 bytes, for 6,175 bytes of input storage per machine. The earlier 6,176-byte observation belongs to the earlier machine layout; this one-byte layout difference is not a throughput or memory-performance improvement. The testing-only helper computes the span from the actual `oddytwo_machine` type with `sizeof` and `offsetof`. These are measured AppleClang/C17 layout values, not a portable ABI size guarantee.
 
 Keyboard reads use the CPU-owned P1/P2 latches and the existing quasi-bidirectional latch-AND-pins path. P1.2 low enables scanning, P2.0–P2.2 select the row, P2.4 reads active-low key-present, and P2.5–P2.7 read the active-low encoded column. The 46 mapped contacts are:
 
@@ -194,7 +262,7 @@ The table lists the implementation for all P1.3/P1.4/P1.6 combinations, with eve
 | P13 | P14 | P16 | P1 | Read behavior | Write behavior | Evidence |
 |---:|---:|---:|---:|---|---|---|
 | 1 | 1 | 0 | `BFh` | No selected device; returns `FFh` | Ignored | Synthetic released-read policy |
-| 0 | 1 | 0 | `B7h` | Shape byte `80h` and admitted `A1h/A2h/A4h/A5h` registers; other reads return `FFh` | Admitted sprite, shape, display, background, and tone registers | VDC-only selector is source-described; admitted register subset is model behavior |
+| 0 | 1 | 0 | `B7h` | Shape byte `80h` and admitted `A0h/A1h/A2h/A4h/A5h` registers; other reads return `FFh` | Admitted sprite, shape, display, background, and tone registers | VDC-only selector is source-described; the admitted register subset is model behavior (`A0h` readback: `disasm:o2romsrc:0x011E/0x0129` and the pinned MAME `read()`) |
 | 1 | 0 | 0 | `AFh` | External RAM at `00h–7Fh` | External RAM at `00h–7Fh` | RAM-only selector is source-described; A7-low decode is model policy |
 | 0 | 0 | 0 | `A7h` | RAM at `00h–7Fh`; the VDC subset has no readable register in this range | RAM at `00h–7Fh` plus admitted VDC sprite-control writes at `00h–0Fh` | Overlap behavior is policy-only |
 | 1 | 1 | 1 | `FFh` | No selected device; returns `FFh` | Ignored | Synthetic released-read policy |
@@ -206,7 +274,18 @@ The machine owns 128 external-RAM bytes and does not mirror addresses `80h–FFh
 
 The admitted VDC model stores four RAM-backed sprite objects, segmented grid data, display/background controls, A7–AA tone state, beam/status latches, and directional collision state. Shape bytes occupy `80h–9Fh`; sprite controls occupy `00h–0Fh`. The synthetic renderer supports the selected crop, sprite geometry/attributes, grid segments and the named smoothing/duration controls. A1 status/service acknowledgement, A2 collision read-clear, and A4/A5 beam reads follow the selected register contract. Sound-service requests use the 24-shift boundary and A1 acknowledgement described below. Unadmitted reads return `FFh` and writes are ignored. Pixels, timing and samples are deterministic synthetic source-model output based on shared 8245 mechanisms and selected MAME-derived geometry; they are not measured NTSC 8244 edge timing, analog color, speaker output or stock software compatibility.
 
-The current AppleClang 21 build measured `sizeof(oddytwo_vdc)` at 181,312 bytes and `sizeof(oddytwo_machine)` at 191,616 bytes. The two indexed surfaces use 174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per record. The remaining VDC state and alignment use 208 bytes, and machine fields outside the VDC use 10,304 bytes. The machine's fixed allocation owns these surfaces and queues. Output production uses no per-frame or per-sample allocations. These measurements describe this compiler and ABI.
+The current AppleClang 21 C17 testing build (`ODDYTWO_TESTING`, as used by the
+census and the API tests) measured `sizeof(oddytwo_vdc)` at 181,424 bytes and
+`sizeof(oddytwo_machine)` at 191,824 bytes. The two indexed surfaces use
+174,960 bytes. The 256-record audio ring uses 6,144 bytes at 24 bytes per
+record. The four 16-byte quad blocks add 64 bytes, and the remaining VDC state
+and alignment use 256 bytes (320 bytes of VDC metadata beyond the surfaces and
+audio ring). Machine fields outside the VDC use 10,400 bytes.
+The per-instruction PC watchpoint state is compiled only under `ODDYTWO_TESTING`,
+so the installed (non-testing) `oddytwo_machine` layout is 191,680 bytes with
+10,304 bytes outside the VDC. The machine's fixed allocation owns
+these surfaces and queues. Output production uses no per-frame or per-sample
+allocations. These measurements describe this compiler and ABI.
 
 Each charged machine tick advances the VDC by 20 dots. The synthetic raster has 455 dots per line and 263 lines, so the first complete surface is published at guest tick 5,984 and later frames follow the same bounded phase. The public indexed8 surface is 360×243, stride 360 and 87,480 bytes. Pixel values use RGB in bits 0–2 and brightness in bit 3. The declared nominal tick rate is 715,909/2 ticks per second. Sprite writes take effect at the CPU dispatch boundary and the renderer updates pixels as the beam passes; a later write does not repaint already scanned pixels.
 
@@ -224,7 +303,7 @@ The API output cases verify audio-ring pressure before dispatch and during a rea
 
 The `console_copy_guest` case checks RAM-only `AFh`, VDC-only `B7h`, overlap `A7h`, exact copy `E7h`, and every other selector row as model policy. Its independent A7-low pair seeds `RAM[20h]=33h`: a write under `E7h` leaves `33h`, while a write under `A7h` changes it to `96h`. The positive copy to VDC address `80h` cannot establish this P16 write gate because A7 already excludes that address from RAM. The same guest reads and overwrites VDC `80h`, reads unsupported VDC addresses, exercises unselected reads/writes, checks RAM `7Fh` and high-half no-alias behavior, and retains separate literal results for wrong source, wrong destination, deselection, and missing seed.
 
-With P13 and P14 both low, this VDC subset cannot distinguish a wired-AND read from RAM-priority at any overlapping response: admitted VDC read addresses are `80h`, `A1h`, `A2h`, `A4h`, and `A5h`, all above the external RAM decode, and low RAM addresses have no VDC response. The implementation's `AND` read and write fan-out rule are therefore source-reviewed against the selected decoder table, not presented as a guest-distinguished or board-qualified result. Guest `A0h` reads still verify the documented `FFh` policy; the public A/V tracer now observes the display-enable effect through pixels.
+With P13 and P14 both low, this VDC subset cannot distinguish a wired-AND read from RAM-priority at any overlapping response: admitted VDC read addresses are `80h`, `A0h`, `A1h`, `A2h`, `A4h`, and `A5h`, all above the external RAM decode, and low RAM addresses have no VDC response. The implementation's `AND` read and write fan-out rule are therefore source-reviewed against the selected decoder table, not presented as a guest-distinguished or board-qualified result. Guest `A0h` reads are admitted and return the latched control byte, so the BIOS `gfxoff`/`gfxon` read-modify-write sequence preserves the display state; the public A/V tracer observes the display-enable effect through pixels.
 
 The `keyboard_joystick_guest` case reads every mapped key through guest P2 instructions and all ten joystick contacts through guest `INS A,BUS` instructions. Literal cases include press/hold/release, selected and unselected rows/ports, opposing directions, all contacts held, keyboard plus both ports, and wrong-key, missing-input, wrong-time, and wrong-port schedules. This qualifies the selected source-model convention, not the exact encoder, ghosting, or transient behavior of every original console.
 

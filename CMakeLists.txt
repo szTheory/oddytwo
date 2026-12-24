@@ -54,7 +54,7 @@ if(ODDYTWO_SANITIZERS)
   endif()
 endif()
 
-add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c)
+add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
 add_library(OddyTwo::oddytwo ALIAS oddytwo)
 target_include_directories(oddytwo
   PUBLIC
@@ -73,7 +73,7 @@ if(ODDYTWO_LIBRETRO)
     message(FATAL_ERROR "The OddyTwo libretro preview build targets Linux")
   endif()
   add_library(oddytwo_libretro MODULE src/libretro/core.c src/libretro/media.c)
-  target_include_directories(oddytwo_libretro PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  target_include_directories(oddytwo_libretro PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src")
   target_link_libraries(oddytwo_libretro PRIVATE OddyTwo::oddytwo)
   target_compile_options(oddytwo_libretro PRIVATE -Wall -Wextra -Wpedantic -Werror)
   target_link_options(oddytwo_libretro PRIVATE "LINKER:--exclude-libs,ALL")
@@ -169,6 +169,42 @@ if(BUILD_TESTING)
   )
   add_dependencies(oddytwo_character_fixture oddytwo_fixture_images)
 
+  set(ODDYTWO_CENSUS_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/census-fixture")
+  set(ODDYTWO_CENSUS_FIXTURE_FILES
+    "${ODDYTWO_CENSUS_FIXTURE_DIR}/census-firmware.bin"
+    "${ODDYTWO_CENSUS_FIXTURE_DIR}/census-cartridge.bin")
+  add_executable(oddytwo_emit_census_fixture tools/emit_census_fixture.c)
+  set_target_properties(oddytwo_emit_census_fixture PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_custom_command(
+    OUTPUT ${ODDYTWO_CENSUS_FIXTURE_FILES}
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_CENSUS_FIXTURE_DIR}"
+    COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_CENSUS_FIXTURE_FILES}
+    COMMAND $<TARGET_FILE:oddytwo_emit_census_fixture> "${ODDYTWO_CENSUS_FIXTURE_DIR}"
+    DEPENDS oddytwo_emit_census_fixture tools/emit_census_fixture.c
+    VERBATIM
+  )
+  add_custom_target(oddytwo_census_fixture ALL
+    DEPENDS ${ODDYTWO_CENSUS_FIXTURE_FILES})
+
+  add_executable(oddytwo_census
+    tools/census.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
+  target_include_directories(oddytwo_census PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_compile_definitions(oddytwo_census PRIVATE ODDYTWO_TESTING)
+  set_target_properties(oddytwo_census PROPERTIES
+    C_STANDARD 17
+    C_STANDARD_REQUIRED ON
+    C_EXTENSIONS OFF
+  )
+  add_dependencies(oddytwo_census oddytwo_census_fixture
+    oddytwo_fixture_images oddytwo_character_fixture)
+
   set(ODDYTWO_HELLO_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture")
   set(ODDYTWO_HELLO_FIXTURE_REBUILT_DIR "${CMAKE_CURRENT_BINARY_DIR}/hello-fixture-rebuilt")
   set(ODDYTWO_HELLO_FIXTURE_FILES
@@ -250,6 +286,90 @@ if(BUILD_TESTING)
     add_test(NAME libretro_preview COMMAND oddytwo_libretro_test
       $<TARGET_FILE:oddytwo_libretro> "${ODDYTWO_DOCKING_BEACON_CART}")
     set_tests_properties(libretro_preview PROPERTIES TIMEOUT 15)
+
+    set(ODDYTWO_STOCK_FIXTURE_DIR "${CMAKE_CURRENT_BINARY_DIR}/stock-fixture")
+    set(ODDYTWO_STOCK_FIXTURE_FILES
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/o2rom.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/charset_i8244.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/stock-cartridge.bin"
+      "${ODDYTWO_STOCK_FIXTURE_DIR}/trap-cartridge.bin")
+    add_executable(oddytwo_emit_stock_fixture tools/emit_stock_fixture.c)
+    set_target_properties(oddytwo_emit_stock_fixture PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+    )
+    if(MSVC)
+      target_compile_options(oddytwo_emit_stock_fixture PRIVATE /W4 /WX)
+    else()
+      target_compile_options(oddytwo_emit_stock_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+    add_custom_command(
+      OUTPUT ${ODDYTWO_STOCK_FIXTURE_FILES}
+      COMMAND "${CMAKE_COMMAND}" -E make_directory "${ODDYTWO_STOCK_FIXTURE_DIR}"
+      COMMAND "${CMAKE_COMMAND}" -E rm -f ${ODDYTWO_STOCK_FIXTURE_FILES}
+      COMMAND $<TARGET_FILE:oddytwo_emit_stock_fixture> "${ODDYTWO_STOCK_FIXTURE_DIR}"
+      DEPENDS oddytwo_emit_stock_fixture tools/emit_stock_fixture.c
+      VERBATIM
+    )
+    add_custom_target(oddytwo_stock_fixture ALL
+      DEPENDS ${ODDYTWO_STOCK_FIXTURE_FILES})
+
+    set(ODDYTWO_STOCK_DIGEST_HEADER
+      "${CMAKE_CURRENT_BINARY_DIR}/generated/stock-test-digests.h")
+    add_custom_command(
+      OUTPUT "${ODDYTWO_STOCK_DIGEST_HEADER}"
+      COMMAND "${CMAKE_COMMAND}"
+        "-DFIXTURE_DIR=${ODDYTWO_STOCK_FIXTURE_DIR}"
+        "-DOUTPUT=${ODDYTWO_STOCK_DIGEST_HEADER}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit-stock-digests.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/emit_stock_fixture.c"
+      VERBATIM
+    )
+    add_custom_target(oddytwo_stock_digests DEPENDS "${ODDYTWO_STOCK_DIGEST_HEADER}")
+    # Serialize the digest generation behind the fixture target. Depending on
+    # the fixture files directly here duplicates the fixture custom command
+    # across targets, and a parallel build then races its exclusive writes.
+    add_dependencies(oddytwo_stock_digests oddytwo_stock_fixture)
+
+    add_library(oddytwo_libretro_stock_test_core MODULE
+      src/libretro/core.c src/libretro/media.c)
+    target_include_directories(oddytwo_libretro_stock_test_core PRIVATE
+      "${CMAKE_CURRENT_BINARY_DIR}/generated" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_definitions(oddytwo_libretro_stock_test_core PRIVATE
+      ODDYTWO_STOCK_TEST_DIGESTS)
+    target_link_libraries(oddytwo_libretro_stock_test_core PRIVATE OddyTwo::oddytwo)
+    target_compile_options(oddytwo_libretro_stock_test_core PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+    target_link_options(oddytwo_libretro_stock_test_core PRIVATE
+      "LINKER:--exclude-libs,ALL")
+    set_target_properties(oddytwo_libretro_stock_test_core PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+      C_VISIBILITY_PRESET hidden
+      PREFIX ""
+    )
+    add_dependencies(oddytwo_libretro_stock_test_core oddytwo_stock_digests)
+
+    add_executable(oddytwo_libretro_stock_test tests/libretro_stock.c)
+    target_include_directories(oddytwo_libretro_stock_test PRIVATE src/libretro)
+    target_compile_options(oddytwo_libretro_stock_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(oddytwo_libretro_stock_test PRIVATE ${CMAKE_DL_LIBS})
+    set_target_properties(oddytwo_libretro_stock_test PROPERTIES
+      C_STANDARD 17
+      C_STANDARD_REQUIRED ON
+      C_EXTENSIONS OFF
+    )
+    add_dependencies(oddytwo_libretro_stock_test
+      oddytwo_libretro_stock_test_core oddytwo_stock_fixture
+      oddytwo_docking_beacon_images)
+    add_test(NAME libretro_stock COMMAND oddytwo_libretro_stock_test
+      $<TARGET_FILE:oddytwo_libretro_stock_test_core>
+      "${ODDYTWO_STOCK_FIXTURE_DIR}" "${ODDYTWO_DOCKING_BEACON_CART}")
+    set_tests_properties(libretro_stock PROPERTIES TIMEOUT 20)
   endif()
 
   add_executable(oddytwo_tracer tests/tracer.c)
@@ -260,7 +380,7 @@ if(BUILD_TESTING)
     C_EXTENSIONS OFF
   )
 
-  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c)
+  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
   target_include_directories(oddytwo_api_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -272,9 +392,11 @@ if(BUILD_TESTING)
     C_EXTENSIONS OFF
   )
   add_dependencies(oddytwo_api_tests oddytwo_hello_firmware)
+  add_dependencies(oddytwo_api_tests oddytwo_fixture_images oddytwo_character_fixture)
 
   add_executable(oddytwo_av_tests tests/av.c)
   target_link_libraries(oddytwo_av_tests PRIVATE OddyTwo::oddytwo)
+  target_include_directories(oddytwo_av_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
   set_target_properties(oddytwo_av_tests PROPERTIES
     C_STANDARD 17
     C_STANDARD_REQUIRED ON
@@ -300,6 +422,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE /W4 /WX)
     target_compile_options(oddytwo_emit_hello_firmware PRIVATE /W4 /WX)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_emit_census_fixture PRIVATE /W4 /WX)
+    target_compile_options(oddytwo_census PRIVATE /W4 /WX)
   else()
     target_compile_options(oddytwo PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_tracer PRIVATE -Wall -Wextra -Wpedantic -Werror)
@@ -311,6 +435,8 @@ if(BUILD_TESTING)
     target_compile_options(oddytwo_emit_character_cartridge PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_emit_hello_firmware PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_compile_options(oddytwo_docking_beacon_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_emit_census_fixture PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    target_compile_options(oddytwo_census PRIVATE -Wall -Wextra -Wpedantic -Werror)
   endif()
 
   add_executable(oddytwo_fixture tests/fixture.c)
@@ -348,7 +474,11 @@ if(BUILD_TESTING)
       guest_vdc_collision
       guest_audio_pattern
       guest_sound_service_irq
-      guest_fire_tune)
+      guest_fire_tune
+      stock_profile_status
+      vdc_register_map
+      quad_render_literal
+      stock_collision_literal)
     add_test(NAME "${case_name}" COMMAND oddytwo_av_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 10)
   endforeach()
@@ -370,10 +500,19 @@ if(BUILD_TESTING)
       api_av_coincident
       api_av_time_edges
       api_av_partition
-      api_av_joystick_frame_irq)
+      api_av_joystick_frame_irq
+      sha256_vectors)
     add_test(NAME "${case_name}" COMMAND oddytwo_api_tests "${case_name}")
     set_tests_properties("${case_name}" PROPERTIES TIMEOUT 15)
   endforeach()
+
+  add_test(NAME media_contract COMMAND "${CMAKE_COMMAND}"
+    "-DAPI_EXECUTABLE=$<TARGET_FILE:oddytwo_api_tests>"
+    "-DSHIM=${ODDYTWO_FIXTURE_DIR}/shim.bin"
+    "-DCARTRIDGE=${ODDYTWO_FIXTURE_DIR}/cartridge.bin"
+    "-DCHARACTER=${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-media-contract.cmake")
+  set_tests_properties(media_contract PROPERTIES TIMEOUT 15)
 
   add_test(NAME api_av_lifecycle COMMAND oddytwo_api_tests api_av_lifecycle
     "${ODDYTWO_HELLO_FIXTURE_DIR}/hello-firmware.bin"
@@ -382,6 +521,18 @@ if(BUILD_TESTING)
 
   add_test(NAME api_av_output COMMAND oddytwo_api_tests api_av_output)
   set_tests_properties(api_av_output PROPERTIES TIMEOUT 10)
+
+  add_test(NAME census_selftest COMMAND "${CMAKE_COMMAND}"
+    "-DCENSUS_EXECUTABLE=$<TARGET_FILE:oddytwo_census>"
+    "-DRUN_CENSUS=${CMAKE_CURRENT_SOURCE_DIR}/tools/run-census.sh"
+    "-DCENSUS_FIRMWARE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-firmware.bin"
+    "-DCENSUS_CARTRIDGE=${ODDYTWO_CENSUS_FIXTURE_DIR}/census-cartridge.bin"
+    "-DCHARACTER_TABLE=${ODDYTWO_CHARACTER_FIXTURE_DIR}/character-table.bin"
+    "-DDIAGNOSTIC_SHIM=${ODDYTWO_FIXTURE_DIR}/shim.bin"
+    "-DDIAGNOSTIC_CARTRIDGE=${ODDYTWO_FIXTURE_DIR}/cartridge.bin"
+    "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/census-selftest"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check-census-selftest.cmake")
+  set_tests_properties(census_selftest PROPERTIES TIMEOUT 60)
 
   # Keep this registration list aligned with oddytwo_cpu_tests --list-cases;
   # tools/check.cmake verifies that executable registry and CTest both match
@@ -393,6 +544,7 @@ if(BUILD_TESTING)
       cpu_memory_ports
       cpu_movx_external_data
       cpu_page_bank
+      cpu_da_a_vectors
       cpu_opcode_coverage
       cpu_unsupported_repeat
       interrupt_entry_return
@@ -453,11 +605,16 @@ if(ODDYTWO_SANITIZERS AND ODDYTWO_SANITIZER_STATUS STREQUAL "supported")
       oddytwo_docking_beacon_tests
       oddytwo_libretro
       oddytwo_libretro_test
+      oddytwo_emit_stock_fixture
+      oddytwo_libretro_stock_test_core
+      oddytwo_libretro_stock_test
       oddytwo_tracer
       oddytwo_api_tests
       oddytwo_av_tests
       oddytwo_cpu_tests
-      oddytwo_fixture)
+      oddytwo_fixture
+      oddytwo_emit_census_fixture
+      oddytwo_census)
     if(TARGET "${target}")
       target_compile_options("${target}" PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
       if(NOT target STREQUAL "oddytwo")

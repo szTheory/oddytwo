@@ -35,6 +35,21 @@ not configure, build, install, or run the positive route, and it verifies that
 the published report bytes remain unchanged. A contracts-only result is not a
 new route qualification.
 
+## Pre-tag proof and the post-publish close
+
+The pre-tag local proof is the canonical qualifier plus the reproducibility
+gate: run `cmake -P tools/qualify.cmake`, then run the reproducibility gate
+against the qualification worker's clean builds. The qualifier proves the
+required route inventory, and the reproducibility gate proves the pinned
+firmware, tune, joystick and version-free README identities before any tag is
+cut.
+
+`tools/check-milestone-close.sh` is a post-publish, read-only check. It fails
+before the release exists by design, because it requires the published release,
+its four assets and their attestations. Never present a pre-publish failure as
+a defect; the local qualification and reproducibility gates are the proof that
+precedes publication.
+
 ## What a passing report means
 
 The ordinary and supported instrumented configurations each compare the
@@ -81,7 +96,7 @@ Parent candidate validation and its four path-mutation controls, final JSON augm
 
 ## Current evidence identity
 
-The current inventory executes 52 cases per lane with 0 skipped and 24 required
+The current inventory executes 60 cases per lane with 0 skipped and 24 required
 proof markers (seven package and seventeen consumer). The Collision evidence is
 bound to firmware
 `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, tune source
@@ -245,6 +260,32 @@ hashes. Both lane validation and the parent report projection reject a missing
 record, wrong case, changed input digest, wrong control cause, or report that
 differs from the detached consumer's executed evidence. The public report keeps
 these records path-free.
+
+## Owner-media census lane
+
+The stock-route census is a separate evidence lane, not part of the required
+CTest inventory. The owner media is staged in ignored `.local/stock/` (BIOS,
+8244 charset and the UFO!/Satellite Attack cartridge with `SHA256SUMS`), and
+the 600-frame census has run. Two owner-media lanes consume that tuple: the
+census runner (`tools/run-census.sh`) and the play runner
+(`tools/run-play.sh`). Without owner media, both runners write
+`not run — owner media absent` under `.local/` and exit 0. CI stays green on a
+clean checkout because neither runner is registered with `add_test` or appears
+in `_oddytwo_required_cases`.
+
+`census_selftest` is the required synthetic control. It proves the bounded run,
+first-trap and unhandled-register reporting, byte-identical repeat runs, A/V
+draining, the work cap and the absence path using original emitted bytes only.
+
+The play lane proves the scripted 60-second session (3,600 frames under an
+explicit 25,000,000 work limit), the documented 1/3/10 score values at external
+RAM `0x13`, and the no-joystick, wrong-port and no-fire controls. Its evidence
+stays under `.local/play/` and is never tracked.
+
+The commercial evidence is local only and is not a qualification claim. Its
+reports are cited under the rule in [the census contract](census.md); they do
+not retroactively qualify the stock BIOS, rendering or commercial
+compatibility.
 
 ## Accuracy, host, and rights limits
 

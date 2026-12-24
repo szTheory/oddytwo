@@ -25,6 +25,9 @@ cp "$root/LICENSE" "$stage/$name/LICENSE"
 # qualification applies.
 cmake -DCHECK_STAGE_GUARD_DIR="$stage/$name" -P "$root/tools/check.cmake"
 tar -C "$stage" -czf "$stage/$name.tar.gz" "$name"
+# Refuse a release archive that carries a known protected-media digest before
+# relocation, consumer build or publication.
+"$root/tools/check-protected-media.sh" --archive "$stage/$name.tar.gz"
 mkdir "$stage/relocated"
 tar -C "$stage/relocated" -xzf "$stage/$name.tar.gz"
 cmake -S "$root/tests/consumer" -B "$stage/consumer" \

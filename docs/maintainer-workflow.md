@@ -44,29 +44,37 @@ planted failures, not just to pass.
 The canonical local gate is `cmake -P tools/qualify.cmake` on macOS. Pull
 requests run the ordinary-lane configure, the portable CTest suite and the
 relocated native package smoke on Ubuntu (the `PR canonical gate` job), plus
-the portable CTest cases in the `Linux x86-64` job. The full qualifier's
-installed-consumer source-read denial test uses Darwin `sandbox-exec`, so the
-full route stays on macOS. macOS full qualification is a release gate, a
-weekly check and a manual dispatch, not a per-pull-request cost, because macOS
-runners are shared across the account and queue for minutes. A Linux-only pass
-is not evidence for macOS.
+the portable CTest cases in the `Linux x86-64` job, the conventional-commit
+check on the pull request title (the `pr-title` job) and the Collision Fire
+route (the `fire-route` job). The full qualifier's installed-consumer
+source-read denial test uses Darwin `sandbox-exec`, so the full route stays on
+macOS. macOS full qualification is a release gate, a weekly check and a manual
+dispatch, not a per-pull-request cost, because macOS runners are shared across
+the account and queue for minutes. A Linux-only pass is not evidence for
+macOS.
 
 Every CI run finishes with the aggregate `ci-gate` job. It waits for the
-Linux, PR gate and macOS jobs, then fails unless each job that applies to the
-event succeeded. A skipped job is accepted only where the event makes it
-inapplicable: the PR gate is required on pull requests, and macOS is required
-on tag, schedule and manual runs. `ci-gate` is the only required status check
-on `main`.
+Linux, PR gate, `pr-title`, `fire-route` and macOS jobs, then fails unless
+each job that applies to the event succeeded. A skipped job is accepted only
+where the event makes it inapplicable: `pr-title` and `fire-route` are
+required on pull requests, and macOS is required on tag, schedule and manual
+runs. `ci-gate` is the only required status check on `main`.
 
 ### Conventional commits
 
-Release Please reads conventional commit messages on `main`:
+Release Please reads conventional commit messages on `main`, and a pull
+request title must itself be a conventional commit: the `pr-title` job rejects
+a title that is not. The accepted types are `build`, `chore`, `ci`, `deps`,
+`docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style` and `test`; a
+scope in parentheses or a `!` may follow the type.
 
 - `feat: ...` adds a feature.
 - `fix: ...` fixes a bug.
-- `feat!: ...`, or a `BREAKING CHANGE:` footer, marks a breaking change.
-- `docs:`, `test:`, `ci:`, `chore:` and `refactor:` are hidden from the
-  changelog but still reach `main`.
+- `perf: ...` and `deps: ...` reach the changelog.
+- `feat!: ...`, `fix!: ...`, or a `BREAKING CHANGE:` footer, marks a breaking
+  change.
+- `build:`, `chore:`, `ci:`, `docs:`, `refactor:`, `revert:`, `style:` and
+  `test:` are hidden from the changelog but still reach `main`.
 
 Write the subject in the imperative mood and keep the type lowercase. Existing
 history is not retrofitted; the convention starts with the first
@@ -89,17 +97,29 @@ second copy of the version.
    run happens without any extra dispatch. The owner merges the release pull
    request after `ci-gate` is green; it is not merged automatically.
 3. The merge lands on `main`, which triggers Release Please again. Release
-   Please creates the `vX.Y.Z` tag and the GitHub Release automatically. The
-   release body comes from `CHANGELOG.md`; no workflow hard-codes release
+   Please creates the `vX.Y.Z` tag and a draft GitHub Release automatically.
+   The release body comes from `CHANGELOG.md`; no workflow hard-codes release
    prose.
-4. The published release triggers `.github/workflows/release.yml`. It checks
-   the tag against `version.txt`, the CMake project base and the generated
-   library version, builds and tests the native and libretro targets, packages
-   both kits, runs the archive smoke under pinned Linux RetroArch, writes
-   `SHA256SUMS`, attests build provenance, uploads the assets with
-   `gh release upload --clobber`, and finally re-downloads the published assets
-   to verify the checksums, the archive smoke and that the bundled README is
-   version-free.
+4. The tag push triggers `.github/workflows/release.yml`. It checks the tag
+   against `version.txt`, the CMake project base and the generated library
+   version, then gates on the exact tag's `ci-gate` and macOS full
+   qualification. It builds and tests the native and libretro targets,
+   packages both kits, runs the archive smoke under pinned Linux RetroArch,
+   writes `SHA256SUMS`, attests all four assets and uploads them to the draft
+   with `gh release upload --clobber`. It then re-downloads the draft, verifies
+   the checksums, every asset's attestation and a tamper control, asserts the
+   exact four-asset set, and only then publishes with
+   `gh release edit --draft=false`. Publication is the final step; the release
+   stays a draft while any check is outstanding.
+
+To rebuild a release's assets, dispatch `release.yml` at the tag itself
+(`gh workflow run release.yml --ref vX.Y.Z -f tag=vX.Y.Z`). The workflow ref
+must be the tag because the build attestation's source digest is the workflow
+ref's commit, and the milestone-close check requires that digest to equal the
+tag commit; a dispatch from `main` would attest the wrong commit. A dispatch
+rebuild re-drafts the release before it replaces the assets and publishes it
+again only after every check passes, so a failed rebuild leaves the release
+hidden instead of serving unverified assets.
 
 `tools/check-version-consistency.sh <tag>` enforces the single source. It
 fails with a named cause unless the tag equals `version.txt` exactly, the tag's
@@ -108,12 +128,36 @@ version equals the tag. Its planted-failure self-test runs in CI.
 
 Tags are `v<major>.<minor>.<patch>`. A suffix of `-alpha.*`, `-beta.*` or
 `-rc.*` marks a prerelease; anything else is a stable release. Release Please
-is configured for pre-1.0 prereleases (`versioning: prerelease`,
-`prerelease-type: alpha.1`). To cut a stable release, include a
-`Release-As: X.Y.Z` footer in a commit; Release Please honors the exact
-version. Release Please marks 0.x releases as prereleases on GitHub even
-without a suffix; `release.yml` aligns the channel with the tag suffix after
-uploading.
+uses default versioning (`versioning: default`) with `prerelease: true`, so a
+`feat:` bumps the minor version and preserves the existing prerelease suffix.
+From the current `0.8.0-alpha.2` base the next tag is `v0.9.0-alpha.2`; no
+`Release-As` override is needed. Release Please marks 0.x releases as
+prereleases on GitHub; `release.yml` aligns the channel with the tag suffix
+before it publishes.
+
+### Milestone close
+
+A milestone closes only when `main` CI is green and the named release is
+published and verified. Prove both with the read-only close check:
+
+```sh
+tools/check-milestone-close.sh --repo szTheory/oddytwo --release v0.9.0-alpha.2
+```
+
+It proves that `main` HEAD's push run finished with a successful `ci-gate`,
+that the tag commit is on `main`, that the tag's run passed `ci-gate` and the
+macOS full qualification, that the release is published rather than a draft,
+that it carries exactly the four expected assets, that the checksums and every
+asset's attestation verify, and that a byte-flipped copy fails verification.
+The same check runs from the manual `Milestone close` workflow.
+
+The check is read-only: it never publishes, uploads, edits or deletes a
+release and never pushes. Without `gh` or authentication it prints
+`milestone-close: unavailable` and exits 3; it never reports success when it
+cannot look. An in-progress `main` run is reported as `main-ci-in-progress`
+rather than waited on. Releases published before the attestation contract
+covered every asset fail the check by design; they are not retro-attested or
+rewritten.
 
 ### Required secret
 

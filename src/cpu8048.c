@@ -561,6 +561,25 @@ static int cpu_dispatch_supported(oddytwo_cpu *cpu, uint8_t opcode, uint8_t *cyc
         cpu->pc = pc_after_opcode;
         *cycles = 1u;
         return 1;
+    case 0x57u: {
+        uint8_t adjusted = cpu->accumulator;
+        int carry = (cpu->psw & PSW_CARRY) != 0u;
+        if ((adjusted & 0x0Fu) > 9u || (cpu->psw & PSW_AUXILIARY_CARRY) != 0u) {
+            unsigned sum = (unsigned)adjusted + 0x06u;
+            adjusted = (uint8_t)sum;
+            if (sum > 0xFFu) carry = 1;
+        }
+        if ((adjusted >> 4u) > 9u || carry) {
+            unsigned sum = (unsigned)adjusted + 0x60u;
+            adjusted = (uint8_t)sum;
+            if (sum > 0xFFu) carry = 1;
+        }
+        cpu->accumulator = adjusted;
+        cpu_set_flag(cpu, PSW_CARRY, carry);
+        cpu->pc = pc_after_opcode;
+        *cycles = 1u;
+        return 1;
+    }
     case 0x67u: {
         uint8_t old = cpu->accumulator;
         uint8_t carry_in = (cpu->psw & PSW_CARRY) != 0u ? 0x80u : 0u;

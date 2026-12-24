@@ -21,6 +21,7 @@ set(_oddytwo_expected_cpu_cases
   cpu_memory_ports
   cpu_movx_external_data
   cpu_page_bank
+  cpu_da_a_vectors
   cpu_opcode_coverage
   cpu_unsupported_repeat
   interrupt_entry_return
@@ -49,6 +50,8 @@ set(_oddytwo_expected_api_cases
   api_av_lifecycle
   api_av_partition
   api_av_joystick_frame_irq
+  sha256_vectors
+  media_contract
 )
 set(_oddytwo_expected_av_cases
   guest_av_tracer
@@ -58,6 +61,10 @@ set(_oddytwo_expected_av_cases
   guest_audio_pattern
   guest_sound_service_irq
   guest_fire_tune
+  stock_profile_status
+  vdc_register_map
+  quad_render_literal
+  stock_collision_literal
 )
 set(_oddytwo_expected_fixture_cases
   fixture_rebuild_digest
@@ -69,6 +76,9 @@ set(_oddytwo_expected_consumer_cases
 set(_oddytwo_expected_playable_cases
   guest_docking_beacon
 )
+set(_oddytwo_expected_census_cases
+  census_selftest
+)
 set(_oddytwo_required_cases
   ${_oddytwo_expected_tracer_cases}
   ${_oddytwo_expected_cpu_cases}
@@ -77,4 +87,5 @@ set(_oddytwo_required_cases
   ${_oddytwo_expected_fixture_cases}
   ${_oddytwo_expected_consumer_cases}
   ${_oddytwo_expected_playable_cases}
+  ${_oddytwo_expected_census_cases}
 )

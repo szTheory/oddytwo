@@ -71,9 +71,15 @@ void oddytwo_vdc_init(oddytwo_vdc *vdc, const uint8_t *character_table,
     if (vdc == NULL) return;
     memset(vdc, 0, sizeof(*vdc));
     vdc->character_table = character_table;
-    vdc->frame_irq_enabled = (uint8_t)(
-        profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ);
-    vdc->sprite_lsb_first = vdc->frame_irq_enabled;
+    /* Profile 1 keeps the live VBlank bit and MSB-first sprites. The
+       synthetic frame-IRQ profile and the stock NTSC profile both assert a
+       latched VBlank request at line 242, dot 365 and render sprites
+       LSB-first; the two properties stay independently assignable. */
+    int latched_frame_irq =
+        profile_id == ODDYTWO_PROFILE_SYNTHETIC_NTSC_8244_FRAME_IRQ ||
+        profile_id == ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    vdc->frame_irq_enabled = (uint8_t)latched_frame_irq;
+    vdc->sprite_lsb_first = (uint8_t)latched_frame_irq;
 }
 
 uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
@@ -104,28 +110,98 @@ uint8_t oddytwo_vdc_read_register(oddytwo_vdc *vdc, uint8_t address)
         return status;
     }
     if (address == VDC_BEAM_Y) {
-        return vdc->position_frozen != 0u ? vdc->latched_beam_y : beam_y(vdc);
+        uint8_t result = vdc->position_frozen != 0u ? vdc->latched_beam_y : beam_y(vdc);
+#ifdef ODDYTWO_TESTING
+        if (vdc->beam_y_seen == 0u) {
+            vdc->beam_y_seen = 1u;
+            vdc->beam_y_min = result;
+            vdc->beam_y_max = result;
+        } else {
+            if (result < vdc->beam_y_min) vdc->beam_y_min = result;
+            if (result > vdc->beam_y_max) vdc->beam_y_max = result;
+        }
+#endif
+        return result;
     }
     if (address == VDC_BEAM_X) {
         uint8_t result = vdc->position_frozen != 0u ? vdc->latched_beam_x : beam_x(vdc);
+#ifdef ODDYTWO_TESTING
+        if (vdc->beam_x_seen == 0u) {
+            vdc->beam_x_seen = 1u;
+            vdc->beam_x_min = result;
+            vdc->beam_x_max = result;
+        } else {
+            if (result < vdc->beam_x_min) vdc->beam_x_min = result;
+            if (result > vdc->beam_x_max) vdc->beam_x_max = result;
+        }
+#endif
         vdc->position_frozen = 0u;
         return result;
     }
+    if (address == VDC_CONTROL) {
+        /* The BIOS gfxoff/gfxon/copier sequence reads A0 back to preserve the
+           display state (disasm:o2romsrc:0x011E/0x0129). */
+        return vdc->display_control;
+    }
+#ifdef ODDYTWO_TESTING
+    if (vdc->unhandled_read_seen == 0u) {
+        vdc->unhandled_read_seen = 1u;
+        vdc->unhandled_read_address = address;
+    }
+#endif
     return 0xFFu;
 }
 
-void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
+static int vdc_write_matched(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
 {
-    if (vdc == NULL) return;
+    /* MAME i8244 fix_register_mirrors at the pinned commit: quad Y/X
+       registers mirror within each 16-byte block, and A0-AF is mirrored at
+       B0-BF. */
+    if ((address & 0xC2u) == 0x40u) {
+        address = (uint8_t)(address & (uint8_t)~0x0Cu);
+    }
+    if ((address & 0xE0u) == 0xA0u) {
+        address = (uint8_t)(address & (uint8_t)~0x10u);
+    }
+#ifdef ODDYTWO_TESTING
+    /* Census counters: object writes below 80h while the display is enabled
+       and grid writes while the grid is enabled are the writes MAME ignores. */
+    if (address < 0x80u && (vdc->display_control & VDC_DISPLAY_ENABLE) != 0u) {
+        ++vdc->object_writes_display_enabled;
+    }
+    if (address >= 0xC0u && address <= 0xE9u &&
+        (vdc->display_control & VDC_GRID_ENABLE) != 0u) {
+        ++vdc->grid_writes_grid_enabled;
+    }
+#endif
     if (address < 0x10u) {
         size_t sprite = address / 4u;
         switch (address & 0x03u) {
         case 0u: vdc->sprite_y[sprite] = value; break;
-        case 1u: vdc->sprite_x[sprite] = value; break;
+        case 1u:
+            vdc->sprite_x[sprite] = value;
+#ifdef ODDYTWO_TESTING
+            /* 0xF8 is the reset/off-screen marker, not a ship position. The
+               census range covers active sprite-0 X values only, so a
+               no-joystick control can prove an unchanged range. */
+            if (sprite == 0u && value != 0xF8u) {
+                if (vdc->sprite_seen == 0u) {
+                    vdc->sprite_seen = 1u;
+                    vdc->sprite0_x_min = value;
+                    vdc->sprite0_x_max = value;
+                } else {
+                    if (value < vdc->sprite0_x_min) vdc->sprite0_x_min = value;
+                    if (value > vdc->sprite0_x_max) vdc->sprite0_x_max = value;
+                }
+            }
+#endif
+            break;
         case 2u: vdc->sprite_attribute[sprite] = value; break;
         default: break;
         }
-    } else if (address >= 0x10u && address <= 0x3Fu) {
+        return 1;
+    }
+    if (address >= 0x10u && address <= 0x3Fu) {
         if (vdc->character_table != NULL &&
             (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
             size_t offset = (size_t)(address - 0x10u);
@@ -135,10 +211,14 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
             if (register_index == 3u) value &= 0x0Fu;
             vdc->regular_character[character][register_index] = value;
         }
-    } else if (address >= VDC_SPRITE_SHAPE_BASE &&
-               address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
+        return 1;
+    }
+    if (address >= VDC_SPRITE_SHAPE_BASE &&
+        address < VDC_SPRITE_SHAPE_BASE + ODDYTWO_VDC_SHAPE_BYTES) {
         vdc->sprite_shape[address - VDC_SPRITE_SHAPE_BASE] = value;
-    } else if (address == VDC_CONTROL) {
+        return 1;
+    }
+    if (address == VDC_CONTROL) {
         if ((vdc->display_control & VDC_POSITION_FOLLOW) != 0u &&
             (value & VDC_POSITION_FOLLOW) == 0u) {
             freeze_beam(vdc);
@@ -146,26 +226,93 @@ void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value
             vdc->position_frozen = 0u;
         }
         vdc->display_control = value;
-    } else if (address == VDC_OVERLAP) {
-        vdc->overlap_enable = value & 0x3Fu;
-    } else if (address == VDC_COLOR) {
-        vdc->color_latch = value;
-    } else if (address >= 0xC0u && address <= 0xC8u) {
-        vdc->grid_horizontal[address - 0xC0u] = value;
-    } else if (address >= 0xD0u && address <= 0xD8u) {
-        vdc->grid_horizontal_ninth[address - 0xD0u] = value & 0x01u;
-    } else if (address >= 0xE0u && address <= 0xE9u) {
-        vdc->grid_vertical[address - 0xE0u] = value;
-    } else if (address == VDC_SOUND_A7) {
-        replace_tone_byte(vdc, 16u, value);
-    } else if (address == VDC_SOUND_A8) {
-        replace_tone_byte(vdc, 8u, value);
-    } else if (address == VDC_SOUND_A9) {
-        replace_tone_byte(vdc, 0u, value);
-    } else if (address == VDC_SOUND_CONTROL) {
-        vdc->sound_control = value;
+        return 1;
     }
+    if (address == VDC_OVERLAP) {
+        vdc->overlap_enable = value & 0x3Fu;
+        return 1;
+    }
+    if (address == VDC_COLOR) {
+        vdc->color_latch = value;
+        return 1;
+    }
+    if (address >= 0xC0u && address <= 0xC8u) {
+        vdc->grid_horizontal[address - 0xC0u] = value;
+        return 1;
+    }
+    if (address >= 0xD0u && address <= 0xD8u) {
+        vdc->grid_horizontal_ninth[address - 0xD0u] = value & 0x01u;
+        return 1;
+    }
+    if (address >= 0xE0u && address <= 0xE9u) {
+        vdc->grid_vertical[address - 0xE0u] = value;
+        return 1;
+    }
+    if (address == VDC_SOUND_A7) {
+        replace_tone_byte(vdc, 16u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_A8) {
+        replace_tone_byte(vdc, 8u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_A9) {
+        replace_tone_byte(vdc, 0u, value);
+        return 1;
+    }
+    if (address == VDC_SOUND_CONTROL) {
+        vdc->sound_control = value;
+        return 1;
+    }
+    /* The remaining 00-FF offsets are classified so no write byte is
+       unhandled: 40-7F are quad registers, the read-only or unused registers
+       are ignored, and F0-FF is unmapped. */
+    if (address >= 0x40u && address <= 0x7Fu) {
+#ifdef ODDYTWO_TESTING
+        if (value != 0xF8u) ++vdc->quad_nonoff_writes;
+#endif
+        /* MAME gates object writes while the display is enabled. */
+        if ((vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) {
+            size_t offset = (size_t)(address - 0x40u);
+            vdc->quad[offset / ODDYTWO_VDC_QUAD_BYTES]
+                      [offset % ODDYTWO_VDC_QUAD_BYTES] = value;
+        }
+        return 1;
+    }
+    if (address == 0xA1u || address == 0xA4u || address == 0xA5u ||
+        address == 0xA6u ||
+        (address >= 0xABu && address <= 0xAFu) ||
+        (address >= 0xC9u && address <= 0xCFu) ||
+        (address >= 0xD9u && address <= 0xDFu) ||
+        (address >= 0xEAu && address <= 0xEFu)) {
+        return 1;
+    }
+    if (address >= 0xF0u) return 1;
+    return 0;
 }
+
+void oddytwo_vdc_write_register(oddytwo_vdc *vdc, uint8_t address, uint8_t value)
+{
+    if (vdc == NULL) return;
+    int matched = vdc_write_matched(vdc, address, value);
+#ifdef ODDYTWO_TESTING
+    if (!matched && vdc->unhandled_write_seen == 0u) {
+        vdc->unhandled_write_seen = 1u;
+        vdc->unhandled_write_address = address;
+    }
+#else
+    (void)matched;
+#endif
+}
+
+#ifdef ODDYTWO_TESTING
+void oddytwo_vdc_test_note_unhandled_read(oddytwo_vdc *vdc, uint8_t address)
+{
+    if (vdc == NULL || vdc->unhandled_read_seen != 0u) return;
+    vdc->unhandled_read_seen = 1u;
+    vdc->unhandled_read_address = address;
+}
+#endif
 
 static uint8_t sprite_delay(const oddytwo_vdc *vdc, size_t sprite, uint16_t line)
 {
@@ -296,6 +443,44 @@ static uint8_t regular_character_color_at(const oddytwo_vdc *vdc,
     return 0u;
 }
 
+/* MAME draw_major quad geometry: the first sub-object starts at 2*(X+5),
+   the four sub-objects sit on a 16-pixel pitch, the 4th sub-object's PTR
+   fixes the character height, and each glyph row is MSB-first. Quad
+   collision stays unimplemented: the named cart enables only classes 0Fh. */
+static uint8_t quad_color_at(const oddytwo_vdc *vdc, uint16_t line, uint16_t dot)
+{
+    if (vdc->character_table == NULL ||
+        (vdc->display_control & VDC_DISPLAY_ENABLE) == 0u) return 0u;
+
+    for (size_t quad = 0u; quad < ODDYTWO_VDC_QUADS; ++quad) {
+        const uint8_t *registers = vdc->quad[quad];
+        uint16_t y = registers[0];
+        if (y < 0x0Eu) continue;
+        uint16_t height = (uint16_t)(
+            7u - (((y >> 1u) + registers[14]) & 0x07u));
+        if (height == 0u) height = 8u;
+        if (line < y || line >= (uint16_t)(y + height * 2u)) continue;
+
+        uint16_t x = (uint16_t)(2u * ((uint16_t)registers[1] + 5u));
+        for (size_t object = 0u; object < 4u;
+             ++object, x = (uint16_t)(x + 16u)) {
+            if (dot < x || dot >= (uint16_t)(x + 16u)) continue;
+            uint8_t pointer_byte = registers[object * 4u + 2u];
+            uint8_t color = registers[object * 4u + 3u];
+            uint16_t table_offset = (uint16_t)(
+                (((uint16_t)pointer_byte |
+                  (uint16_t)((uint16_t)(color & 0x01u) << 8u)) +
+                 (y >> 1u) + ((line - y) >> 1u)) & 0x01FFu);
+            uint16_t column = (uint16_t)((dot - x) / 2u);
+            uint8_t row_bits = vdc->character_table[table_offset];
+            if ((row_bits & (uint8_t)(0x80u >> column)) != 0u) {
+                return (uint8_t)(8u + ((color >> 1u) & 0x07u));
+            }
+        }
+    }
+    return 0u;
+}
+
 static void collect_collisions(oddytwo_vdc *vdc, uint8_t classes)
 {
     uint8_t sources = (uint8_t)(classes & vdc->overlap_enable);
@@ -402,13 +587,15 @@ void oddytwo_vdc_advance_tick(oddytwo_vdc *vdc, uint64_t guest_tick)
             uint8_t sprites = sprite_classes_at(vdc, line, dot);
             uint8_t grid = grid_classes_at(vdc, line, dot);
             uint8_t character_color = regular_character_color_at(vdc, line, dot);
+            uint8_t quad_color = quad_color_at(vdc, line, dot);
             /* The frame-IRQ route with glyph media opts in to character hits. */
             uint8_t characters =
                 vdc->frame_irq_enabled != 0u && character_color != 0u
                     ? 0x80u : 0u;
             collect_collisions(vdc, (uint8_t)(sprites | grid | characters));
             vdc->working[pixel_index] = vdc_pixel(
-                vdc, sprites, grid, character_color);
+                vdc, sprites, grid,
+                character_color != 0u ? character_color : quad_color);
         }
 
         ++vdc->raster_dot;

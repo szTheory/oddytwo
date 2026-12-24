@@ -1,13 +1,16 @@
-# Builds, attests and uploads the release assets after Release Please publishes
-# a GitHub Release. Release Please owns the release body and CHANGELOG.md; this
-# workflow never rewrites the notes. A second job re-downloads the published
-# assets and verifies their bytes, the archive smoke and the bundled README.
+# Builds, attests and uploads the release assets for a tag push. Release Please
+# creates the tag and a draft GitHub Release (draft + force-tag-creation); this
+# workflow waits for the exact tag's CI qualification, builds and packages
+# against the tag, and only publishes the draft after every asset verifies.
+# Release Please owns the release body and CHANGELOG.md; this workflow never
+# rewrites the notes. A second job re-downloads the published assets and
+# verifies their bytes, the archive smoke and the bundled README.
 
 name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v*.*.*']
   workflow_dispatch:
     inputs:
       tag:
@@ -18,7 +21,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || inputs.tag }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 defaults:
@@ -40,13 +43,22 @@ jobs:
       - name: Resolve the release tag and channel
         id: release
         env:
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           case "$TAG" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::unexpected release tag: $TAG" >&2; exit 1 ;;
           esac
+          # The build attestation's source digest is the workflow ref's commit.
+          # A dispatch must run at the tag itself so that digest is the tag
+          # commit, which is what the milestone-close proof requires.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if [ "$GITHUB_REF_TYPE" != tag ] || [ "$GITHUB_REF_NAME" != "$TAG" ]; then
+              echo "::error title=dispatch-ref::dispatch this workflow at the release tag (gh workflow run release.yml --ref $TAG); the attestation binds the workflow ref's commit" >&2
+              exit 1
+            fi
+          fi
           version=${TAG#v}
           case "$version" in
             *-alpha.*|*-beta.*|*-rc.*) prerelease=true ;;
@@ -60,12 +72,14 @@ jobs:
 
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ github.ref }}
           fetch-depth: 1
           persist-credentials: false
 
       - name: Verify the tag matches the source versions
-        run: tools/check-version-consistency.sh "${{ steps.release.outputs.tag }}"
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+        run: tools/check-version-consistency.sh "$TAG"
 
       - name: Configure, build and test
         run: |
@@ -74,7 +88,7 @@ jobs:
             -DBUILD_TESTING=ON -DODDYTWO_LIBRETRO=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build build/release --parallel
           ctest --test-dir build/release --output-on-failure --no-tests=error \
-            -E '^installed_consumer_smoke$'
+            -E '^(installed_consumer_smoke|guest_fire_tune)$'
 
       - name: Package the native development kit
         env:
@@ -125,11 +139,45 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  publish:
-    name: Attest and upload release assets
-    needs: build
+  gate:
+    name: Require the exact tag's qualification
     runs-on: ubuntu-22.04
-    timeout-minutes: 10
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      # Check out the workflow ref (the tag on both paths) so the gate script
+      # is the one at the release the run is qualifying.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+      - name: Resolve the tag commit
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          printf 'sha=%s\n' "$sha" >> "$GITHUB_OUTPUT"
+      - name: Require the exact tag's ci-gate and macOS qualification
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          tools/check-release-gate.sh --repo "$GITHUB_REPOSITORY" --tag "$TAG" \
+            --timeout-seconds 1500 --poll-seconds 15
+
+  publish:
+    name: Attest, verify and publish the release
+    needs: [build, gate]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
     permissions:
       contents: write
       id-token: write
@@ -146,15 +194,96 @@ jobs:
           cd dist
           sha256sum --check SHA256SUMS
 
-      - name: Attest the release checksums
+      - name: Attest all four release assets
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-checksums: dist/SHA256SUMS
+          subject-path: |
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-native.tar.gz
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-libretro.tar.gz
+            dist/oddytwo-${{ needs.build.outputs.tag }}-linux-x86_64-libretro.tar.gz.sha256
+            dist/SHA256SUMS
 
-      - name: Upload the assets to the published release
+      # A tag push publishes Release Please's draft. Wait for the draft to
+      # exist and fail closed on a timeout or an unexpected already-published
+      # release.
+      - name: Wait for the draft release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          deadline=$(( $(date +%s) + 600 ))
+          while :; do
+            is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --json isDraft --jq '.isDraft' 2>/dev/null || true)
+            if [ "$is_draft" = true ]; then
+              echo "draft release $TAG is ready"
+              break
+            fi
+            if [ "$is_draft" = false ]; then
+              echo "::error title=release-already-published::release $TAG is already published; a tag push never rewrites it" >&2
+              exit 1
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error title=draft-release-timeout::draft release $TAG did not appear before the deadline" >&2
+              exit 1
+            fi
+            sleep 15
+          done
+
+      # A dispatch rebuild replaces the assets on an existing release. A draft
+      # is accepted: it may be a Release Please draft whose tag push has not
+      # published yet, or a release a failed rebuild left hidden.
+      - name: Require the release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json isDraft --jq '.isDraft' 2>/dev/null || true)
+          if [ -z "$is_draft" ]; then
+            echo "::error title=release-missing::release $TAG does not exist" >&2
+            exit 1
+          fi
+
+      # Re-draft before replacing assets so a failed verification leaves the
+      # release hidden rather than serving unverified bytes. The publish step
+      # below is the only path back to published.
+      - name: Re-draft the release before replacing its assets
+        id: redraft
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Decide "latest" from version ordering over all stable releases,
+          # including drafts, instead of the transient /releases/latest pointer.
+          # A retry after a failed rebuild finds this release hidden as a draft,
+          # and drafts are absent from /releases/latest, so the pointer would
+          # make the newest stable publish with --latest=false. The list
+          # endpoint returns drafts to users with push access, so the rebuilt
+          # release counts itself. Prereleases are excluded because they never
+          # take the --latest publish path.
+          highest_stable=$(gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.prerelease == false) | .tag_name' \
+            | sed 's/^v//' | sort -V | tail -n1)
+          if [ "v$highest_stable" = "$TAG" ]; then
+            is_latest=true
+          else
+            is_latest=false
+          fi
+          printf 'is_latest=%s\n' "$is_latest" >> "$GITHUB_OUTPUT"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft
+
+      - name: Upload the four assets to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
           cd dist
@@ -164,17 +293,160 @@ jobs:
             "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
             SHA256SUMS --clobber
 
-      - name: Align the release channel
+      - name: Download the uploaded assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p published
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir published
+
+      - name: Compare the uploaded assets with dist
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          for name in \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS; do
+            cmp "dist/$name" "published/$name"
+          done
+
+      - name: Verify the uploaded checksums
+        env:
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd published
+          sha256sum --check SHA256SUMS
+          sha256sum --check --strict "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256"
+
+      # Every asset must be attested by this workflow from the tag commit. A
+      # dispatch rebuild runs at the tag ref (enforced in build), so both
+      # paths carry the same source binding.
+      - name: Verify each asset's attestation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          if ! gh attestation verify --help 2>&1 | grep -q -- '--source-ref'; then
+            echo "::error title=gh-attestation-flags::this runner's gh lacks --source-ref/--source-digest; update gh before publishing" >&2
+            exit 1
+          fi
+          if ! gh attestation verify --help 2>&1 | grep -q -- '--signer-workflow'; then
+            echo "::error title=gh-attestation-flags::this runner's gh lacks --signer-workflow; update gh before publishing" >&2
+            exit 1
+          fi
+          verify_asset() {
+            target=$1
+            attempt=1
+            log=$(mktemp)
+            while :; do
+              if gh attestation verify "$target" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >"$log" 2>&1; then
+                rm -f "$log"
+                return 0
+              fi
+              if [ "$attempt" -ge 6 ]; then
+                cat "$log" >&2
+                rm -f "$log"
+                return 1
+              fi
+              attempt=$((attempt + 1))
+              sleep 10
+            done
+          }
+          for name in \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS; do
+            if ! verify_asset "published/$name"; then
+              echo "::error title=attestation-verify::gh attestation verify failed for $name" >&2
+              exit 1
+            fi
+          done
+
+      # Positive control first; then a byte-flipped copy must fail for a
+      # no-attestation reason. An auth or network failure is not a passing
+      # control.
+      - name: Tamper control
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          asset="published/oddytwo-$TAG-linux-x86_64-native.tar.gz"
+          if ! gh attestation verify "$asset" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" >/dev/null 2>&1; then
+            echo "::error title=tamper-control::the positive control failed before the altered copy was tested" >&2
+            exit 1
+          fi
+          copy="published/tamper-native.tar.gz"
+          cp "$asset" "$copy"
+          printf '\000' | dd of="$copy" bs=1 seek=0 conv=notrunc
+          set +e
+          output=$(gh attestation verify "$copy" --repo "$GITHUB_REPOSITORY" --source-ref "refs/tags/$TAG" --source-digest "$SHA" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" 2>&1)
+          status=$?
+          set -e
+          rm -f "$copy"
+          if [ "$status" -eq 0 ]; then
+            echo "::error title=tamper-control::the altered copy passed attestation verification" >&2
+            exit 1
+          fi
+          case "$output" in
+            *"Not Found"*|*"no attestations"*)
+              echo "tamper control: altered copy rejected (no attestation)"
+              ;;
+            *)
+              echo "::error title=tamper-control::the altered copy failed for an unexpected reason: $output" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Assert the exact four-asset set
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          actual=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --json assets --jq '.assets[].name' | sort)
+          expected=$(printf '%s\n' \
+            "oddytwo-$TAG-linux-x86_64-native.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz" \
+            "oddytwo-$TAG-linux-x86_64-libretro.tar.gz.sha256" \
+            SHA256SUMS | sort)
+          if [ "$actual" != "$expected" ]; then
+            printf '::error title=release-asset-set::expected exactly four assets, got:\n%s\n' "$actual" >&2
+            exit 1
+          fi
+
+      # Publication is the final mutating step on both paths. The tag push
+      # publishes Release Please's draft; a dispatch rebuild re-publishes the
+      # release it re-drafted. A failure above leaves the release hidden
+      # (draft) rather than serving unverified assets.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
           PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          IS_LATEST: ${{ steps.redraft.outputs.is_latest }}
         run: |
           set -euo pipefail
           if [ "$PRERELEASE" = true ]; then
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease
+          elif [ "$IS_LATEST" = false ]; then
+            # A dispatch rebuild of an older stable release must not move the
+            # "latest" pointer backwards. IS_LATEST is unset on a tag push,
+            # which publishes the newest release and keeps --latest.
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest=false
           else
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --prerelease=false --latest
           fi
 
   verify-published:
@@ -187,13 +459,13 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ github.ref }}
           persist-credentials: false
 
       - name: Download the published assets
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p published
@@ -228,7 +500,15 @@ jobs:
               /verify/check-libretro-archive.sh "$1"
             ' oddytwo-verify "/release/oddytwo-$TAG-linux-x86_64-libretro.tar.gz"
 
+      # The checker scans README text, not archive bytes, so extract the
+      # bundled README first. A missing member fails the step.
       - name: Assert the bundled README is version-free
         env:
           TAG: ${{ needs.build.outputs.tag }}
-        run: tools/check-bundled-readme.sh "published/oddytwo-$TAG-linux-x86_64-libretro.tar.gz"
+        run: |
+          set -euo pipefail
+          name="oddytwo-$TAG-linux-x86_64-libretro"
+          readme=$(mktemp)
+          trap 'rm -f "$readme"' EXIT
+          tar -xzf "published/$name.tar.gz" -O "$name/README.md" > "$readme"
+          tools/check-bundled-readme.sh "$readme"
