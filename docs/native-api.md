@@ -324,7 +324,7 @@ Calls on one machine remain serialized by the caller; the paired machines are ad
 
 These checks establish the named synthetic fixture route through the exact relocated installed library, with source and provider-build reads denied to the detached consumer's configure/build/test commands on the observed Darwin host. They do not establish firmware boot, stock glyph compatibility, original-board timing, broad game compatibility, equivalent isolation on other platforms, or publication rights. The fixture uses no BIOS, character ROM, voice data, or game bytes; see the [diagnostic fixture record](diagnostic-fixture.md) for independent literals and fixture distribution details.
 
-`ODDYTWO_STATUS_NO_DATA` means a supported output queue is currently empty; it is distinct from unsupported capability. `ODDYTWO_STATUS_UNSUPPORTED` identifies a profile, board, or route that this build does not implement. These status values are separate from successful run stop reasons such as an unsupported fetched opcode or output pressure. Durable saves and imported state handling remain outside this core contract until separately designed.
+`ODDYTWO_STATUS_NO_DATA` means a supported output queue is currently empty; it is distinct from unsupported capability. `ODDYTWO_STATUS_UNSUPPORTED` identifies a profile, board, or route that this build does not implement. These status values are separate from successful run stop reasons such as an unsupported fetched opcode or output pressure. The [version 1 native save specification](native-save.md) defines the planned stock-route state encoding and restore contract; its API is not yet implemented. Durable storage remains the host's responsibility.
 
 ## LibFuturo fit
 
