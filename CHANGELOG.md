@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.9.1-alpha.2...v0.10.0-alpha.2) (2026-12-24)
+
+
+### Features
+
+* save and restore native stock NTSC sessions ([#20](https://github.com/szTheory/oddytwo/issues/20)) ([980f8fc](https://github.com/szTheory/oddytwo/commit/980f8fcbe775433b21793158907221779d3d4bad))
+
 ## [0.9.1-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.9.0-alpha.2...v0.9.1-alpha.2) (2026-12-24)
 
 
