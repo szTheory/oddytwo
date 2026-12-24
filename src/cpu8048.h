@@ -62,6 +62,7 @@ typedef struct oddytwo_cpu {
 void oddytwo_cpu_init(oddytwo_cpu *cpu, const oddytwo_cpu_bus *bus, void *context);
 void oddytwo_cpu_warm_reset(oddytwo_cpu *cpu);
 int oddytwo_cpu_dispatch(oddytwo_cpu *cpu, int *retired);
+int oddytwo_cpu_opcode_supported(uint8_t opcode);
 void oddytwo_cpu_charge_tick(oddytwo_cpu *cpu);
 
 #endif

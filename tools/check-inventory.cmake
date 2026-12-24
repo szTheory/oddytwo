@@ -32,6 +32,7 @@ set(_oddytwo_expected_cpu_cases
   interrupt_priority_lockout
 )
 set(_oddytwo_expected_api_cases
+  api_save
   api_null_refusal
   media_extent_refusal
   unsupported_route_refusal

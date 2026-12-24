@@ -1,7 +1,7 @@
 # Native save format, version 1
 
-This is the specified format for the stock NTSC 8244, unbanked 2 KiB route;
-the save API is not implemented yet. It captures a serialized public-call
+The native save API supports the stock NTSC 8244, unbanked 2 KiB route.
+It captures a serialized public-call
 boundary, including output pressure, a latched trap, instruction debt and input
 due at the current tick. It is not a file-management, slot or migration API.
 The host owns persistence and must protect private media and save bytes.
@@ -12,6 +12,27 @@ signed 16-bit integer. Arrays are in increasing index order. There are no
 optional extensions, alternate encodings, or trailing bytes. Increment the
 version for an incompatible change. The SHA-256 trailer detects accidental
 corruption; it is not authentication against an attacker.
+
+## Native calls
+
+Call `oddytwo_machine_export_save(machine, NULL, &size)` to query the exact
+size, then supply a writable span and its capacity. A short span returns
+`BUFFER_TOO_SMALL` and updates only the size. Export consumes no output and
+does not run the guest. The host may destroy the source after export.
+
+Call `oddytwo_machine_restore_save(machine, bytes, size)` on a fresh or live
+stock machine. The input remains caller-owned. A successful restore replaces
+the guest timeline, including future input and unread output. A refusal
+preserves the entire session. Status names use the omitted `ODDYTWO_STATUS_`
+prefix. Both calls report `INVALID_ARGUMENT` for required null pointers and
+`UNSUPPORTED` for non-stock machines. Restore checks the following in order.
+
+1. Bad extent, magic or declared length returns `INVALID_SAVE`.
+2. A different version returns `UNSUPPORTED`.
+3. Bad checksum or wrong configuration IDs return `INVALID_SAVE`.
+4. A different media digest returns `DIGEST_MISMATCH`.
+5. Allocation failure returns `NO_MEMORY`. Invalid body or state returns
+   `INVALID_SAVE`. Success returns `OK`.
 
 ## Header and identity
 

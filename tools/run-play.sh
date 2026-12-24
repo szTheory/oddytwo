@@ -563,7 +563,7 @@ derive_run() {
             "the local derivation probe $source is absent; the derivation is a local-only step"
     compiler=${CC:-cc}
     "$compiler" -std=c17 -O2 -DODDYTWO_TESTING -I"$root/include" -I"$root/src" \
-        "$source" "$root/src/machine.c" "$root/src/cpu8048.c" \
+        "$source" "$root/src/machine.c" "$root/src/save.c" "$root/src/cpu8048.c" \
         "$root/src/vdc8244.c" "$root/src/sha256.c" \
         -o "$output_dir/derive-probe" ||
         fail derive-build "could not build $source"

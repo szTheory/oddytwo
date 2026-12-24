@@ -5695,6 +5695,222 @@ static int stock_create_status_is(const oddytwo_stock_media *media,
                        message);
 }
 
+/* The expected fresh image is specified independently in docs/native-save.md. */
+static int case_api_save(void)
+{
+    const char *case_name = "api_save";
+    int failed = 0;
+    uint8_t bios[ODDYTWO_SHIM_BYTES] = {0};
+    uint8_t cart[ODDYTWO_CARTRIDGE_BYTES] = {0};
+    uint8_t chars[ODDYTWO_CHARACTER_BYTES] = {0};
+    oddytwo_stock_media media;
+    oddytwo_machine *source = NULL, *dest = NULL, *other = NULL, *synthetic = NULL;
+    uint8_t *expected = calloc(1u, ODDYTWO_SAVE_MAX_BYTES);
+    uint8_t *wire = malloc(ODDYTWO_SAVE_MAX_BYTES + 1u);
+    uint8_t *scratch = malloc(ODDYTWO_SAVE_MAX_BYTES + 1u);
+    size_t size = 0u, capacity;
+    oddytwo_sha256_digest digest;
+    oddytwo_run_result run, run2;
+    oddytwo_input_event events[ODDYTWO_INPUT_QUEUE_CAPACITY];
+    oddytwo_machine_test_state *before = malloc(sizeof(*before));
+    oddytwo_machine_test_state *after = malloc(sizeof(*after));
+    static const uint8_t header[36] = {
+        0x4f,0x44,0x44,0x59,0x53,0x41,0x56,0x45,1,0,0,0,0x2b,0x58,1,0,
+        3,0,0,0,1,0,0,0,8,0,0,0,9,0,0,0,10,0,0,0
+    };
+    static const char *const hashes[] = {
+        "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+        "e5a00aa9991ac8a5ee3109844d84a55583bd20572ad3ffcd42792f3c36b183ad",
+        "076a27c79e5ace2a3d47f9dd2e83e4ff6ea8872b3c2218f66c92b89b55f36560",
+        "d3bf6842952150f189eba93c79c5b00a02bdf695ae8ba30a816bded3f2b8ce09"
+    };
+    EXPECT_CLEAN(case_name, expected && wire && scratch && before && after, "allocation failed");
+    fill_stock_media(&media, bios, cart, chars);
+    oddytwo_sha256(bios, sizeof(bios), media.bios_digest.bytes);
+    oddytwo_sha256(cart, sizeof(cart), media.cartridge_digest.bytes);
+    oddytwo_sha256(chars, sizeof(chars), media.character_digest.bytes);
+    EXPECT_CLEAN(case_name, oddytwo_machine_create_stock(&media, &source) == ODDYTWO_STATUS_OK,
+                 "stock source setup failed");
+    static const uint8_t dest_label[] = "destination label";
+    media.config.shim_label = dest_label;
+    media.config.shim_label_size = sizeof(dest_label) - 1u;
+    EXPECT_CLEAN(case_name, oddytwo_machine_create_stock(&media, &dest) == ODDYTWO_STATUS_OK,
+                 "stock destination setup failed");
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(NULL, NULL, &size) == ODDYTWO_STATUS_INVALID_ARGUMENT &&
+                 oddytwo_machine_export_save(source, NULL, NULL) == ODDYTWO_STATUS_INVALID_ARGUMENT &&
+                 oddytwo_machine_restore_save(NULL, expected, 1u) == ODDYTWO_STATUS_INVALID_ARGUMENT &&
+                 oddytwo_machine_restore_save(dest, NULL, 1u) == ODDYTWO_STATUS_INVALID_ARGUMENT,
+                 "null argument accepted");
+    memcpy(expected, header, sizeof(header));
+    for (size_t i = 0; i < 3u; ++i) {
+        EXPECT_CLEAN(case_name, parse_sha256_digest(hashes[i], &digest), "literal digest invalid");
+        memcpy(expected + 36u + 32u * i, digest.bytes, 32u);
+    }
+    expected[132u + 201u] = 8u;
+    expected[132u + 204u] = expected[132u + 205u] = expected[132u + 206u] = 255u;
+    expected[132u + 212u] = 1u;
+    EXPECT_CLEAN(case_name, parse_sha256_digest(hashes[3], &digest), "literal trailer invalid");
+    memcpy(expected + 88107u - 32u, digest.bytes, 32u);
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, NULL, &size) == ODDYTWO_STATUS_OK &&
+                 size == 88107u, "fresh save size differs from wire specification");
+    memset(wire, 0xa5, size + 1u);
+    capacity = size - 1u;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, wire, &capacity) == ODDYTWO_STATUS_BUFFER_TOO_SMALL &&
+                 capacity == size, "short export did not report required size");
+    for (size_t i = 0; i <= size; ++i) EXPECT_CLEAN(case_name, wire[i] == 0xa5u, "short export wrote bytes");
+    capacity = size + 1u;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, wire, &capacity) == ODDYTWO_STATUS_OK &&
+                 capacity == size && wire[size] == 0xa5u && memcmp(wire, expected, size) == 0,
+                 "fresh export differs from independent literal image or wrote its tail");
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, expected, size) == ODDYTWO_STATUS_OK,
+                 "independent sample restore failed");
+    oddytwo_identity identity;
+    EXPECT_CLEAN(case_name, copy_identity(dest, &identity) == ODDYTWO_STATUS_OK &&
+                 label_equals(identity.shim_label, identity.shim_label_size,
+                              dest_label, sizeof(dest_label) - 1u),
+                 "restore changed destination identity or labels");
+    copy_test_state(dest, before);
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, wire, size - 1u) == ODDYTWO_STATUS_INVALID_SAVE &&
+                 oddytwo_machine_restore_save(dest, wire, size + 1u) == ODDYTWO_STATUS_INVALID_SAVE,
+                 "short or trailing input accepted");
+    /* Recompute checksum for each semantic mutation so the semantic checks are exercised. */
+    static const struct { size_t offset; uint8_t value; oddytwo_status status; } mutations[] = {
+        {8u, 2u, ODDYTWO_STATUS_UNSUPPORTED}, {16u, 2u, ODDYTWO_STATUS_INVALID_SAVE},
+        {36u, 0u, ODDYTWO_STATUS_DIGEST_MISMATCH}, {132u + 201u, 0u, ODDYTWO_STATUS_INVALID_SAVE},
+        {132u + 202u, 2u, ODDYTWO_STATUS_INVALID_SAVE}, {132u + 218u, 2u, ODDYTWO_STATUS_INVALID_SAVE},
+        {132u + 222u, 1u, ODDYTWO_STATUS_INVALID_SAVE}, /* NOP cannot latch a trap. */
+        {132u + 234u, 32u, ODDYTWO_STATUS_INVALID_SAVE}
+    };
+    for (size_t i = 0; i < sizeof(mutations)/sizeof(mutations[0]); ++i) {
+        memcpy(scratch, wire, size);
+        scratch[mutations[i].offset] = mutations[i].value;
+        oddytwo_sha256(scratch, size - 32u, scratch + size - 32u);
+        EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, scratch, size) == mutations[i].status,
+                     "valid-checksum mutation returned unexpected status");
+        copy_test_state(dest, after);
+        EXPECT_CLEAN(case_name, states_equal(before, after), "refused restore changed destination");
+    }
+    memcpy(scratch, wire, size); scratch[size - 1u] ^= 1u;
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, scratch, size) == ODDYTWO_STATUS_INVALID_SAVE,
+                 "bad checksum accepted");
+    cart[0] = 1u; oddytwo_sha256(cart, sizeof(cart), media.cartridge_digest.bytes);
+    EXPECT_CLEAN(case_name, oddytwo_machine_create_stock(&media, &other) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_restore_save(other, wire, size) == ODDYTWO_STATUS_DIGEST_MISMATCH,
+                 "different owned media accepted");
+    oddytwo_machine_config config;
+    make_standard_config(&config, shim_image, cartridge_image);
+    EXPECT_CLEAN(case_name, oddytwo_machine_create(&config, &synthetic) == ODDYTWO_STATUS_OK,
+                 "synthetic setup failed");
+    capacity = 123u;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(synthetic, NULL, &capacity) == ODDYTWO_STATUS_UNSUPPORTED &&
+                 oddytwo_machine_restore_save(synthetic, wire, size) == ODDYTWO_STATUS_UNSUPPORTED,
+                 "non-stock machine accepted save operation");
+    /* Fill a wrapped input ring, restore it, and compare continuation after source destruction. */
+    memset(events, 0, sizeof(events));
+    for (size_t i = 0; i < 200u; ++i) { events[i].guest_tick = i + 1u; events[i].state.keyboard_rows[0] = (uint8_t)i; }
+    EXPECT_CLEAN(case_name, oddytwo_machine_enqueue_input(source, events, 200u) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(source, 100u, 100u, &run) == ODDYTWO_STATUS_OK &&
+                 run.guest_ticks == 100u, "wrapped queue prefix setup failed");
+    for (size_t i = 0; i < 156u; ++i) { events[i].guest_tick = 201u + i; events[i].state.keyboard_rows[0] = (uint8_t)i; }
+    EXPECT_CLEAN(case_name, oddytwo_machine_enqueue_input(source, events, 156u) == ODDYTWO_STATUS_OK,
+                 "wrapped queue fill failed");
+    copy_test_state(source, before);
+    EXPECT_CLEAN(case_name, before->input_head == 100u && before->input_count == 256u,
+                 "expected full wrapped input ring");
+    capacity = ODDYTWO_SAVE_MAX_BYTES;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, wire, &capacity) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_restore_save(dest, wire, capacity) == ODDYTWO_STATUS_OK,
+                 "wrapped ring save or restore failed");
+    copy_test_state(dest, after);
+    EXPECT_CLEAN(case_name, api_av_logical_state_equal(before, after), "restored logical state differs");
+    EXPECT_CLEAN(case_name, oddytwo_machine_run_until(source, 400u, 400u, &run) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(dest, 400u, 400u, &run2) == ODDYTWO_STATUS_OK &&
+                 run.guest_ticks == run2.guest_ticks && run.applied_input_events == run2.applied_input_events,
+                 "restored execution diverged");
+    copy_test_state(source, before); copy_test_state(dest, after);
+    EXPECT_CLEAN(case_name, api_av_logical_state_equal(before, after), "continued states differ");
+    oddytwo_machine_destroy(source); source = NULL;
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, wire, capacity) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(dest, 400u, 400u, &run2) == ODDYTWO_STATUS_OK,
+                 "restore depended on source lifetime");
+    /* Leave a completed frame unread and reproduce the same pressure stop. */
+    EXPECT_CLEAN(case_name, oddytwo_machine_run_until(dest, 12000u, 12000u, &run) == ODDYTWO_STATUS_OK &&
+                 run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE, "pressure setup failed");
+    capacity = ODDYTWO_SAVE_MAX_BYTES;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(dest, wire, &capacity) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_create_stock(&media, &source) == ODDYTWO_STATUS_OK,
+                 "pressure checkpoint setup failed");
+    /* media currently has a deliberately different cartridge; restore must refuse it. */
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(source, wire, capacity) == ODDYTWO_STATUS_DIGEST_MISMATCH,
+                 "pressure save accepted different media");
+    oddytwo_machine_destroy(source); source = NULL;
+    cart[0] = 0u; oddytwo_sha256(cart, sizeof(cart), media.cartridge_digest.bytes);
+    EXPECT_CLEAN(case_name, oddytwo_machine_create_stock(&media, &source) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_restore_save(source, wire, capacity) == ODDYTWO_STATUS_OK,
+                 "pressure restore failed");
+    copy_test_state(source, before); copy_test_state(dest, after);
+    EXPECT_CLEAN(case_name, api_av_logical_state_equal(before, after) &&
+                 oddytwo_machine_run_until(source, 12000u, 12000u, &run2) == ODDYTWO_STATUS_OK &&
+                 run2.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE && run2.guest_ticks == 0u,
+                 "restored pressure state differs");
+    /* Drain only video until both FIFOs and the pending frame are full. */
+    uint8_t pixels[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info info;
+    for (size_t i = 0; i < 2; ++i) {
+        size_t extent = sizeof(pixels);
+        EXPECT_CLEAN(case_name,
+                     oddytwo_machine_copy_video(source, pixels, &extent, &info) == ODDYTWO_STATUS_OK &&
+                     oddytwo_machine_run_until(source, 23296u, 23296u, &run) == ODDYTWO_STATUS_OK,
+                     "full audio FIFO setup failed");
+    }
+    for (size_t i = 0; i < ODDYTWO_INPUT_QUEUE_CAPACITY; ++i) {
+        events[i].guest_tick = 23296u + i;
+    }
+    EXPECT_CLEAN(case_name, oddytwo_machine_enqueue_input(source, events, ODDYTWO_INPUT_QUEUE_CAPACITY)
+                                == ODDYTWO_STATUS_OK, "full input FIFO setup failed");
+    capacity = ODDYTWO_SAVE_MAX_BYTES;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, wire, &capacity) == ODDYTWO_STATUS_OK &&
+                 capacity == 184819u && oddytwo_machine_restore_save(dest, wire, capacity) == ODDYTWO_STATUS_OK,
+                 "maximum checkpoint failed");
+    memcpy(scratch, wire, capacity);
+    scratch[capacity - 33u] ^= 1u;
+    oddytwo_sha256(scratch, capacity - 32u, scratch + capacity - 32u);
+    EXPECT_CLEAN(case_name, oddytwo_machine_restore_save(dest, scratch, capacity) == ODDYTWO_STATUS_INVALID_SAVE &&
+                 oddytwo_machine_restore_save(dest, wire, ODDYTWO_SAVE_MAX_BYTES + 1u) == ODDYTWO_STATUS_INVALID_SAVE,
+                 "late sequence or oversized input accepted");
+    copy_test_state(source, before);
+    copy_test_state(dest, after);
+    EXPECT_CLEAN(case_name, api_av_logical_state_equal(before, after), "refusal changed pending state");
+    EXPECT_CLEAN(case_name, oddytwo_machine_run_until(source, 24000u, 1000u, &run) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(dest, 24000u, 1000u, &run2) == ODDYTWO_STATUS_OK &&
+                 run.stop_reason == ODDYTWO_STOP_OUTPUT_PRESSURE && run2.stop_reason == run.stop_reason &&
+                 run.applied_input_events == run2.applied_input_events && run.guest_ticks == run2.guest_ticks,
+                 "continuation after late refusal differs");
+    copy_test_state(source, before);
+    copy_test_state(dest, after);
+    EXPECT_CLEAN(case_name, api_av_logical_state_equal(before, after), "late refusal changed continuation");
+    /* A sticky unsupported opcode survives export and restore. */
+    oddytwo_machine_destroy(source); source = NULL;
+    oddytwo_machine_destroy(other); other = NULL;
+    bios[0] = 0x06u; oddytwo_sha256(bios, sizeof(bios), media.bios_digest.bytes);
+    EXPECT_CLEAN(case_name, oddytwo_machine_create_stock(&media, &source) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_create_stock(&media, &other) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(source, 20u, 20u, &run) == ODDYTWO_STATUS_OK &&
+                 run.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE, "trap setup failed");
+    capacity = ODDYTWO_SAVE_MAX_BYTES;
+    EXPECT_CLEAN(case_name, oddytwo_machine_export_save(source, wire, &capacity) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_restore_save(other, wire, capacity) == ODDYTWO_STATUS_OK &&
+                 oddytwo_machine_run_until(other, 20u, 20u, &run2) == ODDYTWO_STATUS_OK &&
+                 run2.stop_reason == ODDYTWO_STOP_UNSUPPORTED_OPCODE && run2.guest_ticks == 0u &&
+                 run2.trap_pc == run.trap_pc && run2.trap_opcode == run.trap_opcode,
+                 "restored trap differs");
+cleanup:
+    oddytwo_machine_destroy(source); oddytwo_machine_destroy(dest);
+    oddytwo_machine_destroy(other); oddytwo_machine_destroy(synthetic);
+    free(expected); free(wire); free(scratch); free(before); free(after);
+    return failed;
+}
+
 static int case_media_contract(void)
 {
     const char *case_name = "media_contract";
@@ -6087,6 +6303,7 @@ static const struct api_case {
     const char *name;
     int (*run)(void);
 } cases[] = {
+    {"api_save", case_api_save},
     {"api_null_refusal", case_api_null_refusal},
     {"media_extent_refusal", case_media_extent_refusal},
     {"unsupported_route_refusal", case_unsupported_route_refusal},

@@ -54,7 +54,7 @@ if(ODDYTWO_SANITIZERS)
   endif()
 endif()
 
-add_library(oddytwo STATIC src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
+add_library(oddytwo STATIC src/machine.c src/save.c src/cpu8048.c src/vdc8244.c src/sha256.c)
 add_library(OddyTwo::oddytwo ALIAS oddytwo)
 target_include_directories(oddytwo
   PUBLIC
@@ -191,7 +191,7 @@ if(BUILD_TESTING)
     DEPENDS ${ODDYTWO_CENSUS_FIXTURE_FILES})
 
   add_executable(oddytwo_census
-    tools/census.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
+    tools/census.c src/machine.c src/save.c src/cpu8048.c src/vdc8244.c src/sha256.c)
   target_include_directories(oddytwo_census PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -380,7 +380,7 @@ if(BUILD_TESTING)
     C_EXTENSIONS OFF
   )
 
-  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/cpu8048.c src/vdc8244.c src/sha256.c)
+  add_executable(oddytwo_api_tests tests/api.c src/machine.c src/save.c src/cpu8048.c src/vdc8244.c src/sha256.c)
   target_include_directories(oddytwo_api_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -485,6 +485,7 @@ if(BUILD_TESTING)
   set_tests_properties(guest_fire_tune PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
 
   foreach(case_name IN ITEMS
+      api_save
       api_null_refusal
       media_extent_refusal
       unsupported_route_refusal
