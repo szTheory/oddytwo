@@ -209,6 +209,7 @@ jobs:
             -DODDYTWO_CONSUMER_BENCHMARK=semantic \
             -DODDYTWO_SHIM_PATH="$PWD/build/fire/fixture/shim.bin" \
             -DODDYTWO_CARTRIDGE_PATH="$PWD/build/fire/fixture/cartridge.bin" \
+            -DODDYTWO_STOCK_FIXTURE_DIR="$PWD/build/fire/stock-fixture" \
             -DODDYTWO_HELLO_FIRMWARE_PATH="$PWD/build/fire/hello-fixture/hello-firmware.bin" \
             -DODDYTWO_HELLO_CARTRIDGE_PATH="$PWD/build/hello-fixture/hello.rom" \
             -DODDYTWO_HELLO_GLYPHS_PATH="$PWD/build/fire/hello-fixture/hello-glyphs.bin" \
