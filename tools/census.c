@@ -1,6 +1,7 @@
 #include "oddytwo/machine.h"
 
 #include "vdc8244.h"
+#include "cpu8048.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -15,6 +16,20 @@
    named-address read before and after the run that yields only an integer,
    which is distinct from reporting guest bytes. The report never carries
    register dumps, RAM dumps, frame pixels or media bytes. */
+
+typedef struct oddytwo_machine_test_state {
+    uint64_t guest_ticks;
+    oddytwo_cpu cpu;
+    uint8_t external_ram[128];
+    uint8_t vdc_sprite_shape_80;
+    uint8_t vdc_display_enabled;
+    oddytwo_input_state held_input;
+    oddytwo_input_event input_queue[ODDYTWO_INPUT_QUEUE_CAPACITY];
+    size_t input_head;
+    size_t input_count;
+    oddytwo_vdc vdc;
+} oddytwo_machine_test_state;
+void oddytwo_machine_test_copy_state(const oddytwo_machine *, oddytwo_machine_test_state *);
 
 void oddytwo_machine_test_copy_vdc_observation(
     const oddytwo_machine *machine,
@@ -62,6 +77,7 @@ typedef struct census_options {
     uint64_t score_address;
     uint64_t score_bytes;
     int score_external;
+    int replay;
 } census_options;
 
 typedef struct census_result {
@@ -192,6 +208,9 @@ static int parse_arguments(int argc, char **argv, census_options *options)
             } else {
                 return 0;
             }
+        } else if (strcmp(name, "--replay") == 0) {
+            if (strcmp(value, "local") != 0) return 0;
+            options->replay = 1;
         } else if (strcmp(name, "--frames") == 0) {
             if (!parse_u64(value, &options->frames)) return 0;
         } else if (strcmp(name, "--work-limit") == 0) {
@@ -625,6 +644,128 @@ static int run_census(oddytwo_machine *machine, const census_options *options,
     return 1;
 }
 
+/* The two machines are stepped and drained at identical boundaries. Compare
+   individual fields rather than structure padding; no guest bytes leave memory. */
+static int replay_outputs_equal(oddytwo_machine *a, oddytwo_machine *b,
+                                uint64_t *frames, uint64_t *samples)
+{
+    uint8_t pixels_a[ODDYTWO_VIDEO_FRAME_BYTES], pixels_b[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info va, vb;
+    size_t ca = sizeof(pixels_a), cb = sizeof(pixels_b);
+    oddytwo_status sa = oddytwo_machine_copy_video(a, pixels_a, &ca, &va);
+    oddytwo_status sb = oddytwo_machine_copy_video(b, pixels_b, &cb, &vb);
+    if (sa != sb || ca != cb) return 0;
+    if (sa == ODDYTWO_STATUS_OK) {
+        if (va.sequence != vb.sequence ||
+            va.completion_guest_tick != vb.completion_guest_tick ||
+            memcmp(pixels_a, pixels_b, ca) != 0) return 0;
+        ++*frames;
+    } else if (sa != ODDYTWO_STATUS_NO_DATA) return 0;
+
+    oddytwo_audio_sample aa[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    oddytwo_audio_sample ab[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    ca = cb = 0u;
+    sa = oddytwo_machine_read_audio(a, aa, ODDYTWO_AUDIO_QUEUE_CAPACITY, &ca);
+    sb = oddytwo_machine_read_audio(b, ab, ODDYTWO_AUDIO_QUEUE_CAPACITY, &cb);
+    if (sa != sb || ca != cb ||
+        (sa != ODDYTWO_STATUS_OK && sa != ODDYTWO_STATUS_NO_DATA)) return 0;
+    for (size_t i = 0u; i < ca; ++i) {
+        if (aa[i].sequence != ab[i].sequence || aa[i].guest_tick != ab[i].guest_tick ||
+            aa[i].value != ab[i].value) return 0;
+    }
+    *samples += ca;
+    return 1;
+}
+
+static int replay_run(const oddytwo_stock_media *media, const census_options *options,
+                      const oddytwo_input_event *events, size_t count)
+{
+    const uint64_t checkpoint = 65536u;
+    const uint64_t target = options->frames * (uint64_t)TICKS_PER_FRAME_CEIL;
+    oddytwo_machine *control = NULL, *source = NULL, *restored = NULL;
+    uint8_t *save = NULL;
+    size_t save_size = 0u;
+    uint64_t tick = 0u, work = 0u, frames = 0u, samples = 0u, applied = 0u;
+    uint64_t checkpoint_score = 0u, last_score = 0u;
+    int changed = 0, ok = 0, motion_seen = 0;
+    uint8_t min_x = 255u, max_x = 0u;
+    oddytwo_machine_test_state *state_a = malloc(sizeof(*state_a));
+    oddytwo_machine_test_state *state_b = malloc(sizeof(*state_b));
+    if (state_a == NULL || state_b == NULL || options->frames != 3600u ||
+        options->work_limit != 25000000u || options->score_enabled == 0 ||
+        options->score_external == 0 || options->score_address != 0x13u ||
+        options->score_bytes != 1u || count != 218u ||
+        oddytwo_machine_create_stock(media, &control) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_create_stock(media, &source) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(control, events, count) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(source, events, count) != ODDYTWO_STATUS_OK) goto done;
+    while (tick < target) {
+        uint64_t end = tick + SLICE_TICKS;
+        if (end > target) end = target;
+        if (tick < checkpoint && end > checkpoint) end = checkpoint;
+        oddytwo_run_result a, b;
+        if (oddytwo_machine_run_until(control, end, end - tick, &a) != ODDYTWO_STATUS_OK ||
+            oddytwo_machine_run_until(source, end, end - tick, &b) != ODDYTWO_STATUS_OK ||
+            a.status != b.status || a.stop_reason != b.stop_reason ||
+            a.guest_ticks != b.guest_ticks || a.work_units != b.work_units ||
+            a.instructions != b.instructions || a.applied_input_events != b.applied_input_events ||
+            a.trap_pc != b.trap_pc || a.trap_opcode != b.trap_opcode ||
+            a.stop_reason != ODDYTWO_STOP_TARGET_REACHED || a.guest_ticks != end - tick ||
+            !replay_outputs_equal(control, source, &frames, &samples)) goto done;
+        tick += a.guest_ticks;
+        work += a.work_units;
+        applied += a.applied_input_events;
+        uint64_t score_a, score_b;
+        if (!read_score(control, options, &score_a) || !read_score(source, options, &score_b) ||
+            score_a != score_b) goto done;
+        last_score = score_a;
+        oddytwo_machine_test_copy_state(control, state_a);
+        oddytwo_machine_test_copy_state(source, state_b);
+        if (state_a->guest_ticks != tick || state_b->guest_ticks != tick ||
+            state_a->vdc.sprite_x[0] != state_b->vdc.sprite_x[0]) goto done;
+        /* F8 is the off-screen marker, not an active ship position. */
+        if (tick > checkpoint && state_a->vdc.sprite_x[0] != 0xF8u) {
+            uint8_t x = state_a->vdc.sprite_x[0];
+            if (x < min_x) min_x = x;
+            if (x > max_x) max_x = x;
+            motion_seen = 1;
+        }
+        if (tick == checkpoint) {
+            checkpoint_score = score_a;
+            frames = samples = 0u;
+            if (oddytwo_machine_export_save(source, NULL, &save_size) != ODDYTWO_STATUS_OK ||
+                save_size == 0u || (save = malloc(save_size)) == NULL ||
+                oddytwo_machine_export_save(source, save, &save_size) != ODDYTWO_STATUS_OK) goto done;
+            oddytwo_machine_destroy(source);
+            source = NULL;
+            if (oddytwo_machine_create_stock(media, &restored) != ODDYTWO_STATUS_OK ||
+                oddytwo_machine_restore_save(restored, save, save_size) != ODDYTWO_STATUS_OK) goto done;
+            free(save);
+            save = NULL;
+            source = restored;
+            restored = NULL;
+        } else if (tick > checkpoint && score_a != checkpoint_score) changed = 1;
+    }
+    oddytwo_vdc_observation motion;
+    oddytwo_machine_test_copy_vdc_observation(control, &motion);
+    if (!changed || checkpoint_score != 0u || last_score != 3u ||
+        !motion_seen || min_x >= max_x || !motion.sprite_seen ||
+        motion.unhandled_read_seen || motion.unhandled_write_seen || applied != count ||
+        work > options->work_limit || frames != 3590u || samples != 236009u) goto done;
+    printf("local replay: matched through score change (%" PRIu64 " to %" PRIu64
+           "), movement %u..%u, %" PRIu64 " frames and %" PRIu64 " audio samples\n",
+           checkpoint_score, last_score, (unsigned)min_x, (unsigned)max_x, frames, samples);
+    ok = 1;
+done:
+    free(state_a);
+    free(state_b);
+    free(save);
+    oddytwo_machine_destroy(restored);
+    oddytwo_machine_destroy(source);
+    oddytwo_machine_destroy(control);
+    return ok;
+}
+
 static void write_integer_field(FILE *out, const char *name, int present,
                                 uint64_t value, int trailing_comma)
 {
@@ -825,6 +966,14 @@ int main(int argc, char **argv)
         !parse_digest(options.charset_digest, media.character_digest.bytes)) {
         fprintf(stderr, "census: expected SHA-256 digests must be 64 hex digits\n");
         return 2;
+    }
+
+    if (options.replay != 0) {
+        if (!replay_run(&media, &options, schedule_events, schedule_count)) {
+            fprintf(stderr, "census: local replay comparison failed\n");
+            return 1;
+        }
+        return 0;
     }
 
     oddytwo_machine *machine = NULL;

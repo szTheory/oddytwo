@@ -129,7 +129,24 @@ else()
   set(ODDYTWO_COLLISION_INPUTS_CONFIGURED FALSE)
 endif()
 
+if(NOT DEFINED ODDYTWO_STOCK_FIXTURE_DIR OR NOT IS_DIRECTORY "${ODDYTWO_STOCK_FIXTURE_DIR}")
+  message(FATAL_ERROR "installed consumer requires synthetic stock fixture directory")
+endif()
+foreach(asset IN ITEMS o2rom.bin charset_i8244.bin stock-cartridge.bin trap-cartridge.bin)
+  if(NOT EXISTS "${ODDYTWO_STOCK_FIXTURE_DIR}/${asset}")
+    message(FATAL_ERROR "missing synthetic stock asset: ${asset}")
+  endif()
+endforeach()
+foreach(asset IN ITEMS o2rom charset_i8244 stock-cartridge trap-cartridge)
+  file(SHA256 "${ODDYTWO_STOCK_FIXTURE_DIR}/${asset}.bin" digest)
+  string(REGEX REPLACE "(..)" "0x\\1," digest "${digest}")
+  string(REPLACE "-" "_" name "${asset}")
+  string(TOUPPER "${name}" name)
+  string(APPEND digest_header "#define DIGEST_${name} {${digest}}\n")
+endforeach()
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stock-digests.h" "${digest_header}")
 add_executable(oddytwo_installed_consumer main.c)
+target_include_directories(oddytwo_installed_consumer PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(oddytwo_installed_consumer PRIVATE OddyTwo::oddytwo)
 set_target_properties(oddytwo_installed_consumer PROPERTIES
   C_STANDARD 17
@@ -158,6 +175,8 @@ else()
 endif()
 
 if(BUILD_TESTING)
+  add_test(NAME installed_consumer_save COMMAND oddytwo_installed_consumer --save "${ODDYTWO_STOCK_FIXTURE_DIR}")
+  set_tests_properties(installed_consumer_save PROPERTIES TIMEOUT 10)
   add_test(NAME installed_consumer_smoke
     COMMAND oddytwo_installed_consumer
       "${ODDYTWO_SHIM_PATH}" "${ODDYTWO_CARTRIDGE_PATH}"

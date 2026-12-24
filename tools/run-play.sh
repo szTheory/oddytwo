@@ -18,11 +18,12 @@
 #   play       run the pinned 60-second session, assert the documented score
 #              and ship movement, and prove a byte-identical repeat.
 #   controls   run the no-joystick, wrong-port and no-fire play controls.
+#   replay     restore during movement and compare the remaining play schedule.
 #   derive     rebuild and run the local-only derivation probe.
 set -eu
 
 usage() {
-    printf 'Usage: %s --binary <path> [--media <dir>] [--bios <path>] [--cart <path>] [--charset <path>] [--output-dir <dir>] [--script bring-up|key|admission|play|controls|derive] [--control <name>]\n' "$0" >&2
+    printf 'Usage: %s --binary <path> [--media <dir>] [--bios <path>] [--cart <path>] [--charset <path>] [--output-dir <dir>] [--script bring-up|key|admission|play|controls|derive|replay] [--control <name>]\n' "$0" >&2
     exit 2
 }
 
@@ -593,6 +594,20 @@ derive_run() {
     printf 'derive: %s\n' "$derivation"
 }
 
+replay_run() {
+    schedule=$(mktemp "${TMPDIR:-/tmp}/oddytwo-replay.XXXXXX")
+    trap 'rm -f -- "$schedule"' EXIT HUP INT TERM
+    write_play_schedule "$schedule" 0 1 1
+    "$binary" --bios "$bios" --cart "$cart" --charset "$charset" \
+        --bios-digest "$bios_digest" --cart-digest "$cart_digest" \
+        --charset-digest "$charset_digest" --frames "$play_frames" \
+        --work-limit "$play_work_limit" --schedule "$schedule" \
+        --score-address "$play_score_address" --score-bytes "$play_score_bytes" \
+        --score-space "$play_score_space" --replay local || fail replay 'comparison failed'
+    rm -f -- "$schedule"
+    trap - EXIT HUP INT TERM
+}
+
 case "$script" in
     bring-up) bring_up_run; key_entry_run ;;
     key) key_entry_run ;;
@@ -600,6 +615,7 @@ case "$script" in
     play) play_run ;;
     controls) run_play_controls ;;
     derive) derive_run ;;
+    replay) replay_run; exit 0 ;;
     *) usage ;;
 esac
 

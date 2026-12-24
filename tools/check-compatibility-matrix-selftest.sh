@@ -55,7 +55,8 @@ cat > "$tmp_root/valid.md" <<'FIXTURE'
 
 Required owner media: `o2rom.bin` SHA-256 `cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef`, `charset_i8244.bin` SHA-256 `3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25`, `o2_30.bin`.
 
-Not claimed: no broad compatibility claim, no audio claim, no save-state claim, no PAL claim, no banking claim.
+Native save format supports version 1 checkpoints for the stock NTSC 2 KiB route.
+Not claimed: no broad compatibility claim, no audio claim, No libretro save-state support, no PAL claim, no banking claim.
 FIXTURE
 
 expect pass valid '' "$tmp_root/valid.md"
@@ -104,7 +105,10 @@ sed 's/audio/sound/g' "$tmp_root/valid.md" > "$tmp_root/missing-audio.md"
 expect fail missing-audio 'no-audio' "$tmp_root/missing-audio.md"
 
 sed 's/save-state/progress/g' "$tmp_root/valid.md" > "$tmp_root/missing-save-state.md"
-expect fail missing-save-state 'no-save-state' "$tmp_root/missing-save-state.md"
+expect fail missing-save-state 'libretro save-state exclusion' "$tmp_root/missing-save-state.md"
+
+sed 's/stock NTSC 2 KiB route/other route/' "$tmp_root/valid.md" > "$tmp_root/missing-save-scope.md"
+expect fail missing-save-scope 'native checkpoint scope' "$tmp_root/missing-save-scope.md"
 
 sed 's/PAL/regional/g' "$tmp_root/valid.md" > "$tmp_root/missing-pal.md"
 expect fail missing-pal 'no-PAL' "$tmp_root/missing-pal.md"

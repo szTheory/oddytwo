@@ -71,6 +71,8 @@ content; they do not reproduce it.
 The Phase 21 libretro stock route and the local RetroArch smoke are in scope.
 The smoke is local-only and is never CI evidence; its output stays under the
 ignored `.local/verification/libretro-stock/` directory. Broad commercial
-compatibility, PAL, banking, save states and audio claims remain out of scope.
+compatibility, PAL, banking, libretro saves and audio claims remain out of scope.
+The [native checkpoint contract](native-save.md) applies to the stock NTSC
+2 KiB route. Treat saves as private because they contain guest RAM and video.
 The [compatibility matrix](compatibility.md) is the single public compatibility
 claim; this document supplies its owner-media contract and digests.

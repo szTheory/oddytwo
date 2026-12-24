@@ -31,6 +31,11 @@ function(check_native_stage_guard stage_dir)
     "${stage_dir}/collision.rom"
     "${stage_dir}/collision-firmware.bin"
     "${stage_dir}/collision-glyphs.bin"
+    "${stage_dir}/stock-cartridge.bin"
+    "${stage_dir}/trap-cartridge.bin"
+    "${stage_dir}/o2rom.bin"
+    "${stage_dir}/charset_i8244.bin"
+    "${stage_dir}/oddytwo_emit_stock_fixture*"
     "${stage_dir}/docking-beacon.bin"
     "${stage_dir}/docking-beacon-shim.bin"
     "${stage_dir}/oddytwo_emit_docking_beacon*")
@@ -93,7 +98,7 @@ function(oddytwo_extract_benchmark_json output json_variable count_variable)
 endfunction()
 
 set(_oddytwo_required_consumer_markers
-  "consumer_positive_route: PASS"
+  "consumer_save_replay: PASS" "consumer_positive_route: PASS"
   "consumer_refusal_input: PASS"
   "consumer_refusal_past_target: PASS"
   "consumer_refusal_video: PASS"

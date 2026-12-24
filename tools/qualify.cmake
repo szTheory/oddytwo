@@ -641,7 +641,7 @@ function(qualify_validate_lane lane_report artifact_root expected_mode expected_
   endif()
   string(JSON marker_count LENGTH "${report_json}" qualification_markers)
   set(expected_markers
-    "consumer_positive_route: PASS" "consumer_refusal_input: PASS"
+    "consumer_save_replay: PASS" "consumer_positive_route: PASS" "consumer_refusal_input: PASS"
     "consumer_refusal_past_target: PASS" "consumer_refusal_video: PASS"
     "consumer_refusal_media: PASS" "consumer_refusal_profile: PASS"
     "consumer_refusal_continuation: PASS" "consumer_character_route: PASS" "consumer_hello_route: PASS"
@@ -1163,7 +1163,8 @@ function(qualify_run_contract_controls lane_report artifact_root lane_mode run_i
       string(JSON mutated SET "${mutated}" run_id "\"stale-run-id\"")
       set(expected_text "stale run identity")
     elseif(control STREQUAL "duplicate_marker")
-      string(JSON mutated SET "${mutated}" qualification_markers 1 "\"consumer_positive_route: PASS\"")
+      string(JSON first_marker GET "${mutated}" qualification_markers 0)
+      string(JSON mutated SET "${mutated}" qualification_markers 1 "\"${first_marker}\"")
       set(expected_text "completion marker")
     elseif(control STREQUAL "malformed_marker")
       string(JSON mutated SET "${mutated}" qualification_markers 0 "\"not a complete proof record\"")
