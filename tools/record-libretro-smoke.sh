@@ -15,6 +15,7 @@ test "$available_retroarch" = '1.14.0+dfsg-1'
 export SDL_AUDIODRIVER=dummy LIBGL_ALWAYS_SOFTWARE=1
 export XDG_CONFIG_HOME="$out/config" XDG_DATA_HOME="$out/data" XDG_CACHE_HOME="$out/cache"
 mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
+mkdir "$out/empty-system"
 cat > "$out/retroarch.cfg" <<'CFG'
 audio_driver = "sdl2"
 audio_sync = "true"
@@ -28,6 +29,7 @@ input_player1_right = "right"
 input_player1_down = "down"
 menu_driver = "rgui"
 pause_nonactive = "false"
+system_directory = "$out/empty-system"
 video_driver = "gl"
 video_fullscreen = "false"
 video_gpu_record = "false"
@@ -83,7 +85,12 @@ if retroarch -v -c "$out/retroarch.cfg" -L "$core" --max-frames=12 -M noload-nos
     printf '%s\n' 'malformed cartridge launched' >&2
     exit 1
 fi
-grep -F 'OddyTwo: unsupported Docking Beacon cartridge checksum' "$out/refused.log"
+# A changed preview digest selects stock admission. An empty system directory
+# makes the missing BIOS the first refusal, independent of host firmware.
+grep -F 'OddyTwo: expected a 1024-byte owner BIOS at o2rom.bin' "$out/refused.log" || {
+    cat "$out/refused.log" >&2
+    exit 1
+}
 test ! -s "$out/refused.mkv"
 
 python3 -I - "$out" <<'PY'

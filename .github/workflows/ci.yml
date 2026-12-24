@@ -75,9 +75,10 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: tools/package-native.sh build/ci dist "$VERSION"
       - name: Package and verify the libretro preview
-        if: github.ref_type == 'tag'
+        # Exercise the full archive before a release merge creates an immutable tag.
+        if: github.ref_type == 'tag' || (github.event_name == 'pull_request' && github.head_ref == 'release-please--branches--main')
         env:
-          VERSION: ${{ github.ref_name }}
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'pr-gate' }}
         run: |
           tools/package-libretro.sh build/ci dist "$VERSION"
           docker run --rm --platform linux/amd64 \
