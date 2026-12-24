@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.1-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.9.0-alpha.2...v0.9.1-alpha.2) (2026-12-24)
+
+
+### Bug Fixes
+
+* verify preview refusal before cutting a release tag ([2688421](https://github.com/szTheory/oddytwo/commit/26884215e8ebdd9d6211840ef3b3ab1b9c62a3c9))
+
 ## [0.9.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.8.0-alpha.2...v0.9.0-alpha.2) (2026-12-24)
 
 
