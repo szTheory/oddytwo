@@ -22,6 +22,8 @@ extern "C" {
 #define ODDYTWO_PENDING_FRAME_CAPACITY 1u
 #define ODDYTWO_AUDIO_QUEUE_CAPACITY 256u
 #define ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS 91u
+#define ODDYTWO_SAVE_MAX_BYTES 196608u
+#define ODDYTWO_RESTORE_TEMP_MAX_BYTES 262144u
 
 typedef struct oddytwo_machine oddytwo_machine;
 
@@ -34,7 +36,8 @@ typedef enum oddytwo_status {
     ODDYTWO_STATUS_UNSUPPORTED,
     ODDYTWO_STATUS_NO_DATA,
     ODDYTWO_STATUS_INPUT_QUEUE_FULL,
-    ODDYTWO_STATUS_DIGEST_MISMATCH
+    ODDYTWO_STATUS_DIGEST_MISMATCH,
+    ODDYTWO_STATUS_INVALID_SAVE
 } oddytwo_status;
 
 typedef enum oddytwo_profile_id {
@@ -381,6 +384,23 @@ oddytwo_status oddytwo_machine_copy_character_identity(
     const oddytwo_machine *machine,
     void *out_identity,
     size_t *inout_capacity);
+
+/*
+ * Stock NTSC 2 KiB only. Serialize calls per machine and provide disjoint
+ * caller-owned spans and capacity storage. NULL output queries the exact
+ * size. A short buffer reports that size without writing any bytes.
+ * Export preserves guest time and pending input and output.
+ */
+oddytwo_status oddytwo_machine_export_save(
+    const oddytwo_machine *machine, uint8_t *out_bytes, size_t *inout_capacity);
+
+/*
+ * Restore a version 1 checkpoint on a matching fresh or live stock machine.
+ * The machine retains its media and labels. Failure leaves all state intact.
+ * See docs/native-save.md for the wire format and refusal results.
+ */
+oddytwo_status oddytwo_machine_restore_save(
+    oddytwo_machine *machine, const uint8_t *bytes, size_t size);
 
 #ifdef __cplusplus
 }

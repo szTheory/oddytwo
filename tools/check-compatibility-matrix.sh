@@ -3,7 +3,7 @@
 #
 # docs/compatibility.md is the project's only public compatibility claim. It
 # must stay one data row for the named title, with the exact three media
-# digests, both routes, the local-only/non-CI marker and all five non-claim
+# digests, both routes, the local-only/non-CI marker, native save scope and all five non-claim
 # phrases. A second row, a missing digest, a missing route, a dropped
 # non-claim or a release version token would let the claim drift or age, so
 # each is rejected here by name. It runs in Linux CI with no owner media and is
@@ -52,8 +52,10 @@ grep -Eq 'local-only|non-CI' "$file" \
 grep -Eiq 'broad' "$file" \
     || fail 'must state the no-broad-compatibility non-claim'
 grep -Eiq 'audio' "$file" || fail 'must state the no-audio non-claim'
-grep -Eiq 'save-state|save state' "$file" \
-    || fail 'must state the no-save-state non-claim'
+grep -Fq 'No libretro save-state support' "$file" \
+    || fail 'must state the libretro save-state exclusion'
+grep -Fq 'version 1 checkpoints for the stock NTSC 2 KiB route' "$file" \
+    || fail 'must state the native checkpoint scope'
 grep -Eq '(^|[^[:alpha:]])PAL([^[:alpha:]]|$)' "$file" \
     || fail 'must state the no-PAL non-claim'
 grep -Eiq 'bank' "$file" || fail 'must state the no-banking non-claim'

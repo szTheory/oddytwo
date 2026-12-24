@@ -172,6 +172,7 @@ function(oddytwo_configure_consumer build_dir prefix consumer_source)
     -DBUILD_TESTING=ON
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     "-DODDYTWO_INSTALL_PREFIX:PATH=${prefix}"
+    "-DODDYTWO_STOCK_FIXTURE_DIR:PATH=${_oddytwo_fixture_dir}/stock"
     "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
     "-DODDYTWO_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_cartridge}"
     "-DODDYTWO_CHARACTER_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_character_cartridge}"
@@ -625,6 +626,10 @@ function(oddytwo_run_installed_consumer)
   file(COPY_FILE "${BUILD_DIR}/fixture/shim.bin" "${_oddytwo_fixture_dir}/shim.bin")
   file(COPY_FILE "${BUILD_DIR}/fixture/cartridge.bin" "${_oddytwo_fixture_dir}/cartridge.bin")
   file(COPY_FILE "${CMAKE_CURRENT_LIST_FILE}" "${_oddytwo_workspace}/check-installed-consumer.cmake")
+  file(MAKE_DIRECTORY "${_oddytwo_fixture_dir}/stock")
+  foreach(asset IN ITEMS o2rom.bin charset_i8244.bin stock-cartridge.bin trap-cartridge.bin)
+    file(COPY_FILE "${BUILD_DIR}/stock-fixture/${asset}" "${_oddytwo_fixture_dir}/stock/${asset}")
+  endforeach()
   set(_oddytwo_detached_shim "${_oddytwo_fixture_dir}/shim.bin")
   set(_oddytwo_detached_cartridge "${_oddytwo_fixture_dir}/cartridge.bin")
   set(character_assets "{}")
@@ -816,6 +821,7 @@ function(oddytwo_run_installed_consumer)
   file(APPEND "${_oddytwo_local_report}"
     "benchmark_control_classifier=noop-unrelated-duplicate-numeric-counterexamples-rejected\n")
   set(_oddytwo_required_consumer_markers
+    "consumer_save_replay: PASS"
     "consumer_positive_route: PASS"
     "consumer_refusal_input: PASS"
     "consumer_refusal_past_target: PASS"
@@ -872,7 +878,8 @@ function(oddytwo_run_installed_consumer)
       "-DCMAKE_C_COMPILER:FILEPATH=${_oddytwo_c_compiler}"
       -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       "-DODDYTWO_INSTALL_PREFIX:PATH=${_oddytwo_missing_config}"
-      "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
+      "-DODDYTWO_STOCK_FIXTURE_DIR:PATH=${_oddytwo_fixture_dir}/stock"
+    "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
       "-DODDYTWO_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_cartridge}"
       "-DODDYTWO_CONSUMER_BENCHMARK:STRING=${_oddytwo_consumer_benchmark}")
   oddytwo_require_missing_reason("missing-config control" "${result}" "${output}" "${error}"
@@ -906,7 +913,8 @@ function(oddytwo_run_installed_consumer)
       "-DCMAKE_C_COMPILER:FILEPATH=${_oddytwo_c_compiler}"
       -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
       "-DODDYTWO_INSTALL_PREFIX:PATH=${_oddytwo_missing_library}"
-      "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
+      "-DODDYTWO_STOCK_FIXTURE_DIR:PATH=${_oddytwo_fixture_dir}/stock"
+    "-DODDYTWO_SHIM_PATH:FILEPATH=${_oddytwo_detached_shim}"
       "-DODDYTWO_CARTRIDGE_PATH:FILEPATH=${_oddytwo_detached_cartridge}"
       "-DODDYTWO_CONSUMER_BENCHMARK:STRING=${_oddytwo_consumer_benchmark}")
   string(TOLOWER "${output}${error}" missing_library_config_output)
@@ -1082,6 +1090,7 @@ function(oddytwo_run_installed_consumer)
     oddytwo_fail("detached consumer proof inventory was incomplete: ${positive_marker_failure}")
   endif()
   set(child_junit "${_oddytwo_consumer_build}/ctest-results.xml")
+  oddytwo_assert_installed_test("${child_junit}" installed_consumer_save "consumer_save_replay: PASS")
   oddytwo_assert_installed_test("${child_junit}" installed_consumer_character "consumer_character_route: PASS")
   if(ODDYTWO_HELLO_CARTRIDGE_PATH)
     oddytwo_assert_installed_test("${child_junit}" installed_consumer_hello "consumer_hello_route: PASS")

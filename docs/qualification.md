@@ -65,8 +65,8 @@ playback test. Its gameplay observations are independent of the installed
 diagnostic fixture and its benchmark.
 
 Each lane also retains the eight inherited behavior controls, seven separate
-installed-package outcomes, and 24 required proof markers (seven package and
-seventeen consumer). Added
+installed-package outcomes, and 25 required proof markers (seven package and
+eighteen consumer). Added
 controls exercise a real subprocess timeout, guest work-budget exhaustion,
 an unsupported-opcode guest stop, and missing, empty, or skipped execution
 records through the same classifier and parser used by the positive lane.
@@ -96,8 +96,8 @@ Parent candidate validation and its four path-mutation controls, final JSON augm
 
 ## Current evidence identity
 
-The current inventory executes 60 cases per lane with 0 skipped and 24 required
-proof markers (seven package and seventeen consumer). The Collision evidence is
+The current inventory executes 61 cases per lane with 0 skipped and 25 required
+proof markers (seven package and eighteen consumer). The Collision evidence is
 bound to firmware
 `3b3caf70b3d06543a79b7d44dc59d1333912a5135b6ec5c2f4aec07e4cf50296`, tune source
 `0313e401cb5c7c40f00f6f209d638c01abaf3bbb234a46c2f6164b086cb73b32` and default
@@ -260,6 +260,23 @@ hashes. Both lane validation and the parent report projection reject a missing
 record, wrong case, changed input digest, wrong control cause, or report that
 differs from the detached consumer's executed evidence. The public report keeps
 these records path-free.
+
+## Native checkpoint replay
+
+The `api_save` case checks an independent version 1 byte sample, full
+queues, pressure, traps and transactional refusals. The relocated consumer
+uses original synthetic stock fixtures emitted by
+[the stock fixture generator](../tools/emit_stock_fixture.c). It destroys
+the source, restores on a fresh machine and compares output and run results
+with an uninterrupted peer after malformed and mismatched imports.
+
+The local game check uses the existing pinned play schedule. Run
+`tools/run-play.sh --binary build/dev/oddytwo_census --script replay` with
+the owner-provisioned tuple. It checkpoints during movement at tick 65,536,
+compares output and guest progress through the fire schedule, and reads the
+packed-BCD score separately through the testing-only external RAM observer.
+Absent media produces a local-only not-run result. Checkpoints and frames
+stay in memory. See the [compatibility record](compatibility.md) for scope.
 
 ## Owner-media census lane
 

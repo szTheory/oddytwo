@@ -34,6 +34,7 @@ cmake -S "$root/tests/consumer" -B "$stage/consumer" \
     -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
     "-DODDYTWO_INSTALL_PREFIX=$stage/relocated/$name" \
     -DODDYTWO_CONSUMER_BENCHMARK=semantic \
+    "-DODDYTWO_STOCK_FIXTURE_DIR=$build/stock-fixture" \
     "-DODDYTWO_SHIM_PATH=$build/fixture/shim.bin" \
     "-DODDYTWO_CARTRIDGE_PATH=$build/fixture/cartridge.bin"
 cmake --build "$stage/consumer" --config Release --parallel

@@ -25,7 +25,14 @@ never enter tracked content; see the [owner media contract](stock-media.md).
 
 ## Evidence
 
-The native API route is qualified by the play lane. Its reports stay under the
+The native API route is qualified by the play lane. The [native save format](native-save.md)
+supports version 1 checkpoints for the stock NTSC 2 KiB route with matching
+media and configuration. The local UFO!/Satellite Attack replay compares a
+fresh restore with uninterrupted play through the scripted score change
+from 0 to 3. After the checkpoint, all 3,590 frames and 236,009 audio
+samples matched, along with ship motion and guest progress.
+The installed consumer uses original synthetic stock fixtures for replay and
+refusal checks. The commercial play reports stay under the
 ignored `.local/play/` directory and never enter tracked files, CI logs or
 release archives. The libretro route is local-only: the RetroArch smoke runs
 under the pinned container, its evidence stays under ignored `.local/`, and it
@@ -35,7 +42,7 @@ is never CI evidence.
 
 - No broad compatibility claim: only the one title above is qualified.
 - No audio claim.
-- No save-state claim.
+- No libretro save-state support.
 - No PAL claim.
 - No banking claim.
 

@@ -5,6 +5,7 @@
 #endif
 
 #include <oddytwo/machine.h>
+#include "stock-digests.h"
 
 #include <inttypes.h>
 #include <limits.h>
@@ -3702,12 +3703,153 @@ static int stock_surface_probe(void)
     return 0;
 }
 
+static int save_run_equal(const oddytwo_run_result *a, const oddytwo_run_result *b)
+{
+    return a->status == b->status && a->stop_reason == b->stop_reason &&
+        a->guest_ticks == b->guest_ticks && a->work_units == b->work_units &&
+        a->instructions == b->instructions && a->applied_input_events == b->applied_input_events &&
+        a->trap_pc == b->trap_pc && a->trap_opcode == b->trap_opcode;
+}
+
+static int save_drain_equal(oddytwo_machine *a, oddytwo_machine *b, size_t *frames, size_t *samples)
+{
+    uint8_t pa[ODDYTWO_VIDEO_FRAME_BYTES], pb[ODDYTWO_VIDEO_FRAME_BYTES];
+    oddytwo_video_frame_info ia, ib;
+    size_t na = sizeof(pa), nb = sizeof(pb);
+    oddytwo_status sa = oddytwo_machine_copy_video(a, pa, &na, &ia);
+    oddytwo_status sb = oddytwo_machine_copy_video(b, pb, &nb, &ib);
+    if (sa != sb || na != nb) return 0;
+    if (sa == ODDYTWO_STATUS_OK) {
+        if (ia.sequence != ib.sequence || ia.completion_guest_tick != ib.completion_guest_tick ||
+            memcmp(pa, pb, na) != 0) return 0;
+        ++*frames;
+    } else if (sa != ODDYTWO_STATUS_NO_DATA) return 0;
+    oddytwo_audio_sample aa[256], ab[256];
+    do {
+        sa = oddytwo_machine_read_audio(a, aa, 256u, &na);
+        sb = oddytwo_machine_read_audio(b, ab, 256u, &nb);
+        if (sa != sb || na != nb || (sa != ODDYTWO_STATUS_OK && sa != ODDYTWO_STATUS_NO_DATA)) return 0;
+        for (size_t i = 0; i < na; ++i) {
+            if (aa[i].sequence != ab[i].sequence || aa[i].guest_tick != ab[i].guest_tick ||
+                aa[i].value != ab[i].value) return 0;
+        }
+        *samples += na;
+    } while (na != 0u);
+    return 1;
+}
+
+static int run_installed_save(const char *directory)
+{
+    uint8_t bios[ODDYTWO_SHIM_BYTES], chars[ODDYTWO_CHARACTER_BYTES];
+    uint8_t cart[ODDYTWO_CARTRIDGE_BYTES], trap[ODDYTWO_CARTRIDGE_BYTES];
+    const uint8_t bd[32] = DIGEST_O2ROM, cd[32] = DIGEST_CHARSET_I8244;
+    const uint8_t gd[32] = DIGEST_STOCK_CARTRIDGE, td[32] = DIGEST_TRAP_CARTRIDGE;
+    const char *names[] = {"o2rom.bin", "charset_i8244.bin", "stock-cartridge.bin", "trap-cartridge.bin"};
+    uint8_t *buffers[] = {bios, chars, cart, trap};
+    const size_t sizes[] = {sizeof(bios), sizeof(chars), sizeof(cart), sizeof(trap)};
+    char path[4096];
+    oddytwo_machine *source = NULL, *peer = NULL, *restored = NULL, *other = NULL;
+    uint8_t *wire = malloc(ODDYTWO_SAVE_MAX_BYTES), *mismatch = malloc(ODDYTWO_SAVE_MAX_BYTES);
+    size_t size = ODDYTWO_SAVE_MAX_BYTES, mismatch_size = ODDYTWO_SAVE_MAX_BYTES;
+    size_t frames = 0u, samples = 0u;
+    uint32_t applied = 0u;
+    int ok = 0;
+    oddytwo_stock_media media = {0};
+    oddytwo_input_event events[2] = {{0}};
+    oddytwo_run_result ra, rb;
+    if (!wire || !mismatch) goto done;
+    for (size_t i = 0; i < 4u; ++i) {
+        int n = snprintf(path, sizeof(path), "%s/%s", directory, names[i]);
+        if (n < 0 || (size_t)n >= sizeof(path) || !read_exact_file(path, buffers[i], sizes[i])) goto done;
+    }
+    media.config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    media.config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    media.config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
+    media.config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
+    media.config.shim.data = bios; media.config.shim.size = sizeof(bios);
+    media.config.cartridge.data = cart; media.config.cartridge.size = sizeof(cart);
+    media.characters.route_id = ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE;
+    media.characters.table.data = chars; media.characters.table.size = sizeof(chars);
+    memcpy(media.bios_digest.bytes, bd, 32u); memcpy(media.character_digest.bytes, cd, 32u);
+    memcpy(media.cartridge_digest.bytes, gd, 32u);
+    if (oddytwo_machine_create_stock(&media, &source) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_create_stock(&media, &peer) != ODDYTWO_STATUS_OK) goto done;
+    events[0].guest_tick = 13000u; events[0].state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    events[1].guest_tick = 16000u; events[1].state.keyboard_rows[1] = 1u;
+    events[1].state.joystick_ports[0] = ODDYTWO_JOYSTICK_FIRE;
+    if (oddytwo_machine_enqueue_input(source, events, 2u) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_enqueue_input(peer, events, 2u) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_run_until(source, 12000u, 12000u, &ra) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_run_until(peer, 12000u, 12000u, &rb) != ODDYTWO_STATUS_OK ||
+        !save_run_equal(&ra, &rb) || ra.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE ||
+        oddytwo_machine_export_save(source, wire, &size) != ODDYTWO_STATUS_OK) goto done;
+    {
+        size_t video_size = 0u, audio_count = 0u;
+        oddytwo_video_frame_info pending;
+        if (oddytwo_machine_copy_video(peer, NULL, &video_size, &pending) != ODDYTWO_STATUS_OK ||
+            video_size != ODDYTWO_VIDEO_FRAME_BYTES || pending.sequence != 1u ||
+            pending.completion_guest_tick != 5984u ||
+            oddytwo_machine_read_audio(peer, NULL, 0u, &audio_count) != ODDYTWO_STATUS_OK ||
+            audio_count != 131u) {
+            fputs("save replay: checkpoint lacks the expected pending frame or 131 audio samples\n", stderr);
+            goto done;
+        }
+    }
+    oddytwo_machine_destroy(source); source = NULL;
+    media.config.cartridge.data = trap; memcpy(media.cartridge_digest.bytes, td, 32u);
+    if (oddytwo_machine_create_stock(&media, &other) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_export_save(other, mismatch, &mismatch_size) != ODDYTWO_STATUS_OK) goto done;
+    media.config.cartridge.data = cart; memcpy(media.cartridge_digest.bytes, gd, 32u);
+    if (oddytwo_machine_create_stock(&media, &restored) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_restore_save(restored, wire, size) != ODDYTWO_STATUS_OK ||
+        oddytwo_machine_restore_save(restored, wire, size - 1u) != ODDYTWO_STATUS_INVALID_SAVE ||
+        oddytwo_machine_restore_save(restored, mismatch, mismatch_size) != ODDYTWO_STATUS_DIGEST_MISMATCH) goto done;
+    wire[size - 1u] ^= 1u;
+    if (oddytwo_machine_restore_save(restored, wire, size) != ODDYTWO_STATUS_INVALID_SAVE) goto done;
+    wire[size - 1u] ^= 1u;
+    for (uint64_t target = 12000u; target <= 30000u; target += 1000u) {
+        for (unsigned attempts = 0; attempts < 4u; ++attempts) {
+            if (!save_drain_equal(peer, restored, &frames, &samples) ||
+                oddytwo_machine_run_until(peer, target, 1000u, &ra) != ODDYTWO_STATUS_OK ||
+                oddytwo_machine_run_until(restored, target, 1000u, &rb) != ODDYTWO_STATUS_OK ||
+                !save_run_equal(&ra, &rb)) goto done;
+            applied += ra.applied_input_events;
+            if (ra.stop_reason == ODDYTWO_STOP_TARGET_REACHED) break;
+            if (ra.stop_reason != ODDYTWO_STOP_OUTPUT_PRESSURE && ra.stop_reason != ODDYTWO_STOP_WORK_LIMIT) goto done;
+            if (attempts == 3u) goto done;
+        }
+    }
+    if (!save_drain_equal(peer, restored, &frames, &samples) || frames != 5u || samples != 329u || applied != 2u) {
+        fprintf(stderr, "save replay: output/event counts differ: frames=%zu samples=%zu events=%u\n", frames, samples, applied);
+        goto done;
+    }
+    {
+        uint8_t a[ODDYTWO_RAM_BYTES] = {0}, b[ODDYTWO_RAM_BYTES] = {0};
+        size_t as = sizeof(a), bs = sizeof(b);
+        if (oddytwo_machine_read_ram(peer, a, &as) != ODDYTWO_STATUS_OK ||
+            oddytwo_machine_read_ram(restored, b, &bs) != ODDYTWO_STATUS_OK ||
+            as != sizeof(a) || bs != sizeof(b) || memcmp(a, b, sizeof(a)) != 0 ||
+            a[0x20u] != 0xe9u || a[0x21u] != 0xefu || a[0x22u] != 0xffu) {
+            fprintf(stderr, "save replay: guest input observations differ: %02x %02x %02x\n",
+                    (unsigned)a[0x20u], (unsigned)a[0x21u], (unsigned)a[0x22u]);
+            goto done;
+        }
+    }
+    puts("consumer_save_replay: PASS"); ok = 1;
+done:
+    oddytwo_machine_destroy(source); oddytwo_machine_destroy(peer);
+    oddytwo_machine_destroy(restored); oddytwo_machine_destroy(other);
+    free(wire); free(mismatch);
+    return ok ? 0 : fail("installed save replay differed or setup failed");
+}
+
 int main(int argc, char **argv)
 {
     if (stock_surface_probe() != 0) {
         fputs("stock surface probe failed\n", stderr);
         return 1;
     }
+    if (argc == 3 && strcmp(argv[1], "--save") == 0) return run_installed_save(argv[2]);
     if (argc >= 2 && strcmp(argv[1], "--joystick") == 0) {
         return run_installed_joystick(argc, argv);
     }

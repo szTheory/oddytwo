@@ -653,6 +653,14 @@ static int cpu_dispatch_supported(oddytwo_cpu *cpu, uint8_t opcode, uint8_t *cyc
     }
 }
 
+int oddytwo_cpu_opcode_supported(uint8_t opcode)
+{
+    /* Use the actual decoder with no connected bus or live machine. */
+    oddytwo_cpu probe = {0};
+    uint8_t cycles = 0;
+    return cpu_dispatch_supported(&probe, opcode, &cycles);
+}
+
 int oddytwo_cpu_dispatch(oddytwo_cpu *cpu, int *retired)
 {
     if (retired != NULL) *retired = 0;
