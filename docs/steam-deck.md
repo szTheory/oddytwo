@@ -184,9 +184,14 @@ unless Game Focus (Scroll Lock) is on.
 
 ## Missing or wrong files
 
-If one of your files is missing or wrong, the game does not open. Run the
-direct launch command again in Konsole with `--verbose` added after
-`org.libretro.RetroArch`, and look for the line that contains `OddyTwo:`.
+If the BIOS or character set is missing or wrong, or the cartridge file is not
+2,048 bytes, the stock game does not open. Run the direct launch command again
+in Konsole with `--verbose` added after `org.libretro.RetroArch`, and look for
+the line that contains `OddyTwo:`.
+
+The core does not check which cartridge a 2,048-byte file holds. Another file
+starts anyway and may show a wrong screen or stop, so compare its `sha256sum`
+with the digest above.
 
 | Log line | What it means |
 | --- | --- |
