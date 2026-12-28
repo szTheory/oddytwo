@@ -109,9 +109,10 @@ flatpak run org.libretro.RetroArch --appendconfig "$core_dir/oddytwo-preview.cfg
 For the stock game, replace the last argument with your cartridge file, for
 example `"$rom_root/oddytwo/cartridge.bin"`.
 
-The launch overlay `oddytwo-preview.cfg` does three things for this session.
-L3+R3 opens RetroArch's menu, **Close Content** exits RetroArch when the game
-was launched by command, and the configuration is not saved on exit.
+The launch overlay `oddytwo-preview.cfg` is configured to do three things for
+this session: open RetroArch's menu with L3+R3, exit RetroArch on **Close
+Content** when the game was launched by command, and leave the configuration
+unsaved on exit.
 
 Loading the core and game from RetroArch's own menu does not apply the overlay.
 Before you play that way with only a controller, set **Settings**, **Input**,
@@ -224,5 +225,6 @@ there:
 - L3 (left stick click) delivery to RetroArch.
 - R3 (right stick click) delivery to RetroArch.
 - Start delivery to the core.
+- Opening the menu with L3+R3, and Restart and Close Content from it.
 - Running the core without its `.info` file on Flatpak RetroArch.
 - An ES-DE launch of this entry.
