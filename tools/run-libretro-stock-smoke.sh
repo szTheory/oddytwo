@@ -68,7 +68,8 @@ fi
 # fold stale observations or a stale core digest into this run's summary.
 rm -f -- "$output_dir/observations.json" "$output_dir/core.sha256" \
     "$output_dir/metrics.env" "$output_dir/active.mkv" "$output_dir/neutral.mkv" \
-    "$output_dir/active.log" "$output_dir/neutral.log"
+    "$output_dir/reset.mkv" "$output_dir/active.log" "$output_dir/neutral.log" \
+    "$output_dir/reset.log"
 
 # Resolve every media file to an absolute path. The container mounts each file
 # at its fixed in-container name, and docker requires an absolute bind source.
@@ -149,7 +150,8 @@ else
 fi
 sha256sum "$core" | awk "{print \$1}" > /evidence/core.sha256
 xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" \
-    sh /verify/record-libretro-stock-smoke.sh "$core" /owner /evidence "$max_frames"
+    sh /verify/record-libretro-stock-smoke.sh "$core" /owner /evidence "$max_frames" \
+    /src/packaging/libretro/oddytwo-preview.cfg
 '
 
 status=pass
@@ -224,6 +226,8 @@ summary=$output_dir/summary.json
     printf '  "ship_x_max": %s,\n' "$(json_field "$observations" ship_x_max)"
     printf '  "frame_region_changed": %s,\n' "$(json_field "$observations" frame_region_changed)"
     printf '  "changed_block_count": %s,\n' "$(json_field "$observations" changed_block_count)"
+    printf '  "reset_returned_to_menu": %s,\n' "$(json_field "$observations" reset_returned_to_menu)"
+    printf '  "reset_reentry": %s,\n' "$(json_field "$observations" reset_reentry)"
     printf '  "score_delta_status": "deferred",\n'
     printf '  "score_delta_reason": "external RAM 0x13 packed-BCD delta is not exposed through the libretro ABI; tools/run-play.sh is the authority"\n'
     printf '}\n'
