@@ -49,6 +49,12 @@ jobs:
         run: tools/check-bundled-readme.sh docs/steam-deck.md
       - name: Bundled README gate self-test
         run: sh tools/check-bundled-readme-selftest.sh
+      - name: Self-test the libretro stage check
+        run: sh tools/check-libretro-stage-selftest.sh
+      - name: Check the libretro package contents
+        run: sh tools/check-libretro-package-content.sh
+      - name: Self-test the libretro package content check
+        run: sh tools/check-libretro-package-content-selftest.sh
       - name: Check the compatibility matrix is one scoped row
         run: tools/check-compatibility-matrix.sh
       - name: Self-test the compatibility matrix lint

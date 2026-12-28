@@ -93,6 +93,14 @@ tar.gz they produce before it is published, so a match aborts packaging. The
 self-test plants a synthetic match and proves each mode rejects it, so a guard
 that silently passes cannot land.
 
+On every Linux job event, `tools/check-libretro-package-content.sh` checks the
+shipped RetroArch overlay, ES-DE entry, core info and README without a build,
+and `tools/check-libretro-package-content-selftest.sh` plants a failure for each
+of its rules. `tools/check-libretro-archive.sh` scans the archive under test for
+protected digests again, so a published asset is rechecked. The digest scan
+matches whole files only, so it does not find protected bytes embedded inside a
+larger file.
+
 The source denial observed here uses Darwin `sandbox-exec`, which is deprecated
 on macOS. A host without this backend cannot claim the same installed-consumer
 source-isolation result. The normal build and install remain available without
