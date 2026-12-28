@@ -399,13 +399,22 @@ static uint8_t read_controller(unsigned port)
 /* Assemble the stock snapshot. Keyboard text entry and joystick player mapping
    are separate input classes: the 46 key contacts fill keyboard_rows and each
    port fills its own joystick_ports byte. Keyboard bits are never copied into
-   joystick port 0. */
+   joystick port 0. Pad Start on port 0 is the one pad button that presses a key
+   contact, so a player can leave the game menu without a keyboard. */
 static void read_stock_input(oddytwo_input_state *state)
 {
     memset(state, 0, sizeof(*state));
     read_keyboard(state->keyboard_rows);
     state->joystick_ports[0] = read_controller(0);
     state->joystick_ports[1] = read_controller(1);
+    /* Queried whenever port 0 is connected, so the number of queries does not
+       depend on the keys held. */
+    const bool start = controller_connected[0] &&
+        input_state(0, RETRO_DEVICE_JOYPAD, 0,
+                    RETRO_DEVICE_ID_JOYPAD_START) != 0;
+    if (start) {
+        state->keyboard_rows[1] |= 0x10u; /* SPACE, as in key_contacts */
+    }
 }
 
 static void deliver_audio(size_t count)
