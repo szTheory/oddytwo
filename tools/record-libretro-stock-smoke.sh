@@ -7,11 +7,11 @@
 # directory. The host wrapper (tools/run-libretro-stock-smoke.sh) mounts owner
 # media at /owner and evidence at /evidence and passes MAX_FRAMES through.
 #
-# The recorder boots the stock tuple in RetroArch 1.14.0, holds pad Start
-# (bound to Home) to enter the cart, moves the ship left, pulses Fire for the
-# 60-second Phase 20 window, and also records a settled neutral menu run. A
-# third run enters with Start, uses the RetroArch reset hotkey (bound to End;
-# it calls retro_reset) and enters with Start again. It decodes the recordings
+# The recorder boots the stock tuple in RetroArch 1.14.0, presses pad Start
+# (bound to Home) at SELECT GAME to enter the cart, moves the ship left, pulses
+# Fire for the 60-second Phase 20 window, and also records a settled neutral
+# menu run. A third run enters with Start, uses the RetroArch reset hotkey
+# (bound to End; it calls retro_reset) and enters with Start again. It decodes the recordings
 # and asserts a cart transition, ship movement, a whole-frame signature change
 # and the order entered, back at SELECT GAME, entered again. An OVERLAY file is
 # appended to the RetroArch config of every run.
@@ -72,15 +72,6 @@ CFG
 record_run() {
     name=$1
     frames=$2
-    # The stock BIOS polls GETKEYSTROKE within the first few guest frames
-    # (about guest tick 12290). XTest key events update the X server's global
-    # key state without a focused window, so hold Home (pad Start) from before
-    # process start across the poll. The short settle lets the X server process
-    # the keydown before the first guest frame, making entry deterministic.
-    if [ "$name" != neutral ]; then
-        xdotool keydown Home
-        sleep 0.3
-    fi
     retroarch -v -c "$out/retroarch.cfg" ${overlay:+--appendconfig="$overlay"} \
         -L "$core" --max-frames="$frames" -M noload-nosave \
         --record="$out/$name.mkv" --recordconfig="$out/record.cfg" \
@@ -88,7 +79,21 @@ record_run() {
     retro_pid=$!
     trap 'kill "$retro_pid" 2>/dev/null || :; wait "$retro_pid" 2>/dev/null || :' EXIT HUP INT TERM
     if [ "$name" != neutral ]; then
-        sleep 1.2
+        # Press pad Start (bound to Home) the way a player does, once SELECT
+        # GAME is showing. A press made before RetroArch runs its first frames
+        # is lost, and a loaded host takes a while to get there: wait for the
+        # recording to open (at most about 30 s), give the menu time to show,
+        # then hold Home for about a second. XTest key events reach the X
+        # server's global key state without a focused window.
+        tries=0
+        while [ "$tries" -lt 150 ] && kill -0 "$retro_pid" 2>/dev/null &&
+            ! grep -q -F '[Recording]: Recording to' "$out/$name.log"; do
+            sleep 0.2
+            tries=$((tries + 1))
+        done
+        sleep 5
+        xdotool keydown Home
+        sleep 1
         xdotool keyup Home
         # Best-effort focus for frontends that route key events per window; the
         # XTest events used here already reach the global key state.
@@ -97,8 +102,10 @@ record_run() {
     fi
     if [ "$name" = active ]; then
         # Start a round with a short Fire press, let the entry animation settle,
-        # then move the ship with the mapped Left key.
-        sleep 1.3
+        # then move the ship with the mapped Left key. Start has already entered
+        # the game, and the ship movement check looks only 30 to 300 frames past
+        # the cart transition, so the Left hold has to begin well before that.
+        sleep 0.3
         xdotool keydown z
         sleep 0.12
         xdotool keyup z
