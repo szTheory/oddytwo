@@ -546,8 +546,14 @@ static void shift_tone_if_due(oddytwo_vdc *vdc)
     if ((vdc->sound_control & VDC_SOUND_HIGH_RATE) == 0u &&
         opportunity_phase != 3u) return;
     vdc->shifted_bit = (uint8_t)(vdc->tone_shift & 1u);
-    vdc->tone_shift = ((vdc->tone_shift >> 1u) |
-                       ((uint32_t)vdc->shifted_bit << 23u)) & 0x00FFFFFFu;
+    uint32_t feedback = vdc->shifted_bit;
+    uint32_t next = vdc->tone_shift >> 1u;
+    if ((vdc->sound_control & VDC_SOUND_NOISE) != 0u) {
+        /* Noise taps the old bit 5 and writes the result to bit 15 too. */
+        feedback ^= (next >> 4u) & 1u;
+        next = (next & ~(uint32_t)0x8000u) | (feedback << 15u);
+    }
+    vdc->tone_shift = (next | (feedback << 23u)) & 0x00FFFFFFu;
     ++vdc->sound_service_count;
     if (vdc->sound_service_count == 24u) {
         vdc->sound_service_count = 0u;
@@ -561,8 +567,7 @@ static void publish_audio(oddytwo_vdc *vdc, uint64_t guest_tick)
 {
     shift_tone_if_due(vdc);
     int16_t value = 0;
-    if ((vdc->sound_control & VDC_SOUND_ENABLE) != 0u &&
-        (vdc->sound_control & VDC_SOUND_NOISE) == 0u && vdc->shifted_bit != 0u) {
+    if ((vdc->sound_control & VDC_SOUND_ENABLE) != 0u && vdc->shifted_bit != 0u) {
         uint16_t volume = (uint16_t)(vdc->sound_control & 0x0Fu);
         value = (int16_t)(((uint32_t)volume * 32767u) / 15u);
     }

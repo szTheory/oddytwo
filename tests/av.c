@@ -1,4 +1,5 @@
 #include "oddytwo/machine.h"
+#include "sha256.h"
 #include "vdc8244.h"
 
 #include <stdio.h>
@@ -1009,6 +1010,256 @@ static int expect_reload_bits(const char *case_name,
     return 1;
 }
 
+/*
+ * Noise literals. They come from the recurrence at MAME
+ * c8ce1abda27d38f3e0c60f6e2e0c809ddfa5bc18, restated in prose, and were not
+ * produced by the code under test. Per shift of the 24-bit register: the
+ * output bit is bit 0 before the shift; the register shifts right by one; the
+ * feedback is the output bit, which in noise mode is XORed with bit 4 of the
+ * shifted value and also replaces its bit 15; the feedback enters bit 23.
+ */
+typedef struct noise_segment {
+    uint8_t control;
+    uint16_t samples;
+} noise_segment;
+
+static void write_noise_seed(oddytwo_vdc *vdc, uint8_t a7, uint8_t a8,
+                             uint8_t a9)
+{
+    oddytwo_vdc_write_register(vdc, 0xA7u, a7);
+    oddytwo_vdc_write_register(vdc, 0xA8u, a8);
+    oddytwo_vdc_write_register(vdc, 0xA9u, a9);
+}
+
+static void advance_vdc_samples(oddytwo_vdc *vdc, uint64_t *tick,
+                                unsigned samples)
+{
+    for (unsigned i = 0u; i < samples * ODDYTWO_AUDIO_SAMPLE_PERIOD_TICKS; ++i) {
+        oddytwo_vdc_advance_tick(vdc, ++*tick);
+    }
+}
+
+static int expect_noise_vector(const char *name, oddytwo_vdc *vdc,
+                               uint8_t a7, uint8_t a8, uint8_t a9,
+                               const noise_segment *segments,
+                               size_t segment_count, const char *bits)
+{
+    oddytwo_vdc_init(vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    write_noise_seed(vdc, a7, a8, a9);
+    uint64_t tick = 0u;
+    for (size_t i = 0u; i < segment_count; ++i) {
+        oddytwo_vdc_write_register(vdc, 0xAAu, segments[i].control);
+        advance_vdc_samples(vdc, &tick, segments[i].samples);
+    }
+    oddytwo_audio_sample samples[ODDYTWO_AUDIO_QUEUE_CAPACITY];
+    size_t count = 0u;
+    if (!expect(name, oddytwo_vdc_read_audio(vdc, samples,
+                                             ODDYTWO_AUDIO_QUEUE_CAPACITY,
+                                             &count) == ODDYTWO_STATUS_OK,
+                "noise vector must drain")) return 0;
+    return expect_reload_bits(name, samples, count, bits);
+}
+
+static int expect_noise_vectors(void)
+{
+    static oddytwo_vdc vdc;
+    int valid = 1;
+
+    /* Seed S = 359C2Bh; at shift 17 tone emits 1 and noise emits 0. */
+    static const noise_segment high_rate[] = {{0xBFu, 48u}};
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V1", &vdc, 0x35u, 0x9Cu, 0x2Bu, high_rate, 1u,
+        "110101000011100101010011000100110011000101110101");
+
+    static const noise_segment low_rate[] = {{0x9Fu, 163u}};
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V2", &vdc, 0x35u, 0x9Cu, 0x2Bu, low_rate, 1u,
+        "0001111111100001111000011110000000000000000111111111111000000001"
+        "1110000111100001111000000001111111100000000000011110000000011111"
+        "11100000000111111110000000000001111");
+
+    /* Tone to noise to tone; the only vector that pins bit 23. */
+    static const noise_segment toggled[] = {
+        {0xAFu, 4u}, {0xBFu, 20u}, {0xAFu, 32u}
+    };
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V3", &vdc, 0x35u, 0x9Cu, 0x2Bu, toggled, 3u,
+        "11010100001110011010001100001101110000101100001000001101");
+
+    static const noise_segment rate_change[] = {
+        {0xBFu, 18u}, {0x9Fu, 15u}, {0xBFu, 26u}
+    };
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V4", &vdc, 0x35u, 0x9Cu, 0x2Bu, rate_change, 3u,
+        "11010100001110010110000111100000011000100110011000101110101");
+
+    /* Low 16 bits zero stay silent under noise, and the tone tail proves the
+       high byte was discarded rather than merely muted. */
+    static const noise_segment silent[] = {{0xBFu, 48u}, {0xAFu, 24u}};
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V5", &vdc, 0xFFu, 0x00u, 0x00u, silent, 2u,
+        "000000000000000000000000"
+        "000000000000000000000000"
+        "000000000000000000000000");
+    valid &= expect("guest_audio_pattern V5", vdc.tone_shift == 0u,
+                    "silent noise seed must leave the register empty");
+
+    static const noise_segment early_off[] = {{0xBFu, 3u}, {0xAFu, 24u}};
+    valid &= expect_noise_vector(
+        "guest_audio_pattern V6", &vdc, 0xFFu, 0x00u, 0x00u, early_off, 2u,
+        "000000000000000000011111000");
+    return valid;
+}
+
+/* Noise shifts raise the sound service request every 24th shift, as tone does. */
+static int expect_noise_sound_irq(void)
+{
+    const char *name = "guest_audio_pattern noise sound IRQ";
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    oddytwo_vdc_write_register(&vdc, 0xA0u, 0x04u);
+    write_noise_seed(&vdc, 0x35u, 0x9Cu, 0x2Bu);
+    oddytwo_vdc_write_register(&vdc, 0xAAu, 0xBFu);
+    static const struct {
+        uint8_t samples;
+        uint8_t request;
+    } steps[] = {{23u, 0x00u}, {1u, 0x04u}, {23u, 0x00u}, {1u, 0x04u}};
+    uint64_t tick = 0u;
+    for (size_t i = 0u; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+        advance_vdc_samples(&vdc, &tick, steps[i].samples);
+        uint8_t status = oddytwo_vdc_read_register(&vdc, 0xA1u);
+        if ((status & 0x04u) != steps[i].request) {
+            fprintf(stderr, "%s: request_mismatch step=%zu tick=%llu status=%02Xh\n",
+                    name, i, (unsigned long long)tick, (unsigned)status);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * A stock BIOS image that writes the seed once, then jumps to itself in page 0.
+ * A checkpoint taken mid-noise and restored into a second machine must produce
+ * the same samples as the uninterrupted one.
+ */
+static int expect_noise_restore(const char *name, uint8_t control,
+                                uint64_t checkpoint, size_t queued,
+                                const char *bits)
+{
+    static uint8_t bios[ODDYTWO_SHIM_BYTES];
+    static uint8_t cartridge[ODDYTWO_CARTRIDGE_BYTES];
+    static uint8_t characters[ODDYTWO_CHARACTER_BYTES];
+    av_guest_program program;
+    memset(&program, 0, sizeof(program));
+    set_p1(&program, 0xB7u);
+    write_vdc(&program, 0xA7u, 0x35u);
+    write_vdc(&program, 0xA8u, 0x9Cu);
+    write_vdc(&program, 0xA9u, 0x2Bu);
+    write_vdc(&program, 0xAAu, control);
+    if (!expect(name, program.overflow == 0 && program.count == 23u,
+                "stock noise program must end at offset 23")) return 0;
+    memset(bios, 0, sizeof(bios));
+    memcpy(bios, program.bytes, program.count);
+    bios[23] = 0x04u;
+    bios[24] = 0x17u;
+
+    oddytwo_stock_media media;
+    memset(&media, 0, sizeof(media));
+    media.config.profile_id = ODDYTWO_PROFILE_STOCK_NTSC_8244;
+    media.config.board_id = ODDYTWO_BOARD_UNBANKED_2K;
+    media.config.shim_route_id = ODDYTWO_ROUTE_STOCK_NTSC_BIOS;
+    media.config.cartridge_route_id = ODDYTWO_ROUTE_STOCK_CARTRIDGE;
+    media.config.shim.data = bios;
+    media.config.shim.size = sizeof(bios);
+    media.config.cartridge.data = cartridge;
+    media.config.cartridge.size = sizeof(cartridge);
+    media.characters.route_id = ODDYTWO_ROUTE_STOCK_CHARACTER_TABLE;
+    media.characters.table.data = characters;
+    media.characters.table.size = sizeof(characters);
+    oddytwo_sha256(bios, sizeof(bios), media.bios_digest.bytes);
+    oddytwo_sha256(cartridge, sizeof(cartridge), media.cartridge_digest.bytes);
+    oddytwo_sha256(characters, sizeof(characters), media.character_digest.bytes);
+
+    oddytwo_machine *source = NULL;
+    oddytwo_machine *restored = NULL;
+    uint8_t *save = NULL;
+    size_t save_size = 0u;
+    oddytwo_audio_sample from_source[48];
+    oddytwo_audio_sample from_restored[48];
+    size_t count = 0u;
+    char first_bits[49];
+    oddytwo_run_result run;
+    int valid = 0;
+
+    if (!expect(name, queued < 48u && strlen(bits) == 48u,
+                "restore vector shape")) goto cleanup;
+    memcpy(first_bits, bits, queued);
+    first_bits[queued] = '\0';
+
+    if (!expect(name,
+                oddytwo_machine_create_stock(&media, &source) == ODDYTWO_STATUS_OK &&
+                    oddytwo_machine_create_stock(&media, &restored) == ODDYTWO_STATUS_OK,
+                "stock machines must create")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_run_until(source, checkpoint, checkpoint, &run) ==
+                        ODDYTWO_STATUS_OK &&
+                    run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                    run.guest_ticks == checkpoint,
+                "source must reach the checkpoint")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_export_save(source, NULL, &save_size) ==
+                        ODDYTWO_STATUS_OK && save_size != 0u,
+                "save size query")) goto cleanup;
+    save = malloc(save_size);
+    if (!expect(name, save != NULL, "save allocation")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_export_save(source, save, &save_size) ==
+                    ODDYTWO_STATUS_OK,
+                "mid-noise export")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_restore_save(restored, save, save_size) ==
+                    ODDYTWO_STATUS_OK,
+                "mid-noise restore")) goto cleanup;
+
+    /* A fresh machine has no queued records, so these came from the save. */
+    if (!expect(name,
+                oddytwo_machine_read_audio(restored, from_restored, 48u, &count) ==
+                        ODDYTWO_STATUS_OK && count == queued,
+                "restored queue must hold the checkpoint records") ||
+        !expect_reload_bits(name, from_restored, count, first_bits)) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_read_audio(source, from_source, 48u, &count) ==
+                        ODDYTWO_STATUS_OK && count == queued,
+                "source queue must hold the checkpoint records")) goto cleanup;
+
+    if (!expect(name,
+                oddytwo_machine_run_until(source, 4368u, 4368u, &run) ==
+                        ODDYTWO_STATUS_OK &&
+                    run.stop_reason == ODDYTWO_STOP_TARGET_REACHED &&
+                    oddytwo_machine_run_until(restored, 4368u, 4368u, &run) ==
+                        ODDYTWO_STATUS_OK &&
+                    run.stop_reason == ODDYTWO_STOP_TARGET_REACHED,
+                "both machines must reach tick 4368")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_read_audio(source, from_source + queued,
+                                           48u - queued, &count) ==
+                        ODDYTWO_STATUS_OK && count == 48u - queued,
+                "source must publish the remaining records")) goto cleanup;
+    if (!expect(name,
+                oddytwo_machine_read_audio(restored, from_restored + queued,
+                                           48u - queued, &count) ==
+                        ODDYTWO_STATUS_OK && count == 48u - queued,
+                "restored machine must publish the remaining records")) goto cleanup;
+    valid = expect_reload_bits(name, from_source, 48u, bits);
+    valid &= expect_reload_bits(name, from_restored, 48u, bits);
+
+cleanup:
+    free(save);
+    oddytwo_machine_destroy(source);
+    oddytwo_machine_destroy(restored);
+    return valid;
+}
+
 static int case_guest_audio_pattern(void)
 {
     const char *case_name = "guest_audio_pattern";
@@ -1193,15 +1444,16 @@ static int case_guest_audio_pattern(void)
                         "disabled tone must shift twice before enable and retain valid zero samples");
     }
 
+    /* Seed bit 0 is one, so the first noise sample is audible. */
     av_guest_program noise;
     memset(&noise, 0, sizeof(noise));
     setup_audio_guest(&noise, 0u, 0u, 1u, 0xBFu);
-    oddytwo_audio_sample muted;
-    size_t muted_count = 0u;
-    if (!collect_audio_guest(case_name, &noise, 91u, &muted, 1u,
-                             &muted_count, NULL) || muted_count != 1u ||
-        muted.guest_tick != 91u || muted.value != 0) {
-        valid &= expect(case_name, 0, "noise mode must emit a valid muted sample");
+    oddytwo_audio_sample audible;
+    size_t audible_count = 0u;
+    if (!collect_audio_guest(case_name, &noise, 91u, &audible, 1u,
+                             &audible_count, NULL) || audible_count != 1u ||
+        audible.guest_tick != 91u || audible.value != 32767) {
+        valid &= expect(case_name, 0, "noise mode must emit an audible first sample");
     }
 
     /* Replacing the low byte retains the other two byte latches. */
@@ -1267,6 +1519,15 @@ static int case_guest_audio_pattern(void)
     /* 000101h rotates to800080h; A7=02h =>020080h. */
     valid &= expect_reload_bits(case_name, reload_a7_samples, reload_a7_count,
                                 "10000000100000000010000000");
+
+    valid &= expect_noise_vectors();
+    valid &= expect_noise_sound_irq();
+    valid &= expect_noise_restore(
+        "guest_audio_pattern noise restore high rate", 0xBFu, 1865u, 20u,
+        "110101000011100101010011000100110011000101110101");
+    valid &= expect_noise_restore(
+        "guest_audio_pattern noise restore low rate", 0x9Fu, 2047u, 22u,
+        "000111111110000111100001111000000000000000011111");
     return valid ? 0 : 1;
 }
 
