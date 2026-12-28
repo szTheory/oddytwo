@@ -96,8 +96,9 @@ for member in cores/oddytwo_libretro.so cores/oddytwo_libretro.info oddytwo-prev
         refuse readme-install-failed "not installed as packaged: $member"
 done
 
-# The ES-DE command must resolve to installed files. A stub stands in for
-# Flatpak and records the arguments it is given.
+# The ES-DE command and the README's direct launch command must resolve to
+# installed files. A stub stands in for Flatpak and records the arguments it is
+# given.
 python3 -I - "$package/es_systems.xml" > "$scratch/esde-command" <<'PY'
 import sys
 from xml.etree import ElementTree
@@ -111,21 +112,37 @@ cat > "$scratch/stub/flatpak" <<'STUB'
 printf '%s\n' "$@" > "$ODDYTWO_FLATPAK_ARGS"
 STUB
 chmod 755 "$scratch/stub/flatpak"
-HOME="$home" PATH="$scratch/stub:$PATH" \
-    ODDYTWO_FLATPAK_ARGS="$scratch/flatpak.args" \
-    oddytwo_rom="$home/ROMs/oddytwo/Docking Beacon.od2p" \
-    sh -c "$(cat "$scratch/esde-command")" ||
-    refuse esde-command-missing-file 'the command did not run'
-[ -f "$scratch/flatpak.args" ] ||
-    refuse esde-command-missing-file 'the command did not run flatpak'
 argument_after() {
     awk -v flag="$1" 'found { print; exit } $0 == flag { found = 1 }' \
         "$scratch/flatpak.args"
 }
-for named in "$(argument_after --appendconfig)" "$(argument_after -L)" \
-    "$(tail -n 1 "$scratch/flatpak.args")"; do
-    [ -f "$named" ] || refuse esde-command-missing-file "no file at '$named'"
-done
+
+# require_launch CAUSE SCRIPT: the command in SCRIPT runs Flatpak, and the
+# overlay, core and content it names are installed files.
+require_launch() {
+    rm -f "$scratch/flatpak.args"
+    HOME="$home" PATH="$scratch/stub:$PATH" \
+        ODDYTWO_FLATPAK_ARGS="$scratch/flatpak.args" \
+        oddytwo_rom="$home/ROMs/oddytwo/Docking Beacon.od2p" \
+        sh "$2" || refuse "$1" 'the command did not run'
+    [ -f "$scratch/flatpak.args" ] ||
+        refuse "$1" 'the command did not run flatpak'
+    for named in "$(argument_after --appendconfig)" "$(argument_after -L)" \
+        "$(tail -n 1 "$scratch/flatpak.args")"; do
+        [ -f "$named" ] || refuse "$1" "no file at '$named'"
+    done
+}
+require_launch esde-command-missing-file "$scratch/esde-command"
+# The direct launch command is the README's sh fence that runs Flatpak.
+awk '
+    /^```sh$/ { fence = 1; block = ""; next }
+    fence && /^```$/ {
+        if (index(block, "flatpak run org.libretro.RetroArch")) printf "%s", block
+        fence = 0
+        next
+    }
+    fence { block = block $0 "\n" }' "$package/README.md" > "$scratch/launch.sh"
+require_launch readme-launch-missing-file "$scratch/launch.sh"
 
 printf '%s\n' 'Archive under test:'
 cat "$scratch/archive.sha256"

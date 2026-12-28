@@ -114,7 +114,18 @@ reworded readme-failure-line "$readme" \
     'owner BIOS does not match the admitted NTSC revision' 'the BIOS is wrong'
 edited readme-failure-line "$core" \
     's/refuse("expected a 2048-byte cartridge")/refuse("wrong size")/'
-edited readme-controls "$readme" 's/L3+R3/both sticks/g'
+edited readme-digest "$readme" \
+    's/  o2rom\.bin$/  @@/;s/  charset_i8244\.bin$/  o2rom.bin/;s/  @@$/  charset_i8244.bin/'
+edited readme-digest "$digests" 's/ntsc-bios-1k$/renamed/'
+# Each control goes from the Controls section only; its words stay elsewhere.
+edited readme-controls "$readme" '/^| L3+R3/d'
+edited readme-controls "$readme" '/^- \*\*Restart\*\*/d'
+edited readme-controls "$readme" 's/^- \*\*Close Content\*\*/- Closing the game/'
+edited readme-quit-path "$readme" 's/\*\*Main Menu\*\*/the main screen/'
+edited readme-quit-path "$readme" 's/\*\*Quit\*\* (called/**Leave** (called/'
+reworded readme-quit-path "$readme" '**Quit RetroArch**' 'the older entry'
+edited readme-launch "$readme" \
+    's|"$core_dir/oddytwo-preview\.cfg"|"$core_dir/missing.cfg"|'
 appended readme-stale-install "$readme" '@ODDYTWO_CORES@'
 reworded readme-deck-status "$readme" \
     'not yet observed on a Steam Deck' 'observed on a Steam Deck'

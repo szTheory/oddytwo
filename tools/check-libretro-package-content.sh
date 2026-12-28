@@ -132,15 +132,28 @@ says() {
 }
 
 published=0
-while read -r digest rest || [ -n "$digest" ]; do
+named=0
+while read -r digest _ name || [ -n "$digest" ]; do
     case "$digest" in
         ''|'#'*) continue ;;
     esac
     says "$digest" || fail readme-digest "the README lacks $digest"
     published=$((published + 1))
+    # A player feeds these two lines to sha256sum, so each digest must stand
+    # beside its own file name. The cartridge's file name is the player's.
+    case "$name" in
+        ntsc-bios-1k) line="$digest  o2rom.bin" ;;
+        i8244-charset-512) line="$digest  charset_i8244.bin" ;;
+        *) continue ;;
+    esac
+    grep -qxF -- "$line" "$readme" ||
+        fail readme-digest "the README lacks the line: $line"
+    named=$((named + 1))
 done < "$digests"
 [ "$published" -ge 3 ] ||
     fail readme-digest "expected three published digests, found $published"
+[ "$named" -eq 2 ] ||
+    fail readme-digest "expected two digests beside file names, found $named"
 
 for line in \
     'expected a 1024-byte owner BIOS at o2rom.bin' \
@@ -155,19 +168,52 @@ do
         fail readme-failure-line "the README does not quote: $line"
 done
 
-for control in 'L3+R3' 'Restart' 'Close Content'; do
-    says "$control" || fail readme-controls "the README does not name $control"
+section() {
+    awk -v heading="## $1" '/^## / { inside = ($0 == heading) } inside' "$readme"
+}
+# Controls are read from their own section: words such as Restart also appear
+# elsewhere in the README.
+controls=$(section Controls)
+for control in '| L3+R3' '- **Restart**' '- **Close Content**'; do
+    printf '%s\n' "$controls" | grep -qF -- "$control" ||
+        fail readme-controls "the Controls section lacks $control"
+done
+# Close Content may leave RetroArch open, so keep the other way out, under
+# both names RetroArch gives it.
+way_out=$(printf '%s' "$controls" | tr '\n' ' ' | tr -s ' ')
+for label in '**Main Menu**' '**Quit**' '**Quit RetroArch**'; do
+    case "$way_out" in
+        *"$label"*) ;;
+        *) fail readme-quit-path "the Controls section lacks $label" ;;
+    esac
+done
+# The direct launch block names the files the install block puts in place.
+# The archive check also runs it.
+launch=$(awk '
+    /^```sh$/ { fence = 1; block = ""; next }
+    fence && /^```$/ {
+        if (index(block, "flatpak run org.libretro.RetroArch")) printf "%s", block
+        fence = 0
+        next
+    }
+    fence { block = block $0 "\n" }' "$readme")
+for argument in '--appendconfig "$core_dir/oddytwo-preview.cfg"' \
+    '-L "$core_dir/oddytwo_libretro.so"' \
+    '"$rom_root/oddytwo/Docking Beacon.od2p"'
+do
+    case "$launch" in
+        *"$argument"*) ;;
+        *) fail readme-launch "the launch block does not pass $argument" ;;
+    esac
 done
 if says '@ODDYTWO_CORES@'; then
     fail readme-stale-install 'the overlay has no cores placeholder to replace'
 fi
 says 'not yet observed on a Steam Deck' ||
     fail readme-deck-status 'the README does not say it is unobserved there'
-section=$(awk '
-    /^## / { inside = ($0 == "## Not yet observed on a Steam Deck") }
-    inside' "$readme")
+unobserved=$(section 'Not yet observed on a Steam Deck')
 for item in L3 R3 Start .info Flatpak ES-DE; do
-    case "$section" in
+    case "$unobserved" in
         *"$item"*) ;;
         *) fail readme-not-observed "the section does not name $item" ;;
     esac

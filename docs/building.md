@@ -95,11 +95,13 @@ that silently passes cannot land.
 
 On every Linux job event, `tools/check-libretro-package-content.sh` checks the
 shipped RetroArch overlay, ES-DE entry, core info and README without a build,
-and `tools/check-libretro-package-content-selftest.sh` plants a failure for each
-of its rules. `tools/check-libretro-archive.sh` scans the archive under test for
-protected digests again, so a published asset is rechecked. The digest scan
-matches whole files only, so it does not find protected bytes embedded inside a
-larger file.
+and `tools/check-libretro-package-content-selftest.sh` plants at least one
+failure for each rejection cause the check reports. On tags and the release pull
+request, `tools/check-libretro-archive.sh` runs the packaged README's install
+and direct launch blocks and the ES-DE command; no selftest plants failures for
+it. It also scans the archive under test for protected digests again, so a
+published asset is rechecked. The digest scan matches whole files only, so it
+does not find protected bytes embedded inside a larger file.
 
 The source denial observed here uses Darwin `sandbox-exec`, which is deprecated
 on macOS. A host without this backend cannot claim the same installed-consumer
