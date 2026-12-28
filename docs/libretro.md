@@ -77,14 +77,22 @@ Clear, Enter, Yes and No use `RETROK_CLEAR`, `RETROK_RETURN`, `RETROK_Y` and
 keyboard does not drive joystick port 0. Both ports default connected, and
 `retro_set_controller_port_device` changes only the named port below 2.
 
+On the stock route, pad Start on port 0 presses the console's SPACE key, so a
+player can pass SELECT GAME with only the controller. RetroArch also reports the
+Enter key as pad Start, so the core ignores Start while Enter (`RETURN`) is
+held. The Docking Beacon route does not read Start.
+
 An unsupported opcode or a work-limit stop logs a named cause and requests
 `RETRO_ENVIRONMENT_SHUTDOWN`. Output pressure drains and resumes rather than
 stopping the session.
 
 The Docker/RetroArch smoke is local-only. It boots the stock tuple in
-RetroArch 1.14.0 under xvfb in the pinned Debian image, enters the cart with
-SPACE, starts a round with Fire, moves the ship with the mapped Left key and
-records a 60-second run. Its output stays under the ignored
+RetroArch 1.14.0 under xvfb in the pinned Debian image with the shipped overlay
+appended, presses pad Start at SELECT GAME to enter the cart, starts a round
+with Fire, moves the ship with the mapped Left key and records a 60-second run.
+A further run presses Start, uses the RetroArch reset hotkey (the same
+`retro_reset`) and presses Start again. It requires the game, SELECT GAME and
+the game again, in that order. Its output stays under the ignored
 `.local/verification/libretro-stock/` directory and its evidence JSON carries
 `ci_claim: false`; it is never a CTest case and never CI evidence. The single
 public [compatibility matrix](compatibility.md) records this route as
@@ -95,9 +103,10 @@ that moves a few pixels) and a frame-region change (a whole-frame signature
 difference, ship and UFO motion included) rather than an isolated score read.
 The exact external RAM 0x13 packed-BCD score delta is not exposed through the
 libretro ABI, so it stays with the native play lane (`tools/run-play.sh`). The
-smoke holds the SPACE keydown before the RetroArch process starts, with a short
-settle so the X server processes it, then releases it after the BIOS key poll;
-input attribution remains the deterministic `libretro_stock` test's job.
+smoke presses Start only after the recording has opened and SELECT GAME has had
+time to show, because a press made before RetroArch runs its first frames can be
+lost. Which key reaches which guest contact remains the deterministic
+`libretro_stock` test's job.
 
 ## Upstream source
 
