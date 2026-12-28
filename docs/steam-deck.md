@@ -115,7 +115,7 @@ was launched by command, and the configuration is not saved on exit.
 
 Loading the core and game from RetroArch's own menu does not apply the overlay.
 Before you play that way with only a controller, set **Settings**, **Input**,
-**Hotkeys**, **Menu Toggle (Gamepad Combo)** to L3+R3. Otherwise the controller
+**Hotkeys**, **Menu Toggle (Controller Combo)** to L3+R3. Otherwise the controller
 may have no way to open the menu.
 
 For controller-only play, start the game from Gaming Mode, for example through
@@ -169,7 +169,8 @@ In the Quick Menu:
 - **Restart** starts a fresh session. The stock game returns to SELECT GAME.
 - **Close Content** quits. The overlay is configured to make RetroArch exit
   then, when the game was launched by command or from ES-DE.
-- If RetroArch stays open, go to **Main Menu**, then **Quit RetroArch**.
+- If RetroArch stays open, go to **Main Menu**, then **Quit** (called **Quit
+  RetroArch** in some versions).
 
 On a default setup, A (the bottom face button) confirms in RetroArch's menu.
 
