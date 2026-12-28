@@ -184,8 +184,13 @@ again to start another round.
 
 With a keyboard on the stock game, digits and letters press the console keys
 with the same labels. Enter is the console's Enter key and is not treated as
-Start while it is held. A physical Space also toggles RetroArch's fast forward
-unless Game Focus (Scroll Lock) is on.
+Start while it is held.
+
+Several of those keys are also RetroArch hotkeys. H resets the game, so the
+round in progress is lost. P pauses, K advances one frame, F toggles full
+screen and Space toggles fast forward. Holding L fast forwards and holding E
+slows the game. Turn on Game Focus (Scroll Lock) before you type on a
+keyboard.
 
 ## Missing or wrong files
 
