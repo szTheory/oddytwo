@@ -31,7 +31,7 @@ media and configuration. The local UFO!/Satellite Attack replay compares a
 fresh restore with uninterrupted play through the scripted score change
 from 0 to 3. After the checkpoint, all 3,590 frames and 236,009 audio
 samples matched, along with ship motion and guest progress.
-A checkpoint from a session that uses noise continues differently across releases
+A checkpoint from a session that uses noise can continue differently across releases
 that do and do not model it, even if noise is off at the save.
 The installed consumer uses original synthetic stock fixtures for replay and
 refusal checks. The commercial play reports stay under the

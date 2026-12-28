@@ -249,9 +249,7 @@ should not, or loses the cart entry fails the script.
 - Quad collision is not enabled by the named cart: it writes `A2 = 0x8F`
   every frame, which selects only sprite classes `0x0F`. Quads render but do
   not participate in quad collision.
-- LUM and T1 are not required by the trace; they remain out of scope. Noise was
-  also unused by the trace and is now modelled (see the
-  [native API](native-api.md)).
+- LUM and T1 are not required by the trace; they remain out of scope.
 - Beam phase follows the documented `X = dot/2`, `Y = line & 0xFF` formula
   rather than a per-read MAME comparison.
 - Object and grid write gating is a bounded limit with zero observed counts:
