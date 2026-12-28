@@ -112,7 +112,8 @@ example `"$rom_root/oddytwo/cartridge.bin"`.
 The launch overlay `oddytwo-preview.cfg` is configured to do three things for
 this session: open RetroArch's menu with L3+R3, exit RetroArch on **Close
 Content** when the game was launched by command, and leave the configuration
-unsaved on exit.
+unsaved on exit. RetroArch 1.14.0 does not exit on **Close Content** from its
+menu; Controls below says how to quit.
 
 Loading the core and game from RetroArch's own menu does not apply the overlay.
 Before you play that way with only a controller, set **Settings**, **Input**,
@@ -168,8 +169,10 @@ to work on a Steam Deck. They are not yet observed on a Steam Deck.
 In the Quick Menu:
 
 - **Restart** starts a fresh session. The stock game returns to SELECT GAME.
-- **Close Content** quits. The overlay is configured to make RetroArch exit
-  then, when the game was launched by command or from ES-DE.
+- **Close Content** closes the game. The overlay asks RetroArch to exit too
+  when the game was launched by command or from ES-DE. RetroArch 1.14.0 stays
+  open all the same. Newer versions, such as 1.22.2 from Flathub, are expected
+  to exit, but that has not been observed.
 - If RetroArch stays open, go to **Main Menu**, then **Quit** (called **Quit
   RetroArch** in some versions).
 
