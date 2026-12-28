@@ -18,6 +18,7 @@ extern char *mkdtemp(char *);
 #endif
 
 enum { width = 360, height = 243, audio_capacity = 2000, sample_repeats = 12 };
+enum { descriptor_capacity = 16 };
 
 #define REQUIRE(condition) do { \
     if (!(condition)) { \
@@ -72,6 +73,8 @@ typedef struct host_state {
     bool null_system_directory;
     unsigned system_directory_calls;
     unsigned environment_calls;
+    struct retro_input_descriptor descriptors[descriptor_capacity];
+    size_t descriptor_count;
 } host_state;
 
 static host_state host = {.accept_pixel_format = true,
@@ -104,8 +107,15 @@ static bool environment(unsigned command, void *data)
         host.pixel_format = *(enum retro_pixel_format *)data;
         ++host.pixel_calls;
         return host.accept_pixel_format;
-    case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+    case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS: {
+        const struct retro_input_descriptor *entry = data;
+        host.descriptor_count = 0;
+        while (host.descriptor_count < descriptor_capacity &&
+               entry->description != NULL) {
+            host.descriptors[host.descriptor_count++] = *entry++;
+        }
         return true;
+    }
     case RETRO_ENVIRONMENT_SHUTDOWN:
         ++host.shutdown_calls;
         return true;
@@ -563,6 +573,28 @@ static int exercise_input_classes(api *functions, const char *fixture_dir,
 /* Pad Start as the fake frontend holds it: the sixth port-0 button. */
 static const uint16_t start_button = (uint16_t)(1u << 5);
 
+/* The name the captured list gives a port-0 pad button, or "" if unlisted. */
+static const char *pad_description(unsigned id)
+{
+    for (size_t index = 0; index < host.descriptor_count; ++index) {
+        const struct retro_input_descriptor *entry = &host.descriptors[index];
+        if (entry->port == 0 && entry->device == RETRO_DEVICE_JOYPAD &&
+            entry->index == 0 && entry->id == id) {
+            return entry->description;
+        }
+    }
+    return "";
+}
+
+static int directions_listed(void)
+{
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_UP), "Up") == 0);
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_RIGHT), "Right") == 0);
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_DOWN), "Down") == 0);
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_LEFT), "Left") == 0);
+    return 1;
+}
+
 /* The stock fixture copies the row-1 read into sprite 0's attribute, whose
    colour is bits 3-5, so it shows only column parity. The read carries the
    column in bits 5-7. Two RR A after the port read move those three bits into
@@ -611,8 +643,14 @@ static int exercise_start(api *functions, const char *fixture_dir,
         .data = probe,
         .size = sizeof(probe)
     };
+    host.descriptor_count = 0;
     REQUIRE(functions->load_game(&game));
     install_run_callbacks(functions);
+    REQUIRE(host.descriptor_count == 6);
+    REQUIRE(directions_listed());
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_B), "Fire") == 0);
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_START),
+                   "SPACE (start game)") == 0);
 
     region_snapshot port0_idle;
     region_snapshot port1_idle;
@@ -659,6 +697,38 @@ static int exercise_start(api *functions, const char *fixture_dir,
     host.buttons[0] = 0;
     REQUIRE(settle_stock_frame(functions, 57, frame));
     REQUIRE(memcmp(frame, idle, sizeof(idle)) == 0);
+
+    /* RetroArch reports a physical Enter as RETURN and as pad Start, so a held
+       RETURN keeps its own meaning. The probe does not read row 5. Start alone
+       comes first, so the idle frame cannot come from a dead Start. */
+    host.buttons[0] = start_button;
+    REQUIRE(settle_stock_frame(functions, 57, frame));
+    REQUIRE(memcmp(frame, space, sizeof(space)) == 0);
+    host.keyboard_rows[5] = 0x80; /* RETURN */
+    REQUIRE(settle_stock_frame(functions, 57, frame));
+    REQUIRE(memcmp(frame, idle, sizeof(idle)) == 0);
+    host.keyboard_rows[5] = 0x40; /* CLEAR: no other row-5 key blocks Start */
+    REQUIRE(settle_stock_frame(functions, 57, frame));
+    REQUIRE(memcmp(frame, space, sizeof(space)) == 0);
+    host.keyboard_rows[5] = 0;
+    host.buttons[0] = 0;
+
+    /* Only port 0 Start counts. */
+    host.buttons[1] = start_button;
+    REQUIRE(settle_stock_frame(functions, 57, frame));
+    REQUIRE(memcmp(frame, idle, sizeof(idle)) == 0);
+    host.buttons[1] = 0;
+
+    /* A disconnected port 0 is not asked for Start; reconnecting restores it. */
+    functions->set_controller(0, RETRO_DEVICE_NONE);
+    host.buttons[0] = start_button;
+    REQUIRE(settle_stock_frame(functions, 51, frame));
+    REQUIRE(host.port0_calls == 0);
+    REQUIRE(memcmp(frame, idle, sizeof(idle)) == 0);
+    functions->set_controller(0, RETRO_DEVICE_JOYPAD);
+    REQUIRE(settle_stock_frame(functions, 57, frame));
+    REQUIRE(memcmp(frame, space, sizeof(space)) == 0);
+    host.buttons[0] = 0;
 
     functions->unload_game();
     return 1;
@@ -805,8 +875,14 @@ static int exercise_routing(api *functions, const uint8_t *docking,
     struct retro_game_info docking_game = {
         .path = "docking-beacon.bin", .data = docking, .size = 2048
     };
+    host.descriptor_count = 0;
     REQUIRE(functions->load_game(&docking_game));
     install_run_callbacks(functions);
+    REQUIRE(host.descriptor_count == 5);
+    REQUIRE(directions_listed());
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_B),
+                   "Fire / start another round") == 0);
+    REQUIRE(strcmp(pad_description(RETRO_DEVICE_ID_JOYPAD_START), "") == 0);
     reset_observation();
     host.expected_input_calls = 5;
     functions->run();
@@ -851,34 +927,70 @@ static int exercise_trap_stop(api *functions, const char *fixture_dir,
     return 1;
 }
 
+/* Audio frames per run follow the guest phase: after a load, runs 1 and 6
+   deliver 780 and 792. A reset that restarts the guest therefore gives 780
+   where the running session would give 792. */
 static int exercise_stock_reset(api *functions, const char *fixture_dir,
                                 const uint8_t *cartridge)
 {
+    static uint32_t first[width * height];
+    static uint32_t started[width * height];
+    static uint8_t probe[2048];
+
+    REQUIRE(build_column_probe(cartridge, probe));
     REQUIRE(set_system_directory(fixture_dir));
     host.answer_system_directory = true;
     host.null_system_directory = false;
     host.accept_pixel_format = true;
+    memset(host.keyboard_rows, 0, sizeof(host.keyboard_rows));
+    host.buttons[0] = 0;
+    host.buttons[1] = 0;
     struct retro_game_info game = {
-        .path = "stock-cartridge.bin", .data = cartridge, .size = 2048
+        .path = "column-probe.bin",
+        .data = probe,
+        .size = sizeof(probe)
     };
+    const unsigned shutdown_before = host.shutdown_calls;
+
+    /* Control: without a reset the sixth run delivers 792. */
     REQUIRE(functions->load_game(&game));
     install_run_callbacks(functions);
-    reset_observation();
-    const unsigned shutdown_before = host.shutdown_calls;
-    functions->run();
-    REQUIRE(host.video_calls == 1 && host.shutdown_calls == shutdown_before);
-    uint32_t baseline[width * height];
-    memcpy(baseline, host.pixels, sizeof(baseline));
+    for (unsigned run = 0; run < 6; ++run) {
+        REQUIRE(run_stock_frame(functions, 57));
+    }
+    REQUIRE(host.audio_frames == 792);
+    functions->unload_game();
+
+    REQUIRE(functions->load_game(&game));
+    REQUIRE(run_stock_frame(functions, 57));
+    REQUIRE(host.audio_frames == 780);
+    memcpy(first, host.pixels, sizeof(first));
+    REQUIRE(run_stock_frame(functions, 57));
+    host.buttons[0] = start_button;
+    for (unsigned run = 0; run < 3; ++run) {
+        REQUIRE(run_stock_frame(functions, 57));
+    }
+    memcpy(started, host.pixels, sizeof(started));
+    REQUIRE(memcmp(started, first, sizeof(first)) != 0);
+    host.buttons[0] = 0;
 
     const unsigned system_before = host.system_directory_calls;
     host.last_log[0] = '\0';
     functions->reset();
-    reset_observation();
-    functions->run();
-    REQUIRE(host.video_calls == 1 && host.shutdown_calls == shutdown_before);
-    REQUIRE(memcmp(baseline, host.pixels, sizeof(baseline)) == 0);
+    REQUIRE(run_stock_frame(functions, 57));
+    REQUIRE(host.audio_frames == 780);
+    REQUIRE(memcmp(host.pixels, first, sizeof(first)) == 0);
     REQUIRE(host.system_directory_calls == system_before);
     REQUIRE(host.last_log[0] == '\0');
+
+    /* Pad Start works again after the reset. */
+    host.buttons[0] = start_button;
+    REQUIRE(run_stock_frame(functions, 57));
+    REQUIRE(run_stock_frame(functions, 57));
+    REQUIRE(memcmp(host.pixels, started, sizeof(started)) == 0);
+    host.buttons[0] = 0;
+
+    REQUIRE(host.shutdown_calls == shutdown_before);
     functions->unload_game();
     return 1;
 }
