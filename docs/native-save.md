@@ -11,8 +11,9 @@ All integers are little-endian, with no padding. `u8`, `u16`, `u32`, and
 signed 16-bit integer. Arrays are in increasing index order. There are no
 optional extensions, alternate encodings, or trailing bytes. Increment the
 version for an incompatible change. The version covers encoding and validity,
-not emulation behavior: a checkpoint with noise enabled continues differently
-across releases that do and do not model noise. The SHA-256 trailer detects
+not emulation behavior: a checkpoint from a session that uses noise, whether or
+not noise is on at the save, continues differently across releases that do and
+do not model it. The SHA-256 trailer detects
 accidental corruption; it is not authentication against an attacker.
 
 ## Native calls

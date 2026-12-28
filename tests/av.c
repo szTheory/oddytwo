@@ -1111,6 +1111,26 @@ static int expect_noise_vectors(void)
     return valid;
 }
 
+/* Noise uses the tone volume mapping: floor(5 * 32767 / 15) = 10922. */
+static int expect_noise_volume(void)
+{
+    static oddytwo_vdc vdc;
+    oddytwo_vdc_init(&vdc, NULL, ODDYTWO_PROFILE_STOCK_NTSC_8244);
+    write_noise_seed(&vdc, 0x35u, 0x9Cu, 0x2Bu);
+    oddytwo_vdc_write_register(&vdc, 0xAAu, 0xB5u);
+    uint64_t tick = 0u;
+    advance_vdc_samples(&vdc, &tick, 4u);
+    oddytwo_audio_sample samples[4];
+    size_t count = 0u;
+    return expect("guest_audio_pattern noise volume",
+                  oddytwo_vdc_read_audio(&vdc, samples, 4u, &count) ==
+                      ODDYTWO_STATUS_OK &&
+                  count == 4u && samples[0].value == 10922 &&
+                  samples[1].value == 10922 && samples[2].value == 0 &&
+                  samples[3].value == 10922,
+                  "noise must use the selected volume");
+}
+
 /* Noise shifts raise the sound service request every 24th shift, as tone does. */
 static int expect_noise_sound_irq(void)
 {
@@ -1521,12 +1541,13 @@ static int case_guest_audio_pattern(void)
                                 "10000000100000000010000000");
 
     valid &= expect_noise_vectors();
+    valid &= expect_noise_volume();
     valid &= expect_noise_sound_irq();
     valid &= expect_noise_restore(
         "guest_audio_pattern noise restore high rate", 0xBFu, 1865u, 20u,
         "110101000011100101010011000100110011000101110101");
     valid &= expect_noise_restore(
-        "guest_audio_pattern noise restore low rate", 0x9Fu, 2047u, 22u,
+        "guest_audio_pattern noise restore low rate", 0x9Fu, 2300u, 25u,
         "000111111110000111100001111000000000000000011111");
     return valid ? 0 : 1;
 }
