@@ -18,17 +18,19 @@ then open it once to initialize its user directories.
 
 Download the libretro archive and its `.sha256` companion from the
 [latest prerelease](https://github.com/szTheory/oddytwo/releases).
-Run this block in Konsole from the download directory. Set `rom_root` to
-the ROM directory configured in ES-DE if it differs from `$HOME/ROMs`.
+Run this block in Konsole from the download directory. Remove older OddyTwo
+libretro archives from it first. Set `rom_root` to the ROM directory
+configured in ES-DE if it differs from `$HOME/ROMs`.
 
 ```sh
 (
 set -eu
-archive=$(find . -maxdepth 1 -name 'oddytwo-*-linux-x86_64-libretro.tar.gz' -print -quit)
-if [ -z "$archive" ]; then
-    echo 'Download the libretro archive into this directory first.' >&2
+set -- ./oddytwo-*-linux-x86_64-libretro.tar.gz
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo 'Keep exactly one OddyTwo libretro archive in this directory.' >&2
     exit 1
 fi
+archive=$1
 sha256sum -c "$archive.sha256"
 
 install_root="$HOME/.local/share/oddytwo-preview"
