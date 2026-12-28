@@ -24,7 +24,7 @@ cmp "$archive_dir/$archive.sha256" "$scratch/archive.sha256"
 # A published asset is rescanned here, not only the archive that was packed.
 sh "$root/check-protected-media.sh" --archive "$archive_dir/$archive"
 
-python3 -I -"$archive_dir/$archive" "$scratch" "$name" <<'PY'
+python3 -I - "$archive_dir/$archive" "$scratch" "$name" <<'PY'
 import pathlib
 import shutil
 import sys
