@@ -175,9 +175,8 @@ The following are explicit bounded limits rather than implemented behavior:
 
 - Quad collision is a bounded limit: the named cart writes `A2=8Fh` (mask
   `0Fh`), so only sprite classes `0–3` participate.
-- Noise mode is a bounded limit and stays muted; LUM (`P1.7`) and the T1
-  counter are bounded limits and stay inert, because the trace does not use
-  them.
+- LUM (`P1.7`) and the T1 counter are bounded limits and stay inert, because
+  the trace does not use them.
 - `B0h–BFh` reads are a bounded limit at the machine layer; only the writes
   mirror to `A0h–AFh`.
 - Object and grid write gating is a bounded limit with zero observed counts:
@@ -289,7 +288,7 @@ allocations. These measurements describe this compiler and ABI.
 
 Each charged machine tick advances the VDC by 20 dots. The synthetic raster has 455 dots per line and 263 lines, so the first complete surface is published at guest tick 5,984 and later frames follow the same bounded phase. The public indexed8 surface is 360×243, stride 360 and 87,480 bytes. Pixel values use RGB in bits 0–2 and brightness in bit 3. The declared nominal tick rate is 715,909/2 ticks per second. Sprite writes take effect at the CPU dispatch boundary and the renderer updates pixels as the beam passes; a later write does not repaint already scanned pixels.
 
-The three tone bytes form a circular 24-bit shift stream, with A9’s least-significant bit emitted first, then A8 and A7. Sample opportunities occur globally every 91 guest ticks, beginning at tick 91. The stream shifts at each opportunity in the selected high-rate mode and each fourth opportunity in low-rate mode; the sample clock continues while sound is disabled. AA bit 5 set selects H/4 (one shift per 91 ticks), while clear selects H/16 (one per 364 ticks). A tone-byte write replaces only that byte in the currently rotated chain and resets the service count; it preserves the other live bytes and a pending IRQ. AA bit 7 gates output, its low four bits select volume, bit 6 is ignored, and noise mode is muted. A set tone bit produces a positive signed16 value `floor(volume × 32767 / 15)`; all other supported cases produce a valid zero sample. This is a zero-order-hold digital level, with no analog filter or physical PWM claim.
+The three tone bytes form a 24-bit shift chain, with A9’s least-significant bit emitted first, then A8 and A7. With AA bit 4 clear the emitted bit re-enters at the top, so the chain is circular. With AA bit 4 set the chain makes noise: the bit entering the top is the emitted bit XOR the bit that was at position 5 before the shift, and the same value also replaces bit 15 of the shifted chain. Rate, volume and the 24-shift service count are the same as for tone. Sample opportunities occur globally every 91 guest ticks, beginning at tick 91. The stream shifts at each opportunity in the selected high-rate mode and each fourth opportunity in low-rate mode; the sample clock continues while sound is disabled. AA bit 5 set selects H/4 (one shift per 91 ticks), while clear selects H/16 (one per 364 ticks). A tone-byte write replaces only that byte in the current chain and resets the service count; it preserves the other live bytes and a pending IRQ. AA bit 7 gates output, its low four bits select volume, and bit 6 is ignored. A set output bit, tone or noise, produces a positive signed16 value `floor(volume × 32767 / 15)`; all other supported cases produce a valid zero sample. This is a zero-order-hold digital level, with no analog filter or physical PWM claim. The noise bit sequence matches MAME at commit [`c8ce1abda27d38f3e0c60f6e2e0c809ddfa5bc18`](https://github.com/mamedev/mame/blob/c8ce1abda27d38f3e0c60f6e2e0c809ddfa5bc18/src/devices/video/i8244.cpp); no loudness or hardware-accuracy claim is made.
 
 `oddytwo_machine_get_av_info` reports the fixed video/audio formats, geometry, crop, tick rate, sample cadence and capacities. A null machine or output object returns `INVALID_ARGUMENT` without changing a supplied object.
 
