@@ -1,9 +1,10 @@
 #!/bin/sh
-# Prove the libretro package content check is not vacuous.
+# Prove the libretro package content check is not vacuous, and likewise the
+# overlay log check the smoke recorders use.
 #
 # A copy of the tracked inputs must pass. Each planted change is applied alone
 # to a fresh copy, must really alter its file, and must be rejected with its
-# named cause.
+# named cause. The log check gets a passing log and one log for each cause.
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -34,20 +35,27 @@ new_case() {
     make_copy "$tree"
 }
 
-expect_rejection() {
-    cause=$1
-    output=$(sh "$check" "$tree" 2>&1) && status=0 || status=$?
+# rejected_by <reporting name> <cause> <command ...>
+rejected_by() {
+    reporter=$1
+    cause=$2
+    shift 2
+    output=$("$@" 2>&1) && status=0 || status=$?
     if [ "$status" -eq 0 ]; then
         printf '%s\n' "selftest expected rejection ($cause) but the check passed" >&2
         exit 1
     fi
     case "$output" in
-        *"libretro_package_content: $cause: "*) ;;
+        *"$reporter: $cause: "*) ;;
         *)
             printf '%s\n' "selftest rejection ($cause) had the wrong cause: $output" >&2
             exit 1
             ;;
     esac
+}
+
+expect_rejection() {
+    rejected_by libretro_package_content "$1" sh "$check" "$tree"
 }
 
 require_altered() {
@@ -140,5 +148,25 @@ expect_rejection readme-not-observed
 new_case
 rm "${tree:?}/${info:?}"
 expect_rejection missing-input
+
+# The overlay log check, on the lines RetroArch 1.14.0 writes.
+log="$scratch/retroarch.log"
+appended_line='[INFO] [Config]: Appending config: "/x/overlay.cfg".'
+failed_line='[ERROR] [Config]: Failed to append config: "/x/overlay.cfg".'
+
+# log_rejected <cause> <log file>
+log_rejected() {
+    planted=$((planted + 1))
+    rejected_by libretro_overlay_log "$1" \
+        sh "$here/check-libretro-overlay-log.sh" "$2" /x/overlay.cfg
+}
+
+printf '%s\n' "$appended_line" > "$log"
+sh "$here/check-libretro-overlay-log.sh" "$log" /x/overlay.cfg > /dev/null
+printf '%s\n' "$appended_line" "$failed_line" > "$log"
+log_rejected overlay-append-failed "$log"
+printf '%s\n' '[INFO] [Config]: Looking for config in: "/x".' > "$log"
+log_rejected overlay-not-appended "$log"
+log_rejected missing-log "$scratch/absent.log"
 
 printf '%s\n' "libretro_package_content_selftest: PASS valid=pass rejected=$planted"

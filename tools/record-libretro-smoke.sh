@@ -9,6 +9,7 @@ core=$1
 content=$2
 out=$3
 overlay=${4:-}
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$out"
 available_retroarch=$(dpkg-query -W -f '${Version}' retroarch)
 test "$(uname -m)" = x86_64
@@ -69,10 +70,8 @@ record_run() {
     fi
     wait "$retro_pid" || { cat "$out/$name.log"; return 1; }
     trap - EXIT HUP INT TERM
-    # RetroArch 1.14.0 logs this line when it loads content with an appended
-    # config file.
-    if [ -n "$overlay" ] && ! grep -F \
-        "[Config]: Appending config: \"$overlay\"." "$out/$name.log"; then
+    if [ -n "$overlay" ] &&
+        ! sh "$here/check-libretro-overlay-log.sh" "$out/$name.log" "$overlay"; then
         cat "$out/$name.log"
         printf 'retroarch-smoke: overlay not appended in the %s run\n' "$name" >&2
         return 1
