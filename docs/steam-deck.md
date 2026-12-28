@@ -5,6 +5,11 @@ model. The Linux x86-64 preview includes the libretro core, matching metadata,
 an ES-DE custom system and an original guest generator. Generating the guest
 requires no compiler or stock firmware.
 
+The same core runs the stock NTSC game UFO!/Satellite Attack from a BIOS, a
+character set and a cartridge that you supply. The archive contains none of
+the three. UFO!/Satellite Attack is the only retail title that has been
+qualified, and other cartridges are not claimed.
+
 ## Download and install
 
 In Steam Deck Desktop Mode, install RetroArch from Flathub using Discover,
@@ -36,7 +41,7 @@ preview_dir="$install_root/$(basename "$archive" .tar.gz)"
 
 install -m 0644 "$preview_dir/cores/oddytwo_libretro.so" "$core_dir/"
 install -m 0644 "$preview_dir/cores/oddytwo_libretro.info" "$core_dir/"
-sed "s|@ODDYTWO_CORES@|$core_dir|g" "$preview_dir/oddytwo-preview.cfg" > "$core_dir/oddytwo-preview.cfg"
+install -m 0644 "$preview_dir/oddytwo-preview.cfg" "$core_dir/"
 
 generated=$(mktemp -d)
 trap 'rm -rf -- "$generated"' EXIT
@@ -57,6 +62,41 @@ constructs the matching shim at load. The generated media policy and source
 provenance are documented in the
 [Docking Beacon recipe](https://github.com/szTheory/oddytwo/blob/main/docs/docking-beacon.md).
 
+## Your files for the stock game
+
+Docking Beacon needs none of these. For the stock game you supply all three.
+
+Put `o2rom.bin` (the NTSC BIOS, 1,024 bytes) and `charset_i8244.bin` (the 8244
+character set, 512 bytes) in the root of RetroArch's System directory, under
+exactly those names. For the Flathub build the default is
+`$HOME/.var/app/org.libretro.RetroArch/config/retroarch/system`. The directory
+can be changed, so confirm it in RetroArch under **Settings**, **Directory**.
+
+An `o2rom.bin` may already be there from another setup, and it may be another
+BIOS revision. Check its checksum, and keep a copy before you replace it.
+
+Check both files with this block. Change `system_dir` if RetroArch shows a
+different directory.
+
+```sh
+(
+system_dir="$HOME/.var/app/org.libretro.RetroArch/config/retroarch/system"
+cd "$system_dir" && sha256sum -c - <<'SHA'
+cb0c5d9ed64f7c1d8870333451832638885b9aa3d7013f0c05fd2a20a5e5bfef  o2rom.bin
+3952929c03d3138fe5eaa7d1767a587aeccc5bafa4b1e2633b0877c439167a25  charset_i8244.bin
+SHA
+)
+```
+
+Put the cartridge in `$HOME/ROMs/oddytwo`, or the `oddytwo` folder under your
+ROM directory. Unzip it first, because zip files are refused. Its name must end
+in `.bin` or `.rom`. The UFO!/Satellite Attack cartridge is 2,048 bytes, and
+`sha256sum` on your file should print this digest:
+
+```text
+cb5a1ab5d81b337dc267ab63ded433d5963a4285c4e90c114658aa79e82bd056
+```
+
 ## Launch directly in RetroArch
 
 ```sh
@@ -66,25 +106,39 @@ flatpak run org.libretro.RetroArch --appendconfig "$core_dir/oddytwo-preview.cfg
     -L "$core_dir/oddytwo_libretro.so" "$rom_root/oddytwo/Docking Beacon.od2p"
 ```
 
-The launch overlay points RetroArch to the installed preview metadata and
-disables saving configuration on exit for this session.
+For the stock game, replace the last argument with your cartridge file, for
+example `"$rom_root/oddytwo/cartridge.bin"`.
 
-Steer with the D-pad. The ship changes color and a brief tone plays when
-it docks. After the cue, release RetroPad B, then press it again to start
-another round. RetroPad B is the bottom face button. RetroArch's **Restart**
-action starts a fresh session.
+The launch overlay `oddytwo-preview.cfg` does three things for this session.
+L3+R3 opens RetroArch's menu, **Close Content** exits RetroArch when the game
+was launched by command, and the configuration is not saved on exit.
+
+Loading the core and game from RetroArch's own menu does not apply the overlay.
+Before you play that way with only a controller, set **Settings**, **Input**,
+**Hotkeys**, **Menu Toggle (Gamepad Combo)** to L3+R3. Otherwise the controller
+may have no way to open the menu.
+
+For controller-only play, start the game from Gaming Mode, for example through
+ES-DE or a non-Steam shortcut. That is the expected setup and has not been
+observed.
+
+Flatpak RetroArch reads core information from its own read-only folder. It does
+not read OddyTwo's `.info` file, so it may show the core by its file name.
 
 ## Launch from ES-DE
 
 The extracted archive has `es_systems.xml` next to this guide. Place it in
 `$HOME/ES-DE/custom_systems/`. If that directory already contains an
 `es_systems.xml`, add this archive's `<system>` entry to the existing
-`<systemList>` so the other systems stay available. Restart ES-DE and
-select Docking Beacon from **Magnavox Odyssey² (OddyTwo Preview)**.
+`<systemList>` so the other systems stay available. If you added an earlier
+OddyTwo entry there, replace it, because it listed only `.od2p`. Restart ES-DE
+and select Docking Beacon or your cartridge from
+**Magnavox Odyssey² (OddyTwo Preview)**.
 
-The entry uses `%ROMPATH%/oddytwo` and the same Flatpak app, module and
-preview overlay as direct launch. Keep `%ROM%` as written. ES-DE escapes
-the path so the content name and directory can contain spaces.
+The entry uses `%ROMPATH%/oddytwo`, lists `.od2p`, `.bin` and `.rom` files, and
+uses the same Flatpak app, core and overlay as direct launch. Keep `%ROM%` as
+written. ES-DE escapes the path so the content name and directory can contain
+spaces.
 [ES-DE custom system setup](https://docs.es-de.org/install/)
 
 The Flathub manifest includes host filesystem access. If you tightened
@@ -98,6 +152,50 @@ use the following command.
 flatpak override --user --filesystem="$HOME/ROMs/oddytwo:ro" org.libretro.RetroArch
 ```
 
+## Controls
+
+The shipped files configure these controls, and this is how they are expected
+to work on a Steam Deck. They are not yet observed on a Steam Deck.
+
+| Control | What it does |
+| --- | --- |
+| D-pad | Moves. |
+| A, the bottom face button (RetroPad B) | Fires. |
+| Start, the Menu button with three lines | Stock game only: presses the console's SPACE key, which starts the game at SELECT GAME. |
+| L3+R3, both stick clicks together | Opens RetroArch's Quick Menu. |
+
+In the Quick Menu:
+
+- **Restart** starts a fresh session. The stock game returns to SELECT GAME.
+- **Close Content** quits. The overlay is configured to make RetroArch exit
+  then, when the game was launched by command or from ES-DE.
+- If RetroArch stays open, go to **Main Menu**, then **Quit RetroArch**.
+
+On a default setup, A (the bottom face button) confirms in RetroArch's menu.
+
+In Docking Beacon, steer with the D-pad. The ship changes color and a brief
+tone plays when it docks. After the cue, release RetroPad B, then press it
+again to start another round.
+
+With a keyboard on the stock game, digits and letters press the console keys
+with the same labels. Enter is the console's Enter key and is not treated as
+Start while it is held. A physical Space also toggles RetroArch's fast forward
+unless Game Focus (Scroll Lock) is on.
+
+## Missing or wrong files
+
+If one of your files is missing or wrong, the game does not open. Run the
+direct launch command again in Konsole with `--verbose` added after
+`org.libretro.RetroArch`, and look for the line that contains `OddyTwo:`.
+
+| Log line | What it means |
+| --- | --- |
+| `OddyTwo: expected a 1024-byte owner BIOS at o2rom.bin` | `o2rom.bin` is not in the System directory, cannot be read or is not 1,024 bytes. |
+| `OddyTwo: owner BIOS does not match the admitted NTSC revision` | `o2rom.bin` has the right size and another checksum. |
+| `OddyTwo: expected a 512-byte owner charset at charset_i8244.bin` | `charset_i8244.bin` is not in the System directory, cannot be read or is not 512 bytes. |
+| `OddyTwo: owner charset does not match the admitted 8244 table` | `charset_i8244.bin` has the right size and another checksum. |
+| `OddyTwo: expected a 2048-byte cartridge` | The cartridge file is not 2,048 bytes, for example because it is still zipped. |
+
 ## Verification
 
 The release workflow runs the core extracted from the archive in pinned
@@ -109,4 +207,16 @@ On a physical Steam Deck, the 2026-12-18 Linux x86-64 archive installed
 and ran over Flatpak RetroArch 1.22.2 at 360×243 and 59.83 Hz. The staged and
 installed cores loaded and unloaded cleanly, and the packaged generator
 produced the same bytes as the existing ES-DE fixture. Physical steering and
-the docking cue remain unobserved.
+the docking cue remain unobserved. That archive predates the stock game and
+the current overlay.
+
+## Not yet observed on a Steam Deck
+
+The stock game has not been tried on a Steam Deck. These remain to be observed
+there:
+
+- L3 (left stick click) delivery to RetroArch.
+- R3 (right stick click) delivery to RetroArch.
+- Start delivery to the core.
+- Running the core without its `.info` file on Flatpak RetroArch.
+- An ES-DE launch of this entry.

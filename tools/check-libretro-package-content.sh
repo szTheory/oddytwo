@@ -3,8 +3,9 @@
 #
 # Packaging runs only on tags and the release pull request, so this reads the
 # tracked inputs of the archive and needs no build: the RetroArch overlay, the
-# ES-DE entry and the core info. The first broken rule is reported as
-# "libretro_package_content: CAUSE: detail".
+# ES-DE entry, the core info and the shipped README. The README's digests come
+# from the protected-media list and its failure lines from the core. The first
+# broken rule is reported as "libretro_package_content: CAUSE: detail".
 set -eu
 
 if [ "$#" -gt 1 ]; then
@@ -19,13 +20,16 @@ fi
 overlay=$root/packaging/libretro/oddytwo-preview.cfg
 systems=$root/packaging/libretro/es_systems.xml
 info=$root/src/libretro/oddytwo_libretro.info
+readme=$root/docs/steam-deck.md
+core=$root/src/libretro/core.c
+digests=$root/tools/protected-media.sha256
 
 fail() {
     printf '%s\n' "libretro_package_content: $1: $2" >&2
     exit 1
 }
 
-for input in "$overlay" "$systems" "$info"; do
+for input in "$overlay" "$systems" "$info" "$readme" "$core" "$digests"; do
     [ -f "$input" ] && [ -r "$input" ] || fail missing-input "$input"
 done
 
@@ -117,5 +121,56 @@ info_line firmware1_opt '"true"'
 if grep -qi 'md5' "$info"; then
     fail info-firmware 'the core info names an MD5'
 fi
+
+# README phrases are matched on the joined text, so line wrapping is free.
+joined=$(tr '\n' ' ' < "$readme" | tr -s ' ')
+says() {
+    case "$joined" in
+        *"$1"*) return 0 ;;
+    esac
+    return 1
+}
+
+published=0
+while read -r digest rest || [ -n "$digest" ]; do
+    case "$digest" in
+        ''|'#'*) continue ;;
+    esac
+    says "$digest" || fail readme-digest "the README lacks $digest"
+    published=$((published + 1))
+done < "$digests"
+[ "$published" -ge 3 ] ||
+    fail readme-digest "expected three published digests, found $published"
+
+for line in \
+    'expected a 1024-byte owner BIOS at o2rom.bin' \
+    'owner BIOS does not match the admitted NTSC revision' \
+    'expected a 512-byte owner charset at charset_i8244.bin' \
+    'owner charset does not match the admitted 8244 table' \
+    'expected a 2048-byte cartridge'
+do
+    grep -qF "refuse(\"$line\")" "$core" ||
+        fail readme-failure-line "the core does not log: $line"
+    says "$line" ||
+        fail readme-failure-line "the README does not quote: $line"
+done
+
+for control in 'L3+R3' 'Restart' 'Close Content'; do
+    says "$control" || fail readme-controls "the README does not name $control"
+done
+if says '@ODDYTWO_CORES@'; then
+    fail readme-stale-install 'the overlay has no cores placeholder to replace'
+fi
+says 'not yet observed on a Steam Deck' ||
+    fail readme-deck-status 'the README does not say it is unobserved there'
+section=$(awk '
+    /^## / { inside = ($0 == "## Not yet observed on a Steam Deck") }
+    inside' "$readme")
+for item in L3 R3 Start .info Flatpak ES-DE; do
+    case "$section" in
+        *"$item"*) ;;
+        *) fail readme-not-observed "the section does not name $item" ;;
+    esac
+done
 
 printf '%s\n' 'libretro_package_content: PASS'

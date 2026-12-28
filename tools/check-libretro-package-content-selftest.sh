@@ -15,7 +15,10 @@ trap 'rm -rf -- "$scratch"' EXIT
 overlay=packaging/libretro/oddytwo-preview.cfg
 systems=packaging/libretro/es_systems.xml
 info=src/libretro/oddytwo_libretro.info
-inputs="$overlay $systems $info"
+readme=docs/steam-deck.md
+core=src/libretro/core.c
+digests=tools/protected-media.sha256
+inputs="$overlay $systems $info $readme $core $digests"
 planted=0
 
 make_copy() {
@@ -70,6 +73,24 @@ appended() {
     expect_rejection "$1"
 }
 
+# reworded <cause> <file> <phrase> <replacement>: the phrase may be wrapped.
+reworded() {
+    new_case
+    python3 -I - "$valid/$2" "$tree/$2" "$3" "$4" <<'PY'
+import re
+import sys
+
+source, target, phrase, replacement = sys.argv[1:]
+pattern = r"\s+".join(map(re.escape, phrase.split()))
+with open(source, encoding="utf-8") as original:
+    text = original.read()
+with open(target, "w", encoding="utf-8") as changed:
+    changed.write(re.sub(pattern, lambda _: replacement, text))
+PY
+    require_altered "$1" "$2"
+    expect_rejection "$1"
+}
+
 valid="$scratch/valid"
 make_copy "$valid"
 sh "$check" "$valid" > /dev/null
@@ -88,8 +109,25 @@ edited es-extensions "$systems" 's| .ROM</extension>| .ROM .zip</extension>|'
 edited es-command "$systems" 's| %ROM%</command>|</command>|'
 edited info-firmware "$info" 's/^firmware1_opt = "true"/firmware1_opt = "false"/'
 
+edited readme-digest "$readme" 's/cb5a1ab5/00000000/g'
+reworded readme-failure-line "$readme" \
+    'owner BIOS does not match the admitted NTSC revision' 'the BIOS is wrong'
+edited readme-failure-line "$core" \
+    's/refuse("expected a 2048-byte cartridge")/refuse("wrong size")/'
+edited readme-controls "$readme" 's/L3+R3/both sticks/g'
+appended readme-stale-install "$readme" '@ODDYTWO_CORES@'
+reworded readme-deck-status "$readme" \
+    'not yet observed on a Steam Deck' 'observed on a Steam Deck'
+# Drop the ES-DE item from the unobserved section and nowhere else.
 new_case
-rm "$tree/$info"
+awk '
+    /^## / { inside = ($0 == "## Not yet observed on a Steam Deck") }
+    !(inside && /ES-DE/)' "$valid/$readme" > "$tree/$readme"
+require_altered readme-not-observed "$readme"
+expect_rejection readme-not-observed
+
+new_case
+rm "${tree:?}/${info:?}"
 expect_rejection missing-input
 
 printf '%s\n' "libretro_package_content_selftest: PASS valid=pass rejected=$planted"
