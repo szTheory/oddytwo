@@ -1,13 +1,15 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 3 ]; then
-    printf '%s\n' 'usage: retroarch-smoke.sh CORE CARTRIDGE OUTPUT_DIRECTORY' >&2
+if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then
+    printf '%s\n' 'usage: retroarch-smoke.sh CORE CARTRIDGE OUTPUT_DIRECTORY [OVERLAY]' >&2
     exit 2
 fi
 core=$1
 content=$2
 out=$3
+overlay=${4:-}
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 mkdir -p "$out"
 available_retroarch=$(dpkg-query -W -f '${Version}' retroarch)
 test "$(uname -m)" = x86_64
@@ -47,7 +49,8 @@ CFG
 record_run() {
     name=$1
     frames=$2
-    retroarch -v -c "$out/retroarch.cfg" -L "$core" --max-frames="$frames" -M noload-nosave \
+    retroarch -v -c "$out/retroarch.cfg" ${overlay:+--appendconfig="$overlay"} \
+        -L "$core" --max-frames="$frames" -M noload-nosave \
         --record="$out/$name.mkv" --recordconfig="$out/record.cfg" \
         "$content" >"$out/$name.log" 2>&1 &
     retro_pid=$!
@@ -67,6 +70,12 @@ record_run() {
     fi
     wait "$retro_pid" || { cat "$out/$name.log"; return 1; }
     trap - EXIT HUP INT TERM
+    if [ -n "$overlay" ] &&
+        ! sh "$here/check-libretro-overlay-log.sh" "$out/$name.log" "$overlay"; then
+        cat "$out/$name.log"
+        printf 'retroarch-smoke: overlay not appended in the %s run\n' "$name" >&2
+        return 1
+    fi
 }
 
 record_run active 216

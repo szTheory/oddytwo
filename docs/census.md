@@ -249,7 +249,7 @@ should not, or loses the cart entry fails the script.
 - Quad collision is not enabled by the named cart: it writes `A2 = 0x8F`
   every frame, which selects only sprite classes `0x0F`. Quads render but do
   not participate in quad collision.
-- Noise, LUM and T1 are not required by the trace; they remain out of scope.
+- LUM and T1 are not required by the trace; they remain out of scope.
 - Beam phase follows the documented `X = dot/2`, `Y = line & 0xFF` formula
   rather than a per-read MAME comparison.
 - Object and grid write gating is a bounded limit with zero observed counts:
@@ -292,8 +292,9 @@ The host wrapper mounts the repository read-only at `/src`, the owner media
 read-only at `/owner` and the evidence directory writable at `/evidence`, then
 runs the in-container recorder (`tools/record-libretro-stock-smoke.sh`) under
 xvfb. The recorder sets `system_directory` to `/owner`, reads `o2rom.bin` and
-`charset_i8244.bin` by their fixed names, enters the cart with SPACE, moves the
-ship and pulses Fire. Output stays under the ignored
+`charset_i8244.bin` by their fixed names, enters the cart with pad Start, moves
+the ship and pulses Fire. It also checks that Start works again after the
+RetroArch reset hotkey. Output stays under the ignored
 `.local/verification/libretro-stock/` directory: `summary.json`,
 `observations.json`, the recordings and logs. The evidence carries
 `scope: local-only` and `ci_claim: false`.
