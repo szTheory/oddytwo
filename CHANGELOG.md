@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.10.0-alpha.2...v0.11.0-alpha.2) (2026-12-29)
+
+
+### Features
+
+* play UFO! with the controller and hear its noise ([#22](https://github.com/szTheory/oddytwo/issues/22)) ([98b917f](https://github.com/szTheory/oddytwo/commit/98b917fd719dfdb28646c694c5cd40e57e42d86c))
+
 ## [0.10.0-alpha.2](https://github.com/szTheory/oddytwo/compare/v0.9.1-alpha.2...v0.10.0-alpha.2) (2026-12-24)
 
 
